@@ -6,6 +6,8 @@
 // written. One-shot feedback (hit marker, damage arcs, banners, toasts) is replayed through persistent
 // Web Animations, so re-triggering never forces a layout and idle frames do no DOM work at all.
 
+import { loadJSON } from './storage.js';
+
 const TAU = Math.PI * 2;
 const HALF_PI = Math.PI / 2;
 const RAD2DEG = 180 / Math.PI;
@@ -18,6 +20,10 @@ const RADAR_CONE = 0.62;                  // half-angle of the facing wedge, rad
 const LOW_HEALTH = 0.3;                   // health fraction where the bar turns red and the vignette pulses
 const VIGNETTE_FROM = 0.55;               // the red vignette fades in below this health fraction
 const LOW_MAG = 0.25;                     // magazine fraction that counts as "low"
+const LOW_TIP_TIME = 2;                   // seconds of play the low-magazine tip stays up; the red number carries on
+const HURT_FLASH_MIN = 0.3;               // peak opacity of the hurt flash for a scratch
+const HURT_FLASH_MAX = 0.9;               // peak opacity for a heavy hit
+const HURT_FLASH_FULL = 27;               // damage in one hit from which the flash is at full strength
 const POWERUP_WARN = 3;                   // seconds left at which a power-up chip starts blinking
 const XHAIR_MIN_GAP = 5;                  // px between the centre dot and the ticks at zero spread
 const SCALE_STEPS = 200;                  // bar fill quantisation: finer changes are not worth a style write
@@ -88,7 +94,7 @@ const MOTION = {
     { opacity: 1, transform: 'scale(2)' }, { opacity: 1, transform: 'scale(1.2)', offset: 0.3 }, { opacity: 0, transform: 'scale(1.45)' }] },
   head: { ms: 420, easing: 'ease-out', frames: [
     { opacity: 1, transform: 'scale(.45)' }, { opacity: 1, transform: 'scale(1)', offset: 0.35 }, { opacity: 0, transform: 'scale(1.3)' }] },
-  hurt: { ms: 420, easing: 'ease-out', frames: [{ opacity: 0.9 }, { opacity: 0 }] },
+  hurt: { ms: 420, easing: 'ease-out', frames: [{ opacity: HURT_FLASH_MAX }, { opacity: 0 }] },
   heal: { ms: 650, easing: 'ease-out', frames: [{ opacity: 0.85 }, { opacity: 0 }] },
   arc: { ms: ARC_MS, easing: 'linear', frames: [
     { opacity: 0 }, { opacity: 1, offset: 0.06 }, { opacity: 1, offset: 0.5 }, { opacity: 0 }] },
@@ -259,24 +265,26 @@ function readPalette() {
 // Markup
 // ---------------------------------------------------------------------------------------------------
 
+// Two entries to a line. The entries with several key caps share the first column and are kept no wider
+// than the WASD one, so the card stays narrow: its width is taken from the menu column beside it.
 const KEYBOARD_MANUAL = [
   ['移动', ['W', 'A', 'S', 'D']], ['视角', ['鼠标']],
   ['开火', ['左键']], ['瞄准', ['右键']],
-  ['换弹', ['R']], ['手雷', ['G']],
+  ['武器', ['1-3', 'Q', '滚轮']], ['换弹', ['R']],
   ['冲刺', ['Shift']], ['跳跃', ['空格']],
-  ['切换武器', ['1', '2', '3']], ['暂停', ['Esc']],
+  ['暂停', ['Esc', 'P']], ['手雷', ['G']],
 ];
 const TOUCH_MANUAL = [
   ['左半屏', '拖动摇杆移动，推到底冲刺'],
   ['右半屏', '滑动转动视角'],
-  ['开火键', '按住射击，按住时也能拖动瞄准'],
-  ['自动开火', '准星对准僵尸时自动射击'],
+  ['开火键', '按住射击，按住时也能拖动视角'],
+  ['自动开火', '准星对准感染者时自动射击'],
 ];
-const KEYBOARD_COACH = [['WASD', '移动'], ['鼠标', '瞄准'], ['左键', '开火'], ['右键', '举枪瞄准'], ['R', '换弹'], ['G', '手雷'], ['Shift', '冲刺']];
-const TOUCH_COACH = [['左侧摇杆', '移动'], ['右侧滑动', '瞄准'], ['开火键', '射击']];
+const KEYBOARD_COACH = [['WASD', '移动'], ['鼠标', '视角'], ['左键', '开火'], ['右键', '瞄准'], ['R', '换弹'], ['G', '手雷'], ['Shift', '冲刺']];
+const TOUCH_COACH = [['左侧摇杆', '移动'], ['右侧滑动', '视角'], ['开火键', '射击']];
 
-const TIP_TEXT_KEYBOARD = ['', '弹药不足 · 按 R 换弹', '弹匣已空 · 按 R 换弹', '弹药耗尽 · 按 1 换手枪', '换弹中'];
-const TIP_TEXT_TOUCH = ['', '弹药不足 · 点换弹键', '弹匣已空 · 点换弹键', '弹药耗尽 · 请切换武器', '换弹中'];
+const TIP_TEXT_KEYBOARD = ['', '弹匣将空 · 按 R 换弹', '弹匣已空 · 按 R 换弹', '弹药耗尽 · 按 1 换手枪', '换弹中'];
+const TIP_TEXT_TOUCH = ['', '弹匣将空 · 点换弹键', '弹匣已空 · 点换弹键', '弹药耗尽 · 请切换武器', '换弹中'];
 const TIP_TONE = ['', 'warn', 'bad', 'bad', ''];
 
 function manualMarkup(isTouch) {
@@ -395,6 +403,9 @@ function hudMarkup(config, isTouch) {
 }
 
 function menuMarkup(isTouch) {
+  // Auto-fire belongs to the touch pad. Without one its row is not shown, but it stays in the markup:
+  // the settings code binds every control.
+  const touchOnly = isTouch ? '' : ' hidden';
   return `
 <div class="menu" id="menu" data-view="main">
   <div class="menu-scrim"></div>
@@ -416,7 +427,7 @@ function menuMarkup(isTouch) {
             <span class="report-best" id="over-best">最高纪录 <b class="num" id="over-best-score">0</b></span>
           </div>
           <dl class="stats">
-            <div><dt>抵达波次</dt><dd><span class="num" id="over-wave">0</span><small>波</small></dd></div>
+            <div><dt>抵达波次</dt><dd class="num" id="over-wave">0</dd></div>
             <div><dt>存活时间</dt><dd class="num" id="over-time">00:00</dd></div>
             <div><dt>击杀</dt><dd class="num" id="over-kills">0</dd></div>
             <div><dt>爆头</dt><dd><span class="num" id="over-headshots">0</span><small id="over-headshot-rate"></small></dd></div>
@@ -458,12 +469,13 @@ function menuMarkup(isTouch) {
             <input type="radio" name="set-quality" id="set-quality-medium" value="medium"><label for="set-quality-medium">中</label>
             <input type="radio" name="set-quality" id="set-quality-high" value="high"><label for="set-quality-high">高</label>
           </div>
+          <p class="tally" id="set-quality-note" hidden>抗锯齿：重新载入后生效</p>
         </fieldset>
         <div class="field field--switch">
           <label for="set-invert-y">反转 Y 轴</label>
           <input type="checkbox" id="set-invert-y" role="switch">
         </div>
-        <div class="field field--switch">
+        <div class="field field--switch"${touchOnly}>
           <label for="set-auto-fire">触屏自动开火</label>
           <input type="checkbox" id="set-auto-fire" role="switch">
         </div>
@@ -663,6 +675,8 @@ export function createHud(ctx) {
   let lastTier = 0;
   let lastWeaponId = null;
   let lastTip = TIP_NONE;
+  let lowTipGun = null;           // weapon id whose magazine is low right now (null: none)
+  let lowTipFrom = 0;             // ctx.state.time at which that began
   let pipsMag = -1;
   let pipsSize = -1;
   let gapQ = -1;
@@ -673,6 +687,9 @@ export function createHud(ctx) {
   let popAmount = 0;
   let popKills = 0;
   let popHeads = 0;
+
+  const hurtFrames = [{ opacity: HURT_FLASH_MAX }, { opacity: 0 }];   // scratch keyframes, rewritten per hit
+  let hurtPeak = HURT_FLASH_MAX;
 
   let coachSeen = false;
   let coachLeft = 0;
@@ -692,6 +709,20 @@ export function createHud(ctx) {
     row.node.dataset.kind = kind;
     row.parts[0].textContent = tag;
     row.parts[1].textContent = amountText;
+  }
+
+  /** The red flash is as strong as the hit: a scratch tints the screen, only a heavy blow floods it. */
+  function flashHurt(amount) {
+    const hurt = anim.hurt;
+    if (!hurt) return;
+    const peak = HURT_FLASH_MIN + (HURT_FLASH_MAX - HURT_FLASH_MIN) * (amount > 0 ? Math.min(1, amount / HURT_FLASH_FULL) : 0);
+    // Engines without KeyframeEffect.setKeyframes keep the full-strength flash for every hit.
+    if (peak !== hurtPeak && hurt.effect && typeof hurt.effect.setKeyframes === 'function') {
+      hurtPeak = peak;
+      hurtFrames[0].opacity = peak;
+      hurt.effect.setKeyframes(hurtFrames);
+    }
+    replay(hurt);
   }
 
   function banner(kind, main, bonus, sub) {
@@ -819,7 +850,9 @@ export function createHud(ctx) {
   });
 
   events.on('player:hurt', (e) => {
-    replay(anim.hurt);
+    // The amount is the health actually lost, which the killing blow cuts short at whatever was left:
+    // that blow is never a scratch.
+    flashHurt(e ? (e.health <= 0 ? HURT_FLASH_FULL : e.amount) : 0);
     if (e && e.sourcePos) addArc(e.sourcePos.x, e.sourcePos.z);
   });
 
@@ -883,9 +916,12 @@ export function createHud(ctx) {
     setFlag(flags.spent, stamina < 0.2);
   }
 
-  function updateArsenal(weapons, pickups, player) {
+  function updateArsenal(weapons, pickups, player, state) {
     const cur = weapons.current;
     const slots = weapons.slots;
+    // While the infinite-ammo power-up runs every gun fires without touching its magazine, so nothing
+    // on the readout may call a gun empty or low.
+    const free = !!(pickups && pickups.infiniteAmmo);
     if (slots) {
       for (let i = 0; i < slotCells.length; i++) {
         const slot = slots[i];
@@ -893,7 +929,7 @@ export function createHud(ctx) {
         const cell = slotCells[i];
         setFlag(cell.locked, !slot.unlocked);
         setFlag(cell.active, slot === cur);
-        setFlag(cell.dry, slot.unlocked && slot.mag === 0 && slot.reserve === 0);
+        setFlag(cell.dry, !free && slot.unlocked && slot.mag === 0 && slot.reserve === 0);
       }
     }
     const grenades = weapons.grenades > 0 ? weapons.grenades : 0;
@@ -909,9 +945,9 @@ export function createHud(ctx) {
     const endless = cur.reserve === Infinity;
     const reserve = endless ? 0 : (cur.reserve > 0 ? cur.reserve : 0);
     setText(text.mag, mag);
-    setFlag(flags.endless, endless);
+    setFlag(flags.endless, endless || free);
     if (!endless) setText(text.res, reserve);
-    setFlag(flags.free, !!(pickups && pickups.infiniteAmmo));
+    setFlag(flags.free, free);
 
     if (pipsMag !== mag || pipsSize !== def.magSize) {
       if (pipsSize !== def.magSize) { pipsSize = def.magSize; pipsEl.style.setProperty('--size', pipsSize); }
@@ -923,15 +959,26 @@ export function createHud(ctx) {
     const lowMark = Math.max(1, Math.floor(def.magSize * LOW_MAG));
     const canRefill = endless || reserve > 0;
     setFlag(flags.reloading, reloading);
-    setFlag(flags.magLow, !reloading && mag <= lowMark);
+    setFlag(flags.magLow, !free && !reloading && mag <= lowMark);
     const progress = reloading && def.reloadTime > 0 ? 1 - cur.reloadLeft / def.reloadTime : 0;
     setScale(fills.reload, progress);
 
     let tip = TIP_NONE;
+    let low = false;
     if (player && player.alive === false) tip = TIP_NONE;
     else if (reloading) tip = TIP_RELOAD;
+    else if (free) tip = TIP_NONE;
     else if (mag === 0) tip = canRefill ? TIP_EMPTY : TIP_OUT;
-    else if (mag <= lowMark && canRefill) tip = TIP_LOW;
+    else low = mag <= lowMark && canRefill;
+    // The low-magazine tip is a nudge, not a status: it shows for a moment each time a gun becomes low
+    // (timed on the run clock, so a pause does not use it up) and leaves the warning to the red number.
+    if (!low) {
+      lowTipGun = null;
+    } else {
+      const time = state.time > 0 ? state.time : 0;
+      if (lowTipGun !== cur.id || time < lowTipFrom) { lowTipGun = cur.id; lowTipFrom = time; }
+      if (time - lowTipFrom < LOW_TIP_TIME) tip = TIP_LOW;
+    }
     if (tip !== lastTip) {
       lastTip = tip;
       setFlag(flags.tipOn, tip !== TIP_NONE);
@@ -1306,7 +1353,7 @@ export function createHud(ctx) {
     const weapons = ctx.weapons;
     if (player) updateVitals(player, state);
     if (weapons) {
-      updateArsenal(weapons, ctx.pickups, player);
+      updateArsenal(weapons, ctx.pickups, player, state);
       updateReticle(weapons);
     }
     if (ctx.director) updateWave(ctx.director);
@@ -1333,6 +1380,10 @@ export function createHud(ctx) {
   const qualityInputs = Array.from(root.querySelectorAll('input[name="set-quality"]'));
   const outSensitivity = $('out-sensitivity');
   const outVolume = $('out-volume');
+  const qualityNote = $('set-quality-note');
+  const settingsPanel = $('settings');
+  const menuCol = $('menu-col');
+  const bootAntialias = !!(ctx.quality && ctx.quality.antialias);   // what the renderer was created with
 
   /** Paint the filled part of a range track (WebKit has no ::-moz-range-progress equivalent). */
   function paintRange(input) {
@@ -1364,9 +1415,39 @@ export function createHud(ctx) {
     }
   }
 
+  /**
+   * Anti-aliasing is fixed when the WebGL context is created, so a preset that differs there is complete
+   * only after a reload. That is true only where the choice really was stored (main.js keeps the settings
+   * under 'settings'): with storage blocked a reload starts from the defaults again, and nothing is said.
+   *
+   * The note is a line of its own, and the panel hangs from the bottom of a column that cannot be scrolled
+   * upwards: on a short screen the extra line would lift the first control out of reach. A hint must not
+   * cost a control, so the panel is measured without and with the note, and the note is given up where
+   * showing it moves the top of the panel out of the column. That needs the panel laid out, so it is done
+   * only while the settings are open; a closed panel is fitted when it opens.
+   */
+  function showQualityNote() {
+    let pending = !!ctx.quality && !!ctx.quality.antialias !== bootAntialias;
+    if (pending) {
+      const stored = loadJSON('settings', null);
+      pending = !!stored && !!ctx.settings && stored.quality === ctx.settings.quality;
+    }
+    qualityNote.hidden = true;
+    if (!pending) return;
+    if (!screen || view !== 'settings') {
+      qualityNote.hidden = false;
+      return;
+    }
+    const bare = settingsPanel.getBoundingClientRect().top;
+    qualityNote.hidden = false;
+    const top = settingsPanel.getBoundingClientRect().top;
+    if (top < bare && top < menuCol.getBoundingClientRect().top) qualityNote.hidden = true;
+  }
+
   function showAllSettings() {
     const settings = ctx.settings || config.settingsDefaults;
     for (const key in config.settingsDefaults) showSetting(key, key in settings ? settings[key] : config.settingsDefaults[key]);
+    showQualityNote();
   }
 
   /** The player changed a control: show it at once, then tell main (which persists and re-broadcasts). */
@@ -1383,7 +1464,22 @@ export function createHud(ctx) {
   for (let i = 0; i < qualityInputs.length; i++) {
     qualityInputs[i].addEventListener('change', (e) => { if (e.target.checked) commitSetting('quality', e.target.value); });
   }
-  events.on('settings:change', (e) => { if (e) showSetting(e.key, e.value); });
+  events.on('settings:change', (e) => {
+    if (!e) return;
+    showSetting(e.key, e.value);
+    if (e.key === 'quality') showQualityNote();
+  });
+  // A rotated phone or a resized window changes how much room the open panel has for the note.
+  // A quality pick forces a resize event of the same size just before settings:change (which fits
+  // the note itself), so only a real change of size refits it here.
+  let noteFitW = 0;
+  let noteFitH = 0;
+  events.on('resize', (e) => {
+    if (!e || (e.width === noteFitW && e.height === noteFitH)) return;
+    noteFitW = e.width;
+    noteFitH = e.height;
+    if (screen && view === 'settings') showQualityNote();
+  });
 
   function setView(next) {
     view = next;
@@ -1393,8 +1489,10 @@ export function createHud(ctx) {
 
   function openSettings() {
     if (!screen) return;
-    showAllSettings();
+    // The entrance belongs to arriving on a screen: coming back from the settings must not replay it.
+    menu.classList.remove('is-intro');
     setView('settings');
+    showAllSettings();              // after the switch: the reload note is fitted to the panel as laid out
     settingInputs.sensitivity.focus(focusOpts);
   }
 
@@ -1460,6 +1558,7 @@ export function createHud(ctx) {
     }
     $('menu-actions').classList.toggle('actions--row', screen === 'gameover');
     menu.classList.toggle('is-open', !!screen);
+    menu.classList.toggle('is-intro', !!screen);     // just arrived: the stylesheet hangs entrance motion on this
     clearTimeout(armTimer);
     menu.classList.remove('is-arming');
 
@@ -1494,13 +1593,29 @@ export function createHud(ctx) {
   $('btn-again').addEventListener('click', () => events.emit('ui:restart', {}));
   $('btn-restart').addEventListener('click', () => events.emit('ui:restart', {}));
   $('btn-quit').addEventListener('click', () => events.emit('ui:quit', {}));
-  $('btn-settings').addEventListener('click', openSettings);
-  $('btn-settings-back').addEventListener('click', closeSettings);
+  // These two only change the view; 'ui:click' gives them the same audible answer as the buttons above.
+  $('btn-settings').addEventListener('click', () => { events.emit('ui:click', {}); openSettings(); });
+  $('btn-settings-back').addEventListener('click', () => { events.emit('ui:click', {}); closeSettings(); });
+
+  /**
+   * The pause keys also leave the pause menu. P always does. Esc does only where the pointer lock is not
+   * in use: it is not a user activation, so the lock request made on resume would be refused and the
+   * player dropped into the free-cursor look. Auto-repeat of the press that paused must not resume.
+   */
+  function isResumeKey(e) {
+    if (screen !== 'pause' || view !== 'main' || e.repeat || e.ctrlKey || e.metaKey || e.altKey) return false;
+    if (e.code ? e.code === 'KeyP' : (e.key === 'p' || e.key === 'P')) return true;
+    const mode = ctx.input ? ctx.input.mode : '';
+    return e.key === 'Escape' && (mode === 'fallback' || mode === 'touch');
+  }
 
   menu.addEventListener('keydown', (e) => {
     const onButton = e.target instanceof HTMLButtonElement;
     if (e.key === 'Escape' && view === 'settings') {
       closeSettings();
+      e.preventDefault();
+    } else if (isResumeKey(e)) {
+      events.emit('ui:resume', {});
       e.preventDefault();
     } else if (onButton && e.repeat && (e.key === ' ' || e.key === 'Enter')) {
       // A key held since the fight (Space to jump) auto-repeats onto the freshly focused button;
@@ -1521,10 +1636,22 @@ export function createHud(ctx) {
   });
 
   // Focus can fall back to the page (a click on the backdrop, or a frame that has only just been focused).
-  // The first menu key then lands on the open menu instead of being lost, and Enter still means "go".
+  // The first menu key then lands on the open menu instead of being lost, Enter still means "go", and
+  // Esc and the pause keys do what they do inside the menu.
   document.addEventListener('keydown', (e) => {
     if (!screen || menu.contains(document.activeElement) || menu.classList.contains('is-arming')) return;
     const key = e.key;
+    if (key === 'Escape' && view === 'settings') {
+      closeSettings();
+      e.preventDefault();
+      return;
+    }
+    if (isResumeKey(e)) {
+      events.emit('ui:resume', {});
+      e.preventDefault();
+      e.stopPropagation();          // as inside the menu: gameplay never sees the key that left it
+      return;
+    }
     if (key !== 'Enter' && key !== 'Tab' && key !== 'ArrowDown' && key !== 'ArrowUp') return;
     const target = view === 'settings' ? settingInputs.sensitivity : primaryButton[screen];
     target.focus(focusOpts);

@@ -23,6 +23,7 @@
 //  ui:resume         {}        "continue" on the pause menu
 //  ui:quit           {}        "back to title" from pause/game over
 //  ui:setting        { key, value }                      player changed a setting in a menu
+//  ui:click          {}        a menu button without its own ui:* event was pressed (settings, back)
 //  ui:notify         { text, tone }                      tone: 'info' | 'good' | 'warn' — HUD toast
 //
 //  wave:start        { wave, total, isBoss }

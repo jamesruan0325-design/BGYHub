@@ -45,6 +45,8 @@ const GROUND_EXTENT = 380;   // half-size of the ground quad; outside the map it
 const ROAD_Z0 = 20;
 const ROAD_Z1 = 30;
 const SKY_RADIUS = 390;      // just inside the camera's far plane (400), outside everything else
+const ANISOTROPY = 8;        // filter taps on the surfaces seen at grazing angles
+const ANISOTROPY_LOW = 2;    // ...on the low preset and on phones, where eight cost more than they show
 
 const HUBCAP = 0x6f767b;
 
@@ -1749,11 +1751,12 @@ void main() {
   vec3 cloudCol = uHorizon * 1.25 + uMoonColor * (0.03 + 0.5 * exp(-ang * 4.0));
   col = mix(col, cloudCol, cloud * 0.55);
 
-  // Moon disc with faint maria.
+  // Moon disc with maria. The gain stays under the tone curve's shoulder: driven much harder,
+  // seas and highlands both clip to the same white and the disc reads as a blank hole.
   float disc = 1.0 - smoothstep(0.0255, 0.0275, ang);
   vec2 mp = (d - uMoonDir).xy * 52.0;
-  float maria = 0.72 + 0.28 * smoothstep(0.35, 0.75, fbm(mp + 3.0));
-  col = mix(col, uMoonColor * 5.5 * maria, disc * (1.0 - cloud * 0.5));
+  float maria = 0.25 + 0.75 * smoothstep(0.35, 0.75, fbm(mp + 3.0));
+  col = mix(col, uMoonColor * 1.9 * maria, disc * (1.0 - cloud * 0.5));
 
   col += (hash21(gl_FragCoord.xy) - 0.5) * 0.0025;      // dither the dark gradient
   gl_FragColor = vec4(max(col, 0.0), 1.0);
@@ -2000,8 +2003,10 @@ export function createWorld(ctx) {
   const { scene, renderer, camera } = ctx;
   const arena = ctx.config.arena;
   const half = arena.half;
-  const lowSpec = ctx.quality.name === 'low' || ctx.isTouch;
-  const maxAniso = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+  const isLowSpec = () => ctx.quality.name === 'low' || ctx.isTouch;
+  const anisotropy = () => Math.min(isLowSpec() ? ANISOTROPY_LOW : ANISOTROPY, renderer.capabilities.getMaxAnisotropy());
+  const lowSpec = isLowSpec();
+  const maxAniso = anisotropy();
   const rnd = mulberry32(20261212);
 
   scene.fog = new THREE.FogExp2(FOG_COLOR, FOG_DENSITY);
@@ -2037,6 +2042,7 @@ export function createWorld(ctx) {
   const groundRough = toTexture(paintGround(groundSize / 2, GROUND_ROUGH), { srgb: false, anisotropy: maxAniso });
   const grainTex = toTexture(paintGrain(), { srgb: false, repeat: true, anisotropy: maxAniso });
   grainTex.repeat.set(GROUND_SPAN / 3.2, GROUND_SPAN / 3.2);
+  const filteredTextures = [atlas, concreteTex, metalTex, woodTex, wireTex, groundMap, groundRough, grainTex];
   const groundMat = new THREE.MeshStandardMaterial({
     map: groundMap, roughnessMap: groundRough, roughness: 1, metalness: 0, bumpMap: grainTex, bumpScale: 0.9,
   });
@@ -2126,6 +2132,14 @@ export function createWorld(ctx) {
     if (moon.shadow.mapSize.x !== size) {
       moon.shadow.mapSize.set(size, size);
       if (moon.shadow.map) { moon.shadow.map.dispose(); moon.shadow.map = null; }
+    }
+    // The preset can be switched in the settings menu; three.js only re-reads a texture's
+    // filtering when the texture is uploaded again.
+    const aniso = anisotropy();
+    for (const texture of filteredTextures) {
+      if (texture.anisotropy === aniso) continue;
+      texture.anisotropy = aniso;
+      texture.needsUpdate = true;
     }
   }
   applyQuality();
@@ -2336,10 +2350,16 @@ export function createWorld(ctx) {
       { x: 0, z: 10 }, { x: -22, z: -6 }, { x: 22, z: -4 }, { x: 0, z: -22 },
       { x: -30, z: 29 }, { x: 10, z: 34 }, { x: 28, z: -30 }, { x: -30, z: -22 }, { x: 37, z: 12 },
     ],
+    // The nav grid does not know the drums, so each one keeps 3 m of walking room (the boss is
+    // 2.2 m wide) to every prop and to the next drum. In three groups the drums stand within one
+    // blast radius (6 m) of each other, so a single shot sets off a chain. They sit where the horde already
+    // parts around something bigger (a barrier, the tanker, the containers) and clear of the
+    // crate spots, so a group neither dams a lane nor goes off beside a player fetching supplies.
     barrelSpots: [
-      { x: -9, z: 7.5 }, { x: 9.5, z: -7 }, { x: -9.5, z: -20.5 }, { x: 29.5, z: -8 }, { x: 11, z: -31 },
-      { x: -25, z: -32.5 }, { x: -31, z: 6.5 }, { x: -23, z: 30.5 }, { x: 31.5, z: 16.5 }, { x: 24.5, z: 33 },
-      { x: 17.5, z: 9.5 }, { x: -6, z: 31.5 },
+      { x: -9, z: 7.5 }, { x: -9.3, z: 12.2 },                            // forecourt, behind the west barrier
+      { x: 22.5, z: 9.2 }, { x: 27, z: 9.4 }, { x: 24.8, z: 13.2 },       // unloaded beside the tanker
+      { x: 11, z: -31 }, { x: 10.2, z: -26.4 },                           // mouth of the container yard
+      { x: -31.5, z: 9.5 }, { x: -9.2, z: -20.2 }, { x: -24.6, z: -32.4 }, { x: -23, z: 30.5 }, { x: 24.8, z: 33.4 },
     ],
     titleShot: { radius: 31, height: 10, lookY: 2 },
     raycast,
