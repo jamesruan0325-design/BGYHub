@@ -7,7 +7,7 @@
 //                                               └─▶ send ─▶ reverb (generated impulse response)
 //   sfx, voices, ambient, reverb return ─▶ muffle (low-pass that closes when badly hurt / dead) ─┐
 //   music, ui ─────────────────────────────────────────────────────────────────────────────────┤
-//   master gain (settings volume / mute) ─▶ limiter (DynamicsCompressor) ─▶ trim ─▶ soft clip ─▶ output
+//   master gain (volume / mute / hidden tab) ─▶ limiter (DynamicsCompressor) ─▶ trim ─▶ soft clip ─▶ output
 //
 // One-shot sounds are pure builders `(audioContext, destination, startTime, params) → seconds`
 // collected in the SOUNDS catalogue, so each of them can be rendered through an OfflineAudioContext.
@@ -27,6 +27,13 @@ const MIN_AUDIBLE = 0.006;       // spatial gain below which a sound is not wort
 const LOW_HEALTH = 0.3;          // health fraction under which the heartbeat starts
 const HORDE_FULL = 26;           // living zombies at which the music intensity tops out
 const MAX_ERRORS = 5;            // audio shuts itself down after this many unexpected exceptions
+const HIDE_FADE = 0.08;          // time constant of the fade to silence when the tab goes to the background …
+const SHOW_FADE = 0.15;          // … and of the fade back in
+const IDLE_SUSPEND = 0.4;        // seconds of silence in the pause menu before the context is put to sleep
+const VOLUME_SETTLE = 0.15;      // seconds the volume slider has to rest before its sample click
+const UNLOCK_QUIET = 0.3;        // seconds after a weapon unlock during which the switch rustle is left out
+const HIT_DELAY = 0.05;          // a body hit sounds this long after the shot, once the muzzle crack has died away
+const REAR_CUTOFF = 1500;        // Hz: low-pass on a sound that is straight behind the listener
 
 const GROUP_SHOT = 0;
 const GROUP_ZOMBIE = 1;
@@ -96,6 +103,14 @@ function noiseBuffer(ac, kind) {
 
 function makeNoise(ac, kind) {
   const rate = ac.sampleRate;
+  const data = takePrepared(kind, rate) || noiseData(kind, rate);
+  const buffer = ac.createBuffer(1, data.length, rate);
+  buffer.getChannelData(0).set(data);
+  return buffer;
+}
+
+/** The samples of one noise loop at `rate`. */
+function noiseData(kind, rate) {
   const len = Math.floor(rate * NOISE_SECONDS);
   const fade = Math.floor(rate * 0.05);
   const raw = new Float32Array(len + fade);
@@ -118,13 +133,11 @@ function makeNoise(ac, kind) {
       raw[i] = w;
     }
   }
-  const buffer = ac.createBuffer(1, len, rate);
-  const out = buffer.getChannelData(0);
   // Equal-power cross-fade of the overhang into the head: the loop point of the filtered kinds is seamless.
-  for (let i = 0; i < len; i++) {
-    out[i] = i < fade ? raw[i] * Math.sqrt(i / fade) + raw[len + i] * Math.sqrt(1 - i / fade) : raw[i];
+  for (let i = 0; i < fade; i++) {
+    raw[i] = raw[i] * Math.sqrt(i / fade) + raw[len + i] * Math.sqrt(1 - i / fade);
   }
-  return buffer;
+  return raw.subarray(0, len);
 }
 
 /**
@@ -137,30 +150,89 @@ function makeNoise(ac, kind) {
  */
 export function makeImpulseResponse(ac, seconds) {
   const rate = ac.sampleRate;
+  const ir = ac.createBuffer(2, Math.floor(rate * seconds), rate);
+  for (let ch = 0; ch < 2; ch++) {
+    const ready = seconds === REVERB_SECONDS ? takePrepared(REVERB_PARTS[ch], rate) : null;
+    ir.getChannelData(ch).set(ready || impulseData(rate, seconds));
+  }
+  return ir;
+}
+
+/** The samples of one channel of the impulse response at `rate`. */
+function impulseData(rate, seconds) {
   const len = Math.floor(rate * seconds);
   const pre = Math.floor(rate * 0.012);
   const span = len - pre;
   const rumble = Math.min(0.5, (2 * Math.PI * 150) / rate);     // one-pole coefficient for 150 Hz
-  const ir = ac.createBuffer(2, len, rate);
-  for (let ch = 0; ch < 2; ch++) {
-    const data = ir.getChannelData(ch);
-    let energy = 0;
-    for (let i = pre; i < len; i++) {
-      const x = (i - pre) / span;
-      data[i] = (Math.random() * 2 - 1) * (1 - x) * (1 - x) * Math.exp(-3.2 * x);
-      energy += data[i] * data[i];
-    }
-    const scale = 1 / Math.sqrt(energy);
-    let lp = 0;
-    let low = 0;
-    for (let i = pre; i < len; i++) {
-      const x = (i - pre) / span;
-      lp += (0.45 - 0.38 * x) * (data[i] * scale - lp);         // low-pass that closes over time
-      low += rumble * (lp - low);
-      data[i] = lp - low;                                       // minus the lows = high-pass
-    }
+  const data = new Float32Array(len);
+  let energy = 0;
+  for (let i = pre; i < len; i++) {
+    const x = (i - pre) / span;
+    data[i] = (Math.random() * 2 - 1) * (1 - x) * (1 - x) * Math.exp(-3.2 * x);
+    energy += data[i] * data[i];
   }
-  return ir;
+  const scale = 1 / Math.sqrt(energy);
+  let lp = 0;
+  let low = 0;
+  for (let i = pre; i < len; i++) {
+    const x = (i - pre) / span;
+    lp += (0.45 - 0.38 * x) * (data[i] * scale - lp);           // low-pass that closes over time
+    low += rumble * (lp - low);
+    data[i] = lp - low;                                         // minus the lows = high-pass
+  }
+  return data;
+}
+
+// ---- sample data prepared before the first gesture ------------------------------------------
+// Filling the noise loops and the impulse response is most of the script work of starting the
+// sound engine, and it would all land on the tap that starts the game. None of it needs an
+// AudioContext (which may only be created inside that gesture), only its sample rate, and nearly
+// every output device runs at one of two. So while the title screen is up the data is computed
+// for both, one buffer per idle slice. Whatever is not ready when the context is created — or
+// was prepared for another rate — is computed on the spot.
+
+const PREPARE_RATES = [48000, 44100];
+const REVERB_PARTS = ['reverb-left', 'reverb-right'];
+const PREPARE_PARTS = [...REVERB_PARTS, 'pink', 'brown', 'white'];   // most expensive first
+const PREPARE_STEPS = PREPARE_RATES.length * PREPARE_PARTS.length;
+const PREPARE_TIMEOUT = 100;         // ms an idle slice may be put off while the frame loop keeps the thread busy
+const prepared = new Map();          // 'pink@48000' → Float32Array
+let prepareStep = -1;                // −1 = not started; PREPARE_STEPS = finished or called off
+
+function contextClass() {
+  return typeof window !== 'undefined' ? (window.AudioContext || window.webkitAudioContext || null) : null;
+}
+
+function takePrepared(part, rate) {
+  const key = part + '@' + rate;
+  const data = prepared.get(key);
+  if (!data) return null;
+  prepared.delete(key);
+  return data;
+}
+
+function startPreparing() {
+  if (prepareStep >= 0) return;
+  prepareStep = contextClass() ? 0 : PREPARE_STEPS;    // no WebAudio, nothing to prepare for
+  if (prepareStep === 0) scheduleSlice();
+}
+
+function stopPreparing() {
+  prepareStep = PREPARE_STEPS;
+  prepared.clear();
+}
+
+function scheduleSlice() {
+  if (typeof requestIdleCallback === 'function') requestIdleCallback(prepareSlice, { timeout: PREPARE_TIMEOUT });
+  else setTimeout(prepareSlice, PREPARE_TIMEOUT);
+}
+
+function prepareSlice() {
+  if (prepareStep >= PREPARE_STEPS) return;
+  const rate = PREPARE_RATES[Math.floor(prepareStep / PREPARE_PARTS.length)];
+  const part = PREPARE_PARTS[prepareStep % PREPARE_PARTS.length];
+  prepared.set(part + '@' + rate, REVERB_PARTS.includes(part) ? impulseData(rate, REVERB_SECONDS) : noiseData(part, rate));
+  if (++prepareStep < PREPARE_STEPS) scheduleSlice();
 }
 
 /** Percussive envelope: silence → `peak` in `attack` s → exponential decay (−60 dB after `decay` s). */
@@ -503,6 +575,12 @@ function buildRifle(ac, dest, t0, p) {
   noiseHit(ac, dest, t0, 0.28, 0.001, 0.075, 'bandpass', 2400 * k, 1200 * k, 1.1, 'white'); // bark
   toneHit(ac, dest, t0, 0.32, 0.001, 0.055, 'triangle', 240 * k, 80, 0.035);                // punch
   noiseHit(ac, dest, t0 + 0.015, 0.07, 0.005, 0.14, 'lowpass', 1800, 700, 0.5, 'pink');     // short tail
+  // Body: the crack alone is over in 45 ms and reads as thinner than a pistol. These two rise a few
+  // milliseconds after it, so they lengthen the shot without adding to its peak, and they are kept
+  // low (the noise is low-passed from 440 Hz downwards): the band around 1 kHz belongs to the
+  // headshot crack, which must cut through.
+  noiseHit(ac, dest, t0, 1.4, 0.006, 0.12, 'lowpass', 440 * k, 220 * k, 0.7, 'white');
+  toneHit(ac, dest, t0, 0.3, 0.014, 0.09, 'triangle', 230 * k, 95, 0.07);
   return 0.19;
 }
 
@@ -814,11 +892,14 @@ function buildPlayerDeath(ac, dest, t0) {
 function buildHeartbeat(ac, dest, t0, p) {
   const level = p.level || 1;
   const gap = lerp(0.17, 0.115, p.tight || 0);
-  // Each beat = a low thump plus an octave knock, so it still reads on small speakers.
+  // Each beat = a low thump, its octave, and a short mid knock: the first two carry the beat on
+  // headphones, the knock is the only part a phone speaker (nothing below ~500 Hz) reproduces.
   toneHit(ac, dest, t0, 0.6 * level, 0.008, 0.12, 'triangle', 98, 52, 0.08);
   toneHit(ac, dest, t0, 0.42 * level, 0.006, 0.08, 'sine', 230, 125, 0.06);
+  toneHit(ac, dest, t0, 0.35 * level, 0.004, 0.06, 'triangle', 560, 280, 0.045);
   toneHit(ac, dest, t0 + gap, 0.42 * level, 0.008, 0.11, 'triangle', 112, 60, 0.07);
   toneHit(ac, dest, t0 + gap, 0.3 * level, 0.006, 0.07, 'sine', 260, 140, 0.05);
+  toneHit(ac, dest, t0 + gap, 0.26 * level, 0.004, 0.05, 'triangle', 620, 310, 0.04);
   return gap + 0.14;
 }
 
@@ -1049,21 +1130,25 @@ function buildCreak(ac, dest, t0, p) {
 function buildPulse(ac, dest, t0, p) {
   toneHit(ac, dest, t0, 0.8 * p.level, 0.004, 0.3, 'triangle', p.f * 2.2, p.f, 0.07);
   toneHit(ac, dest, t0, 0.3 * p.level, 0.003, 0.12, 'sine', p.f * 4.4, p.f * 2, 0.06);       // skin of the drum
-  noiseHit(ac, dest, t0, 0.14 * p.level, 0.001, 0.03, 'lowpass', 900, 0, 0.6, 'pink');
+  // The stick: the only part of the drum above ~500 Hz, so the accented beats survive a phone speaker.
+  toneHit(ac, dest, t0, 0.5 * p.level, 0.003, 0.07, 'triangle', p.f * 8, p.f * 4, 0.05);
+  noiseHit(ac, dest, t0, 0.25 * p.level, 0.001, 0.03, 'lowpass', 1800, 0, 0.6, 'pink');
   return 0.33;
 }
 
 /** Music: muted bass pluck of the ostinato. p: { f, level }. */
 function buildPluck(ac, dest, t0, p) {
   const end = t0 + 0.26;
-  const tone = mkFilter(ac, 'lowpass', p.f * 9, 3);
-  glide(tone.frequency, t0, p.f * 9, p.f * 1.6, 0.14);
+  // The filter starts well above 500 Hz and the octave square is strong: the pluck of the string
+  // has to carry the note on speakers that cannot reproduce its fundamental.
+  const tone = mkFilter(ac, 'lowpass', p.f * 14, 3);
+  glide(tone.frequency, t0, p.f * 14, p.f * 4, 0.14);
   const env = mkGain(ac, 0);
-  perc(env.gain, t0, 0.5 * p.level, 0.004, 0.22);
+  perc(env.gain, t0, 0.6 * p.level, 0.004, 0.22);
   const saw = mkOsc(ac, 'sawtooth', p.f, t0, end);
   const square = mkOsc(ac, 'square', p.f * 2, t0, end);
   square.detune.value = 9;
-  const squareLevel = mkGain(ac, 0.25);
+  const squareLevel = mkGain(ac, 0.5);
   saw.connect(tone);
   square.connect(squareLevel);
   squareLevel.connect(tone);
@@ -1165,7 +1250,7 @@ export const SOUNDS = {
   impact:        sound(buildImpact, 'sfx', 0.3, 1, { gap: 0.07, near: 2, far: 45, demos: [{ pitch: 1 }, { pitch: 1, ricochet: true }] }),
   barrelHit:     sound(buildBarrelHit, 'sfx', 0.5, 3, { gap: 0.06, reverb: 0.3, near: 3, far: 50 }),
   // zombies
-  groan:         sound(buildVocal, 'voices', 0.7, 2, { gap: 0.25, reverb: 0.1, near: 2.5, far: 55, group: GROUP_ZOMBIE, demos: TYPE_DEMOS('groan') }),
+  groan:         sound(buildVocal, 'voices', 0.6, 2, { gap: 0.25, reverb: 0.1, near: 2.5, far: 55, group: GROUP_ZOMBIE, demos: TYPE_DEMOS('groan') }),
   snarl:         sound(buildVocal, 'voices', 0.8, 5, { gap: 0.1, reverb: 0.08, near: 3, far: 45, floor: 0.25, group: GROUP_ZOMBIE, demos: TYPE_DEMOS('snarl') }),
   deathCry:      sound(buildVocal, 'voices', 0.65, 3, { gap: 0.1, reverb: 0.1, near: 3, far: 45, group: GROUP_ZOMBIE, demos: TYPE_DEMOS('death') }),
   fuse:          sound(buildFuse, 'voices', 0.8, 7, { gap: 0.1, near: 4, far: 50, floor: 0.3, group: GROUP_ZOMBIE, demos: [{ dur: 0.55 }] }),
@@ -1175,7 +1260,7 @@ export const SOUNDS = {
     demos: [{ kind: 'charge', dur: 0.9 }, { kind: 'slam', dur: 0.75 }],
   }),
   bossSlam:      sound(buildSlam, 'sfx', 0.88, 10, { gap: 0.2, reverb: 0.8, near: 8, far: 140, floor: 0.4 }),
-  spawnDirt:     sound(buildSpawnDirt, 'sfx', 0.4, 1, { gap: 0.12, near: 3, far: 40 }),
+  spawnDirt:     sound(buildSpawnDirt, 'sfx', 0.7, 1, { gap: 0.12, near: 14, far: 60 }),
   hit:           sound(buildHit, 'sfx', 0.5, 4, { gap: 0.045, near: 4, far: 60, floor: 0.35 }),
   headshot:      sound(buildHeadshot, 'sfx', 0.75, 6, { gap: 0.05, reverb: 0.3, near: 4, far: 70, floor: 0.5 }),
   killConfirm:   sound(buildKillConfirm, 'ui', 0.26, 5, { gap: 0.07, demos: [{ headshot: false }, { headshot: true }] }),
@@ -1187,8 +1272,8 @@ export const SOUNDS = {
   heal:          sound(buildHeal, 'ui', 0.3, 4, { gap: 0.3 }),
   playerDeath:   sound(buildPlayerDeath, 'ui', 0.94, 10),
   heartbeat:     sound(buildHeartbeat, 'ui', 0.6, 7, { gap: 0.2, demos: [{ level: 1, tight: 0.5 }] }),
-  step:          sound(buildStep, 'sfx', 0.36, 2, { gap: 0.08, demos: [{ pitch: 1, sprint: false }, { pitch: 1, sprint: true }] }),
-  jump:          sound(buildJump, 'sfx', 0.3, 2, { gap: 0.1 }),
+  step:          sound(buildStep, 'sfx', 0.6, 2, { gap: 0.08, demos: [{ pitch: 1, sprint: false }, { pitch: 1, sprint: true }] }),
+  jump:          sound(buildJump, 'sfx', 0.45, 2, { gap: 0.1 }),
   land:          sound(buildLand, 'sfx', 0.5, 3, { gap: 0.1, demos: [{ force: 0.6 }] }),
   // pickups, power-ups, interface
   pickup:        sound(buildPickup, 'ui', 0.42, 6, { gap: 0.05, demos: Object.keys(PICKUP_TUNES).map((kind) => ({ kind })) }),
@@ -1602,6 +1687,11 @@ export function createAudio(ctx) {
 
   // ---- game state mirrored from events ----------------------------------------------------
   let paused = false;
+  let hidden = typeof document !== 'undefined' && document.hidden === true;   // tab in the background
+  let idleTimer = 0;             // pending timeout that puts the context to sleep in the pause menu
+  let asleep = false;            // suspend() was asked for in the pause menu; ac.state may not show it yet
+  let uiQuietAt = 0;             // audio-clock time at which the last sound on the (never faded) ui bus ends
+  let volumeClickAt = 0;         // audio-clock time of the pending volume sample click (0 = none)
   let over = false;              // the player died: music sinks to the drone
   let waveActive = false;
   let bossWave = false;
@@ -1622,6 +1712,9 @@ export function createAudio(ctx) {
 
   function shutdown() {
     failed = true;
+    asleep = false;
+    cancelIdle();
+    stopPreparing();
     const context = ac;
     ac = null;
     if (!context) return;
@@ -1646,15 +1739,16 @@ export function createAudio(ctx) {
 
   // ---- graph ------------------------------------------------------------------------------
 
+  /** Every write to the master gain goes through here, so a tab in the background stays silent whatever else changes. */
   function masterLevel() {
     const s = ctx.settings;
-    if (s && s.muted) return 0;
+    if (hidden || (s && s.muted)) return 0;
     const v = s && typeof s.volume === 'number' ? clamp01(s.volume) : 0.8;
     return Math.pow(v, 1.5);       // perceptually even slider
   }
 
   function boot() {
-    const Ctor = typeof window !== 'undefined' ? (window.AudioContext || window.webkitAudioContext) : null;
+    const Ctor = contextClass();
     if (!Ctor) { failed = true; return; }
     try {
       ac = new Ctor({ latencyHint: 'interactive' });
@@ -1700,6 +1794,8 @@ export function createAudio(ctx) {
     ambient = createAmbientBed(ac, buses.ambient);
     music = createMusicBed(ac, buses.music, playNote);
     music.setTier(currentTier(false), true);
+    noiseBuffer(ac, 'white');                          // the last prepared buffer: the beds already took pink and brown
+    stopPreparing();
     if (!paused) {
       for (let i = 0; i < faders.length; i++) faders[i].node.gain.setTargetAtTime(faders[i].level, t, faders[i].rise);
     }
@@ -1713,15 +1809,70 @@ export function createAudio(ctx) {
     if (failed) return;
     try {
       if (!ac) boot();
-      if (ac && ac.state !== 'running') {
+      if (ac && (asleep || ac.state !== 'running')) {
         grace = START_GRACE_FRAMES;
-        const resuming = ac.resume();
-        if (resuming && resuming.catch) resuming.catch(() => {});
+        resumeContext();
       }
+      if (ac && paused) armIdle();                     // a click in the pause menu woke the context: let it doze off again
     } catch (err) {
       console.warn('[audio] WebAudio unavailable, continuing without sound', err);
       shutdown();
     }
+  }
+
+  function resumeContext() {
+    asleep = false;
+    const resuming = ac.resume();
+    if (resuming && resuming.catch) resuming.catch(() => {});
+  }
+
+  /**
+   * The browser can stop a running context on its own (a phone call, an audio route change, a
+   * refused first start) and only lets it restart inside a user gesture: any key, click or tap
+   * during play is one. Unlike unlock() this grants no grace period, so input on a context that
+   * stays blocked never queues sounds. In the pause menu the context sleeps on purpose.
+   */
+  function wake(e) {
+    if (e.repeat) return;                              // a held key is one gesture, not thirty a second
+    if (failed || ac === null || paused || (!asleep && ac.state === 'running')) return;
+    if (e.type === 'pointerdown' && e.pointerType !== 'mouse') return;   // a touch only counts as a gesture when it lifts
+    try {
+      resumeContext();
+    } catch { /* still asleep: the next gesture tries again */ }
+  }
+
+  // ---- sleeping in the pause menu ---------------------------------------------------------
+  // Paused, every bus but `ui` is faded out, yet a running context still renders the whole graph
+  // (beds, reverb) for nothing. So it is suspended once the fade and the last menu click are over.
+  // Every way out of the pause menu is a button, whose handler calls unlock() inside the gesture.
+
+  function armIdle() {
+    cancelIdle();
+    idleTimer = setTimeout(idle, IDLE_SUSPEND * 1000);
+  }
+
+  function cancelIdle() {
+    if (idleTimer) clearTimeout(idleTimer);
+    idleTimer = 0;
+  }
+
+  function idle() {
+    idleTimer = 0;
+    if (ac === null || !paused) return;
+    if (ac.state !== 'running') {
+      if (grace > 0) armIdle();                        // a menu click is still waking the context: look again later
+      return;
+    }
+    const wait = uiQuietAt - ac.currentTime;
+    if (wait > 0) {                                    // a jingle or a click is still sounding: cutting it would pop
+      idleTimer = setTimeout(idle, wait * 1000 + 30);
+      return;
+    }
+    try {
+      const suspending = ac.suspend();
+      asleep = true;
+      if (suspending && suspending.catch) suspending.catch(() => {});
+    } catch { /* the context simply keeps running */ }
   }
 
   /** Sounds may be queued while running, or for a moment after unlock() while the context spins up. */
@@ -1849,8 +2000,11 @@ export function createAudio(ctx) {
     const behind = front < 0 ? -front : 0;
     place.pan = clamp(side * (flat / (flat + 1.5)) * 0.9, -1, 1);   // sources at the listener's feet stay centred
     place.gain = gain * (1 - 0.18 * behind);
-    // Air absorbs the highs of far sounds; sounds behind the head are a little duller too.
-    const cutoff = 18000 * Math.exp(-dist / 24) * (1 - 0.45 * behind);
+    // Air absorbs the highs of far sounds. Behind the head a sound is duller still: the further round
+    // it is, the closer the cutoff slides to REAR_CUTOFF. That tilt, not a drop in level, is what
+    // tells a groan at the back from one ahead; a threat from behind must not get quieter.
+    let cutoff = 18000 * Math.exp(-dist / 24);
+    if (behind > 0 && cutoff > REAR_CUTOFF) cutoff *= Math.pow(REAR_CUTOFF / cutoff, behind);
     place.cutoff = cutoff < 12000 ? Math.max(cutoff, 700) : 0;
     place.wet = x;
     return true;
@@ -1907,6 +2061,7 @@ export function createAudio(ctx) {
         head.connect(out);
       }
       v.end = t0 + def.build(ac, head, t0, p) + RELEASE_PAD;
+      if (def.bus === 'ui' && v.end > uiQuietAt) uiQuietAt = v.end;
     } finally {
       sink = null;
       stats.nodes += v.nodes.length;
@@ -1928,11 +2083,27 @@ export function createAudio(ctx) {
   function setPaused(flag) {
     paused = flag;
     if (!ac) return;
+    if (flag) armIdle();
+    else {
+      cancelIdle();
+      if (asleep || ac.state !== 'running') {          // left the pause menu by a key or from code, not a button
+        try {
+          grace = START_GRACE_FRAMES;
+          resumeContext();
+        } catch { /* the next key, click or tap tries again through wake() */ }
+      }
+    }
     const t = ac.currentTime;
     for (let i = 0; i < faders.length; i++) {
       const f = faders[i];
       f.node.gain.setTargetAtTime(flag ? 0 : f.level, t, flag ? 0.07 : 0.15);
     }
+  }
+
+  /** Tab hidden or shown again. Hidden, nothing may sound: not the beds of the title or game-over screen, not a ui cue. */
+  function setHidden(flag) {
+    hidden = flag;
+    if (ac) master.gain.setTargetAtTime(masterLevel(), ac.currentTime, flag ? HIDE_FADE : SHOW_FADE);
   }
 
   function setMuffle(cutoff) {
@@ -2024,6 +2195,11 @@ export function createAudio(ctx) {
       while (reloadCues !== null && reloadTime >= reloadCues.at[reloadIndex] * reloadDur) playReloadCue();
     }
 
+    if (volumeClickAt > 0 && now >= volumeClickAt) {
+      volumeClickAt = 0;
+      play(S.uiClick, null, null, 0);
+    }
+
     // Distant metallic creaks at long random intervals.
     creakTimer -= dt;
     if (creakTimer <= 0) {
@@ -2043,10 +2219,15 @@ export function createAudio(ctx) {
 
   /**
    * Once per frame, in every game mode. dt may be 0 (paused): timers that follow game time hold
-   * still, while finished voices are still collected.
+   * still, while finished voices are still collected. Before unlock() there is no context yet and
+   * the frames only set the preparation of sample data going.
    */
   function update(dt) {
-    if (failed || ac === null) return;
+    if (failed) return;
+    if (ac === null) {
+      startPreparing();                                // from the first frame on: the title screen is up
+      return;
+    }
     try {
       tick(dt > 0 ? dt : 0);
     } catch (err) {
@@ -2085,7 +2266,17 @@ export function createAudio(ctx) {
   on('ui:start', uiClick);
   on('ui:restart', uiClick);
   on('ui:resume', uiClick);
-  on('ui:setting', uiClick);
+  on('ui:click', uiClick);
+  on('ui:setting', (p) => {
+    unlock();
+    if (p.key === 'sensitivity') return;               // nothing to hear
+    if (p.key === 'volume') {
+      // The slider reports every step of a drag: one sample at the level it comes to rest on, not a rattle.
+      if (ac) volumeClickAt = ac.currentTime + VOLUME_SETTLE;
+      return;
+    }
+    play(S.uiClick, null, null, 0);
+  });
   on('ui:quit', () => {
     unlock();
     reset();
@@ -2102,6 +2293,19 @@ export function createAudio(ctx) {
   on('settings:change', (p) => {
     if (ac && (p.key === 'volume' || p.key === 'muted')) master.gain.setTargetAtTime(masterLevel(), ac.currentTime, 0.03);
   });
+  if (typeof document !== 'undefined') {
+    // main.js pauses a run when the tab is hidden, but the title and game-over screens have nothing to pause.
+    document.addEventListener('visibilitychange', () => {
+      if (!failed) setHidden(document.hidden === true);
+    });
+  }
+  if (typeof window !== 'undefined') {
+    const listening = { capture: true, passive: true };
+    window.addEventListener('pointerdown', wake, listening);
+    window.addEventListener('pointerup', wake, listening);
+    window.addEventListener('touchend', wake, listening);
+    window.addEventListener('keydown', wake, listening);
+  }
 
   // waves
   on('wave:start', (p) => {
@@ -2142,6 +2346,8 @@ export function createAudio(ctx) {
   });
   on('weapon:switch', () => {
     cancelReload();
+    // A weapon that was just unlocked is announced by its fanfare, which opens with the action being racked.
+    if (ac && ac.currentTime - lastAt[S.unlock.index] < UNLOCK_QUIET) return;
     play(S.switchWeapon, null, null, 0);
   });
   on('weapon:unlock', () => play(S.unlock, null, null, 0.12));
@@ -2172,7 +2378,7 @@ export function createAudio(ctx) {
     if (p.source === 'explosion') return;              // the blast itself is the sound
     const pos = p.point || zombiePos(p);
     if (p.headshot) play(S.headshot, { pitch: spreadBy(0.1) }, pos, 0);
-    else play(S.hit, { pitch: spreadBy(0.12) }, pos, 0);
+    else play(S.hit, { pitch: spreadBy(0.12) }, pos, HIT_DELAY);
   });
   on('zombie:killed', (p) => {
     play(S.killConfirm, { headshot: !!p.headshot }, null, 0.03);
@@ -2191,6 +2397,7 @@ export function createAudio(ctx) {
 
   // player
   on('player:hurt', (p) => {
+    if (p.health <= 0) return;                         // the fatal blow: player:died follows and has its own sound
     if (p.kind === 'acid') play(S.acidBurn, { pitch: spreadBy(0.06) }, null, 0);
     else play(S.hurt, { hard: clamp01((p.amount || 0) / 35), pitch: spreadBy(0.06) }, null, 0);
   });
