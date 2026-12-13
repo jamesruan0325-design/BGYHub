@@ -5,7 +5,7 @@ import { CONFIG } from './config.js';
 import { createEvents } from './events.js';
 import { createScore } from './score.js';
 import { loadJSON, saveJSON } from './storage.js';
-import { angleDelta, clamp, explosionFalloff } from './mathutil.js';
+import { angleDelta, clamp, damp, explosionFalloff, lerp, rayAABB, smoothstep } from './mathutil.js';
 import { createInput } from './input.js';
 import { createWorld } from './world.js';
 import { createNav } from './nav.js';
@@ -20,8 +20,54 @@ import { createAudio } from './audio.js';
 import { createHud } from './hud.js';
 
 const MAX_FRAME_DT = 0.05;      // simulation never advances more than this per frame
+const MAX_REAL_DT = 0.25;       // real-time timers ignore more than this per frame (a tab that was away)
 const DEATH_SLOWMO_TIME = 2.2;  // real seconds between dying and the game-over screen
 const NAV_RETARGET_INTERVAL = 0.2;
+const PAUSE_REDRAW_INTERVAL = 1;   // seconds between repaints of the still picture behind the pause menu
+const FAULT_FRAME_LIMIT = 60;      // consecutive frames with a failing system before the game stops with a message
+const FAULT_REPORT_LIMIT = 20;     // failures written to the console per session: one that comes and goes must not flood it
+
+// Render resolution. A preset's pixelRatio caps devicePixelRatio; the budget caps the drawing buffer
+// (in pixels) on large HiDPI viewports, but never below one buffer pixel per CSS pixel.
+const PIXEL_BUDGET = { low: 1.0e6, medium: 2.3e6, high: 3.7e6 };
+const TOUCH_AUTO_PIXEL_RATIO = 1.5;   // 'auto' on touch: the low preset, sharpened for dense phone screens
+
+// Adaptive quality (setting 'auto'): slow frame-rate samples lower resolution and shadows step by step.
+const PERF_WINDOW = 2.5;        // seconds of play per frame-rate sample
+const PERF_MIN_FPS = 27;        // just under the 30 Hz that power-saving modes and some displays cap at
+const PERF_STRIKES = 2;         // slow samples in a row before a step down
+const PERF_MAX_GAP = 1;         // a longer frame is a stall, not a sample
+const PERF_STEP_GAIN = 1.08;    // a resolution step is kept only if the frame rate rises by this factor
+const MIN_RENDER_SCALE = 0.64;  // lowest resolution, as a fraction of one buffer pixel per CSS pixel
+
+const SENSITIVITY_RANGE = [0.3, 2.5];   // same limits as the settings sliders
+const VOLUME_RANGE = [0, 1];
+
+// Game-over camera: rises from the death pose into a slow orbit round the place the player fell.
+const OVER_EASE_TIME = 1.6;       // real seconds from the death pose to the orbit
+const OVER_ORBIT_SPEED = 0.08;    // rad/s
+const OVER_ORBIT_START = 2.5;     // rad round from behind the player's back: ahead and to one side
+const OVER_ELEVATION = 0.5;       // rad above the horizon, seen from the body
+const OVER_DISTANCE = 8.5;        // metres from the body, less where the world is in the way
+const OVER_MIN_DISTANCE = 0.1;
+const OVER_CLEARANCE = 0.35;      // metres kept between the camera and anything solid
+const OVER_PROBE_STEP = 0.06;     // rad from one probe ray to the next: the camera's own and two either side of it
+const OVER_PULL_RATE = 4;         // 1/s the camera closes in at; it backs off at OVER_RELEASE_RATE
+const OVER_RELEASE_RATE = 1.2;
+const OVER_LIFT_BELOW = 4.5;      // closer than this the camera also rises, to look down past the horde
+const OVER_LIFT = 0.8;            // metres of height per metre closer
+const OVER_TURN_AHEAD = 0.3;      // rad: the orbit turns back from anything this far ahead that would bring it that close
+const OVER_TURN_RATE = 1.5;       // 1/s the orbit changes direction at
+const OVER_PIVOT_HEIGHT = 1.0;
+const OVER_FOCUS_HEIGHT = 0.7;
+const OVER_FOCUS_SIDE = 0.2;      // wide screen: the body sits this fraction of the half-width right of centre
+const OVER_FOCUS_NEAR = 0.54;     // tall screen: the aim moves this fraction of the way from the body to the ground under the camera
+// Metres from the camera to the body per metre between them over the ground, on the full orbit.
+const OVER_SLANT = Math.hypot(1, Math.tan(OVER_ELEVATION) + (OVER_PIVOT_HEIGHT - OVER_FOCUS_HEIGHT) / (OVER_DISTANCE * Math.cos(OVER_ELEVATION)));
+
+const TEXT_BOOT_FAILED = '游戏启动失败，请刷新页面重试；若仍无法运行，请换用新版 Chrome、Edge 或 Safari。';
+const TEXT_RUN_FAILED = '游戏运行出错，请刷新页面重试。';
+const TEXT_CONTEXT_LOST = '画面中断，正在恢复…若长时间未恢复，请刷新页面重试。';
 
 function showFatal(message) {
   let el = document.getElementById('fatal');
@@ -36,17 +82,77 @@ function showFatal(message) {
   el.hidden = false;
 }
 
-function detectTouch() {
-  try {
-    return window.matchMedia('(pointer: coarse)').matches && (navigator.maxTouchPoints > 0 || 'ontouchstart' in window);
-  } catch {
-    return 'ontouchstart' in window;
+/**
+ * A plate over every screen, under the fatal message. The HUD's toasts cannot carry a notice
+ * that has to be read on the title, pause and game-over screens: they are hidden there.
+ */
+function showNotice(message) {
+  let el = document.getElementById('notice');
+  if (!el) {
+    el = document.createElement('div');
+    el.id = 'notice';
+    el.setAttribute('role', 'status');
+    el.style.cssText = 'position:fixed;top:calc(.9rem + env(safe-area-inset-top, 0px));left:50%;transform:translateX(-50%);' +
+      'width:max-content;max-width:92%;padding:.4rem 1rem;background:var(--slate, #1b2730);' +
+      'border-left:3px solid var(--sodium, #f1a43a);color:var(--sodium, #f1a43a);font-weight:500;letter-spacing:.08em;' +
+      'text-align:center;word-break:keep-all;text-wrap:balance;pointer-events:none;z-index:900';
+    document.body.appendChild(el);
   }
+  el.textContent = message;
+  el.hidden = false;
+}
+
+function hideNotice() {
+  const el = document.getElementById('notice');
+  if (el) el.hidden = true;
+}
+
+function detectTouch() {
+  if (!(navigator.maxTouchPoints > 0 || 'ontouchstart' in window)) return false;
+  try {
+    if (window.matchMedia('(pointer: coarse)').matches) return true;
+  } catch {
+    return true;
+  }
+  // A phone whose primary pointer reports as fine (a stylus model) still needs the touch controls;
+  // a touch-screen laptop, with a desktop user agent, keeps mouse and keyboard.
+  const uaData = navigator.userAgentData;
+  if (uaData && typeof uaData.mobile === 'boolean') return uaData.mobile;
+  return /Mobi|iPhone|iPod/i.test(navigator.userAgent || '');
 }
 
 function resolveQuality(name, isTouch) {
-  const key = name in CONFIG.quality ? name : (isTouch ? 'low' : 'high');
-  return { ...CONFIG.quality[key] };
+  if (Object.prototype.hasOwnProperty.call(CONFIG.quality, name)) return { ...CONFIG.quality[name] };
+  // 'auto'. Adaptive quality steps a device down from here if it cannot keep up.
+  return isTouch ? { ...CONFIG.quality.low, pixelRatio: TOUCH_AUTO_PIXEL_RATIO } : { ...CONFIG.quality.high };
+}
+
+/** Stored settings are untrusted: keep known keys of the right type, within the ranges the menu offers. */
+function loadSettings() {
+  const defaults = CONFIG.settingsDefaults;
+  const settings = { ...defaults };
+  const stored = loadJSON('settings', null);
+  if (stored && typeof stored === 'object') {
+    for (const key of Object.keys(defaults)) {
+      if (typeof stored[key] === typeof defaults[key]) settings[key] = stored[key];
+    }
+  }
+  settings.sensitivity = clamp(settings.sensitivity, SENSITIVITY_RANGE[0], SENSITIVITY_RANGE[1]);
+  settings.volume = clamp(settings.volume, VOLUME_RANGE[0], VOLUME_RANGE[1]);
+  if (!Object.prototype.hasOwnProperty.call(CONFIG.quality, settings.quality)) settings.quality = defaults.quality;
+  return settings;
+}
+
+function toCount(value) {
+  const n = Math.floor(Number(value));
+  return Number.isFinite(n) && n > 0 ? n : 0;
+}
+
+/** A stored record that is not a number could never be beaten: coerce it once, here. */
+function loadBest() {
+  const stored = loadJSON('best', null);
+  const record = stored && typeof stored === 'object' ? stored : {};
+  return { score: toCount(record.score), wave: toCount(record.wave) };
 }
 
 function boot() {
@@ -54,7 +160,7 @@ function boot() {
   if (!canvas) { showFatal('页面缺少 #game-canvas，无法启动游戏。'); return; }
 
   const isTouch = detectTouch();
-  const settings = { ...CONFIG.settingsDefaults, ...loadJSON('settings', {}) };
+  const settings = loadSettings();
   const quality = resolveQuality(settings.quality, isTouch);
 
   /** @type {THREE.WebGLRenderer} */
@@ -152,10 +258,13 @@ function boot() {
   };
 
   // ---- run bookkeeping --------------------------------------------------------------------
-  let best = loadJSON('best', { score: 0, wave: 0 });
+  let best = loadBest();
   let waveFlawless = true;
   let deathTimer = 0;
   let navTimer = 0;
+  let halted = false;             // a system kept failing: the loop has stopped behind a message
+  let redraw = true;              // the picture changed while no frame was due (pause menu)
+  let warmPending = true;         // shader variants of hidden objects still have to be compiled
 
   function resetRun() {
     state.time = 0;
@@ -176,10 +285,19 @@ function boot() {
 
   function setMode(mode) {
     state.mode = mode;
+    redraw = true;
     input.setEnabled(mode === 'playing');
   }
 
+  /** True (after telling the player) while the WebGL context is gone: nothing could be seen. */
+  function pictureLost() {
+    if (!renderer.getContext().isContextLost()) return false;
+    showNotice(TEXT_CONTEXT_LOST);
+    return true;
+  }
+
   function showTitle() {
+    bankRun();
     resetRun();
     setMode('menu');
     input.exitLock();
@@ -188,6 +306,8 @@ function boot() {
 
   /** Must run inside a user gesture (menu click): it unlocks audio and requests pointer lock. */
   function startRun() {
+    if (halted || pictureLost()) return;
+    bankRun();
     audio.unlock();
     input.requestLock();
     resetRun();
@@ -206,7 +326,7 @@ function boot() {
 
   /** Must run inside a user gesture. */
   function resume() {
-    if (state.mode !== 'paused') return;
+    if (state.mode !== 'paused' || halted || pictureLost()) return;
     audio.unlock();
     input.requestLock();
     setMode('playing');
@@ -232,20 +352,33 @@ function boot() {
     };
   }
 
-  function gameOver() {
-    const stats = buildStats();
-    if (stats.score > (best.score || 0)) {
+  /** Fold a run's result into the stored record and into the stats that report it. */
+  function commitBest(stats) {
+    if (stats.score > best.score) {
       stats.isNewBest = true;
-      best = { score: stats.score, wave: Math.max(stats.wave, best.wave || 0) };
-    } else if (stats.wave > (best.wave || 0)) {
-      best = { score: best.score || 0, wave: stats.wave };
+      best = { score: stats.score, wave: Math.max(stats.wave, best.wave) };
+    } else if (stats.wave > best.wave) {
+      best = { score: best.score, wave: stats.wave };
+    } else {
+      return;
     }
     saveJSON('best', best);
     stats.best = best.score;
     stats.bestWave = best.wave;
+  }
+
+  /** A run left through the pause menu still counts toward the record (game over has banked its own). */
+  function bankRun() {
+    if (state.mode === 'playing' || state.mode === 'paused') commitBest(buildStats());
+  }
+
+  function gameOver() {
+    const stats = buildStats();
+    commitBest(stats);
     state.dying = false;
     setMode('gameover');
     input.exitLock();
+    startOverCamera();
     hud.showScreen('gameover', stats);
     events.emit('game:over', { stats });
   }
@@ -261,8 +394,21 @@ function boot() {
   });
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) pause();
+    else redraw = true;           // a browser may drop the canvas of a tab that was away
   });
   window.addEventListener('blur', () => pause());
+
+  // three.js restores its own GL state; the game only has to stop while nothing can be seen and
+  // rebuild what depends on the context once it is back.
+  canvas.addEventListener('webglcontextlost', () => {
+    pause();
+    showNotice(TEXT_CONTEXT_LOST);
+  });
+  canvas.addEventListener('webglcontextrestored', () => {
+    hideNotice();
+    warmPending = true;
+    applyQuality();
+  });
 
   events.on('weapon:fire', ({ hitZombie }) => {
     score.stats.shots += 1;
@@ -288,8 +434,13 @@ function boot() {
     deathTimer = DEATH_SLOWMO_TIME;
   });
 
+  let warmedShadows = ctx.quality.shadows;
   function applyQuality() {
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, ctx.quality.pixelRatio));
+    // Lit materials compile a different program with and without shadows.
+    if (ctx.quality.shadows !== warmedShadows) {
+      warmedShadows = ctx.quality.shadows;
+      warmPending = true;
+    }
     resize(true);
     events.emit('quality:change', { quality: ctx.quality });
   }
@@ -300,7 +451,7 @@ function boot() {
     saveJSON('settings', settings);
     if (key === 'quality') {
       Object.assign(ctx.quality, resolveQuality(value, isTouch));
-      autoQualityLocked = value !== 'auto';
+      resetAdaptiveQuality();
       applyQuality();
     }
     events.emit('settings:change', { key, value });
@@ -309,13 +460,27 @@ function boot() {
   // ---- viewport ---------------------------------------------------------------------------
   let viewW = 0;
   let viewH = 0;
+  let viewRatio = 0;
+
+  /** Drawing-buffer pixels per CSS pixel for a viewport of w × h CSS pixels. */
+  function renderPixelRatio(w, h) {
+    const q = ctx.quality;
+    const budget = PIXEL_BUDGET[q.name];
+    const cap = budget > 0 ? Math.max(1, Math.sqrt(budget / (w * h))) : Infinity;
+    return Math.min(window.devicePixelRatio || 1, q.pixelRatio, cap);
+  }
+
+  /** Runs every frame: devicePixelRatio changes (browser zoom, another monitor) without any event. */
   function resize(force) {
     const w = Math.max(1, canvas.clientWidth || window.innerWidth);
     const h = Math.max(1, canvas.clientHeight || window.innerHeight);
-    if (!force && w === viewW && h === viewH) return;
+    const ratio = renderPixelRatio(w, h);
+    if (!force && w === viewW && h === viewH && ratio === viewRatio) return;
     viewW = w;
     viewH = h;
-    renderer.setSize(w, h, false);
+    viewRatio = ratio;
+    renderer.setDrawingBufferSize(w, h, ratio);
+    redraw = true;                // resizing the buffer clears it
     camera.aspect = w / h;
     camera.updateProjectionMatrix();
     events.emit('resize', { width: w, height: h });
@@ -324,31 +489,80 @@ function boot() {
 
   // ---- adaptive quality (only when the setting is 'auto') ---------------------------------
   let autoQualityLocked = settings.quality !== 'auto';
+  let scalingLocked = false;      // a resolution step did not pay: fill rate is not what limits this device
   let perfTime = 0;
   let perfFrames = 0;
   let perfStrikes = 0;
+  /** The resolution step on trial: what it replaced, and the frame rate it has to beat. */
+  const trial = { active: false, fps: 0, pixelRatio: 0, particles: 0 };
 
-  function stepDownQuality() {
+  function resetAdaptiveQuality() {
+    autoQualityLocked = settings.quality !== 'auto';
+    scalingLocked = false;
+    perfTime = 0;
+    perfFrames = 0;
+    perfStrikes = 0;
+    trial.active = false;
+  }
+
+  /**
+   * One step: supersampling goes first (down to one buffer pixel per CSS pixel), then shadows, then
+   * resolution below native. Steps start from the ratio actually in use, so each one changes the picture.
+   * A resolution step is on trial until the next sample (see trackPerformance). The shadow step is
+   * not: putting shadows back would recompile every lit material a second time.
+   */
+  function stepDownQuality(fps) {
     const q = ctx.quality;
-    const dpr = Math.min(window.devicePixelRatio || 1, q.pixelRatio);
-    if (dpr > 1.01) q.pixelRatio = Math.max(1, dpr - 0.5);
-    else if (q.shadows) { q.shadows = false; q.particles = Math.min(q.particles, 0.75); }
-    else if (q.pixelRatio > 0.65) { q.pixelRatio = Math.max(0.6, q.pixelRatio * 0.8); q.particles = Math.min(q.particles, 0.45); }
-    else return;
+    const native = Math.min(1, window.devicePixelRatio || 1);
+    let ratio = 0;
+    let particles = q.particles;
+    if (!scalingLocked && viewRatio > native * 1.01) {
+      ratio = Math.max(native, viewRatio - 0.5);
+    } else if (q.shadows) {
+      q.shadows = false;
+      q.particles = Math.min(q.particles, 0.75);
+    } else if (!scalingLocked && viewRatio > native * MIN_RENDER_SCALE * 1.01) {
+      ratio = Math.max(native * MIN_RENDER_SCALE, viewRatio * 0.8);
+      particles = Math.min(particles, 0.45);
+    } else {
+      autoQualityLocked = true;
+      return;
+    }
+    if (ratio > 0) {
+      trial.active = true;
+      trial.fps = fps;
+      trial.pixelRatio = q.pixelRatio;
+      trial.particles = q.particles;
+      q.pixelRatio = ratio;
+      q.particles = particles;
+    }
     applyQuality();
   }
 
   function trackPerformance(rawDt) {
-    if (autoQualityLocked || state.mode !== 'playing' || rawDt > 0.25) return;
+    if (autoQualityLocked || state.mode !== 'playing' || rawDt > PERF_MAX_GAP) return;
     perfTime += rawDt;
     perfFrames += 1;
-    if (perfTime < 2.5) return;
+    if (perfTime < PERF_WINDOW) return;
     const fps = perfFrames / perfTime;
     perfTime = 0;
     perfFrames = 0;
-    if (fps < 33) {
+    if (trial.active) {
+      trial.active = false;
+      if (fps < trial.fps * PERF_STEP_GAIN) {
+        // Fewer pixels bought nothing (a capped frame rate, or a busy main thread): take them back
+        // and leave resolution alone from here on.
+        ctx.quality.pixelRatio = trial.pixelRatio;
+        ctx.quality.particles = trial.particles;
+        scalingLocked = true;
+        perfStrikes = 0;
+        applyQuality();
+        return;
+      }
+    }
+    if (fps < PERF_MIN_FPS) {
       perfStrikes += 1;
-      if (perfStrikes >= 2) { perfStrikes = 0; stepDownQuality(); }
+      if (perfStrikes >= PERF_STRIKES) { perfStrikes = 0; stepDownQuality(fps); }
     } else {
       perfStrikes = 0;
     }
@@ -493,63 +707,316 @@ function boot() {
     if (camera.fov !== CONFIG.player.fov) { camera.fov = CONFIG.player.fov; camera.updateProjectionMatrix(); }
   }
 
+  // ---- game-over camera -------------------------------------------------------------------
+  const overPivot = new THREE.Vector3();
+  const overRay = new THREE.Vector3();
+  const overEye = new THREE.Vector3();
+  const overFocus = new THREE.Vector3();
+  const overMatrix = new THREE.Matrix4();
+  const overQuat = new THREE.Quaternion();
+  const overBox = { minX: 0, minY: 0, minZ: 0, maxX: 0, maxY: 0, maxZ: 0 };
+  let overTime = 0;
+  let overAngle = 0;
+  let overTurn = 1;               // the way the orbit is heading: 1 or -1
+  let overSpin = 0;               // rad/s, eased toward that heading
+  let overGoal = 0;
+  let overDist = 0;
+
+  /**
+   * How far a camera can travel from `from` along `dir` (at most `max`) and still be
+   * OVER_CLEARANCE away from everything that stops a bullet. An obstacle closer than that to
+   * `from` itself counts with the gap it has, or the camera could not leave at all.
+   */
+  function overCast(from, dir, max) {
+    const list = world.colliders;
+    let reach = max;
+    for (let i = 0; i < list.length; i++) {
+      const c = list[i];
+      if (!c.bullets || !c.active) continue;
+      const gap = Math.max(c.minX - from.x, from.x - c.maxX, c.minY - from.y, from.y - c.maxY, c.minZ - from.z, from.z - c.maxZ);
+      if (gap <= 0) continue;
+      const pad = Math.min(OVER_CLEARANCE, gap * 0.9);
+      overBox.minX = c.minX - pad; overBox.maxX = c.maxX + pad;
+      overBox.minY = c.minY - pad; overBox.maxY = c.maxY + pad;
+      overBox.minZ = c.minZ - pad; overBox.maxZ = c.maxZ + pad;
+      const t = rayAABB(from.x, from.y, from.z, dir.x, dir.y, dir.z, overBox, reach);
+      if (t >= 0) reach = t;
+    }
+    return reach;
+  }
+
+  /** Free distance from the body along the orbit ray at `angle`; leaves that ray in overRay. */
+  function overReach(angle) {
+    const flat = Math.cos(OVER_ELEVATION);
+    overRay.set(Math.sin(angle) * flat, Math.sin(OVER_ELEVATION), Math.cos(angle) * flat);
+    return overCast(overPivot, overRay, OVER_DISTANCE);
+  }
+
+  /**
+   * How far out a camera at `angle` may sit: the shortest of its own ray and two either side,
+   * so that it has pulled in by the time an obstacle comes round. Its own ray is cast last and
+   * stays in overRay.
+   */
+  function overRoom(angle) {
+    let room = OVER_DISTANCE;
+    for (let i = 1; i <= 2; i++) {
+      room = Math.min(room, overReach(angle - i * OVER_PROBE_STEP), overReach(angle + i * OVER_PROBE_STEP));
+    }
+    return Math.max(OVER_MIN_DISTANCE, Math.min(room, overReach(angle)));
+  }
+
+  function startOverCamera() {
+    overTime = 0;
+    overTurn = 1;
+    overSpin = 0;
+    overPivot.set(player.pos.x, OVER_PIVOT_HEIGHT, player.pos.z);
+    // Start where the coming stretch of the orbit is most open, preferring headings near the default.
+    let most = -1;
+    for (let i = 0; i < 8; i++) {
+      const start = player.yaw + OVER_ORBIT_START + ((i + 1) >> 1) * (i & 1 ? 1 : -1) * (Math.PI / 4);
+      let room = Infinity;
+      for (let k = 0; k < 5; k++) room = Math.min(room, overRoom(start + k * OVER_PROBE_STEP * 3));
+      if (room > most + 0.25) { most = room; overAngle = start; }
+    }
+    overGoal = overDist = overRoom(overAngle);
+  }
+
+  function stepOverCamera(realDt) {
+    overTime += realDt;
+    overPivot.set(player.pos.x, OVER_PIVOT_HEIGHT, player.pos.z);
+    // Beside a wall or a vehicle a full circle would spend half its time pressed against it, looking
+    // straight down. From open ground the orbit turns back before that and sweeps the open side.
+    if (overReach(overAngle + overTurn * OVER_TURN_AHEAD) < OVER_LIFT_BELOW && overReach(overAngle) >= OVER_LIFT_BELOW) {
+      overTurn = -overTurn;
+    }
+    overSpin = damp(overSpin, overTurn * OVER_ORBIT_SPEED, OVER_TURN_RATE, realDt);
+    overAngle += overSpin * realDt;
+    const room = overRoom(overAngle);             // overRay is now the camera's own ray
+    // Two stages, so the camera gathers speed rather than lurching when something comes into its path.
+    overGoal = damp(overGoal, room, room < overGoal ? OVER_PULL_RATE : OVER_RELEASE_RATE, realDt);
+    overDist = damp(overDist, overGoal, OVER_PULL_RATE, realDt);
+    overEye.copy(overPivot).addScaledVector(overRay, overDist);
+    // Pushed in close, the camera would sit among the horde: rise instead, as far as there is headroom.
+    const lift = Math.max(0, OVER_LIFT_BELOW - overDist) * OVER_LIFT;
+    if (lift > 0) overEye.y += overCast(overEye, camera.up, lift);
+
+    // player.update() has just written the death pose, and the field of view of a player who died
+    // aiming (weapons stop updating then): blend from both.
+    const k = smoothstep(0, OVER_EASE_TIME, overTime);
+    const fov = lerp(camera.fov, CONFIG.player.fov, k);
+    if (camera.fov !== fov) { camera.fov = fov; camera.updateProjectionMatrix(); }
+
+    // The report fills the left of a wide screen and the lower half of a tall one: turn the view
+    // left, or tip it down, so the body shows beside or above it. Both shifts are fractions of the
+    // camera's distance over the ground. Measured in metres they would swing the view right round
+    // whenever the camera is pushed in over the body.
+    const side = OVER_FOCUS_SIDE * clamp((camera.aspect - 1) * 2, 0, 1) * Math.tan(fov * Math.PI / 360) * camera.aspect * OVER_SLANT;
+    const near = OVER_FOCUS_NEAR * clamp((1 - camera.aspect) * 2, 0, 1);
+    const dx = overEye.x - overPivot.x;
+    const dz = overEye.z - overPivot.z;
+    overFocus.set(overPivot.x + dx * near - dz * side, OVER_FOCUS_HEIGHT, overPivot.z + dz * near + dx * side);
+    overMatrix.lookAt(overEye, overFocus, camera.up);
+    overQuat.setFromRotationMatrix(overMatrix);
+    camera.position.lerp(overEye, k);
+    camera.quaternion.slerp(overQuat, k);
+  }
+
+  // ---- shader warm-up ---------------------------------------------------------------------
+  // Zombies, effects, pickups and spare weapons sit hidden in their scenes until first used, and
+  // three.js compiles a material (and uploads its geometry and textures) the first time it is drawn:
+  // in the middle of a fight. One throwaway frame with everything shown pays for that up front.
+  const warmHidden = [];
+  const warmEmpty = [];
+  const warmCulled = [];
+  const warmCasters = [];
+
+  // The shadow pass draws every caster with one shared depth material and picks a new program for
+  // it only when instancing and the like change from one caster to the next, so which variants
+  // exist depends on the order casters happen to be drawn in. Marking the material stale before
+  // each caster builds every caster's own variant.
+  function warmDepthVariant(_renderer, _object, _camera, _shadowCamera, _geometry, depthMaterial) {
+    depthMaterial.needsUpdate = true;
+  }
+
+  function warmReveal(object) {
+    if (object.isLight) return;                   // an extra light would compile programs for the wrong light count
+    if (!object.visible) { object.visible = true; warmHidden.push(object); }
+    if (object.frustumCulled) { object.frustumCulled = false; warmCulled.push(object); }
+    if (object.isInstancedMesh && object.count === 0) { object.count = 1; warmEmpty.push(object); }
+    if (object.castShadow && !Object.prototype.hasOwnProperty.call(object, 'onBeforeShadow')) {
+      object.onBeforeShadow = warmDepthVariant;
+      warmCasters.push(object);
+    }
+  }
+
+  function warmScene(target, eye) {
+    target.traverse(warmReveal);
+    try {
+      // Drawn to the canvas itself: a render target would select other tone-mapping variants.
+      // Twice, because the shadow pass keys its depth programs on the light set-up left by the
+      // render before it, which only the first pass makes current.
+      renderer.render(target, eye);
+      renderer.render(target, eye);
+    } finally {
+      for (let i = 0; i < warmHidden.length; i++) warmHidden[i].visible = false;
+      for (let i = 0; i < warmCulled.length; i++) warmCulled[i].frustumCulled = true;
+      for (let i = 0; i < warmEmpty.length; i++) warmEmpty[i].count = 0;
+      for (let i = 0; i < warmCasters.length; i++) delete warmCasters[i].onBeforeShadow;
+      warmHidden.length = 0;
+      warmCulled.length = 0;
+      warmEmpty.length = 0;
+      warmCasters.length = 0;
+    }
+  }
+
+  let warmViewMissing = false;
+
+  /** Call right before a normal frame is drawn: that frame replaces this one before it is ever shown. */
+  function warmUp() {
+    warmPending = false;
+    try {
+      warmScene(scene, camera);
+      // The view-model has a scene of its own, reached through two handles weapons.js keeps for
+      // tools. Without them every weapon would compile at its first draw again: say so.
+      if (weapons.viewScene && weapons.viewCamera) {
+        warmScene(weapons.viewScene, weapons.viewCamera);
+      } else if (!warmViewMissing) {
+        warmViewMissing = true;
+        console.warn('[main] weapons.viewScene / viewCamera not found: the view-model is not warmed up');
+      }
+    } catch (err) {
+      console.warn('[main] shader warm-up skipped', err);
+    }
+  }
+
+  // ---- frame loop -------------------------------------------------------------------------
   let lastMs = performance.now();
   let frameCount = 0;
+  let sinceDraw = 0;              // real seconds since the last frame was drawn
+  let faultStreak = 0;
+  let faultReports = 0;
+  let frameFaulted = false;
+  let lastFault = null;
+  const faultLogged = { simulation: false, presentation: false, render: false, input: false };
+
+  /**
+   * One broken system must not take the picture and the input with it: note the failure and carry
+   * on. A run of failing frames is reported once per stage, not once per frame.
+   */
+  function reportFault(stage, err) {
+    frameFaulted = true;
+    lastFault = err;
+    if (faultLogged[stage] || faultReports >= FAULT_REPORT_LIMIT) return;
+    faultLogged[stage] = true;
+    faultReports += 1;
+    console.error(`[main] ${stage} failed`, err);
+  }
+
+  /** The failure did not go away: stop for good rather than let a half-working run play on. */
+  function halt() {
+    halted = true;
+    console.error('[main] stopped after repeated failures', lastFault);
+    try {
+      if (state.mode === 'playing') setMode('paused');
+      input.exitLock();
+      events.emit('game:pause', {});              // fades the audio
+    } catch (err) {
+      console.error(err);
+    }
+    showFatal(TEXT_RUN_FAILED);
+  }
+
   function frame(nowMs) {
+    if (halted) return;
     requestAnimationFrame(frame);
     const rawDt = Math.max(0, (nowMs - lastMs) / 1000);
     lastMs = nowMs;
     const frameDt = Math.min(rawDt, MAX_FRAME_DT);
+    const realDt = Math.min(rawDt, MAX_REAL_DT);
     // debug.timeScale > 1 runs several fixed-size simulation steps per frame (fast-forward for
     // tests) instead of one oversized step; values below 1 are plain slow motion.
     const scale = Math.max(0, ctx.debug.timeScale);
     const steps = scale > 1 ? Math.min(24, Math.ceil(scale)) : 1;
     const stepDt = (frameDt * scale) / steps;
     let dt = 0;                   // simulated seconds this frame, shared by world/effects/audio/hud
-    resize(false);
-    trackPerformance(rawDt);
+    frameFaulted = false;
 
-    input.update(frameDt);
+    try {
+      resize(false);
+      trackPerformance(rawDt);
 
-    if (state.mode === 'playing') {
-      if (input.state.pausePressed) {
-        pause();
-      } else {
-        for (let s = 0; s < steps && state.mode === 'playing'; s++) {
-          if (s > 0) input.endFrame();          // one-shot presses count once per frame
-          if (ctx.debug.bot) runBot(stepDt);
-          let d = stepDt;
-          if (state.dying) {
-            deathTimer -= frameDt / steps;      // the death pause runs on real time
-            d *= 0.35;
+      input.update(frameDt);
+
+      if (state.mode === 'playing') {
+        if (input.state.pausePressed) {
+          pause();
+        } else {
+          // The death pause runs on real time, however slowly frames arrive.
+          if (state.dying) deathTimer -= realDt;
+          for (let s = 0; s < steps && state.mode === 'playing'; s++) {
+            if (s > 0) input.endFrame();          // one-shot presses count once per frame
+            if (ctx.debug.bot) runBot(stepDt);
+            let d = stepDt;
+            if (state.dying) d *= 0.35;
+            stepPlaying(d);
+            dt += d;
+            if (state.dying && deathTimer <= 0) gameOver();
           }
-          stepPlaying(d);
-          dt += d;
-          if (state.dying && deathTimer <= 0) gameOver();
         }
-      }
-    } else if (state.mode === 'menu') {
-      dt = frameDt;
-      stepTitleCamera(dt);
-    } else if (state.mode === 'gameover') {
-      dt = frameDt * 0.5;
-      player.update(dt);
-      zombies.update(dt);
-    }                             // paused: dt stays 0, menus animate on their own clocks
-
-    world.update(dt);
-    effects.update(dt);
-    audio.update(dt);
-    hud.update(dt);
-
-    frameCount += 1;
-    if (!(ctx.debug.renderEvery > 1) || frameCount % ctx.debug.renderEvery === 0) {
-      renderer.clear();
-      renderer.render(scene, camera);
-      if ((state.mode === 'playing' || state.mode === 'paused') && player.alive) weapons.renderViewModel(renderer);
+      } else if (state.mode === 'menu') {
+        dt = frameDt;
+        stepTitleCamera(dt);
+      } else if (state.mode === 'gameover') {
+        dt = frameDt * 0.5;
+        player.update(dt);
+        stepOverCamera(realDt);
+        zombies.update(dt);
+      }                           // paused: dt stays 0, menus animate on their own clocks
+    } catch (err) {
+      reportFault('simulation', err);
     }
 
-    input.endFrame();
+    try {
+      world.update(dt);
+      effects.update(dt);
+      audio.update(dt);
+      hud.update(dt);
+    } catch (err) {
+      reportFault('presentation', err);
+    }
+
+    try {
+      frameCount += 1;
+      sinceDraw += realDt;
+      // Nothing moves behind the pause menu: repaint only when the picture changed, and now and
+      // then in case the browser dropped it.
+      const still = state.mode === 'paused' && !redraw && sinceDraw < PAUSE_REDRAW_INTERVAL;
+      if (!still && (!(ctx.debug.renderEvery > 1) || frameCount % ctx.debug.renderEvery === 0)) {
+        redraw = false;
+        sinceDraw = 0;
+        if (warmPending) warmUp();
+        renderer.clear();
+        renderer.render(scene, camera);
+        if ((state.mode === 'playing' || state.mode === 'paused') && player.alive) weapons.renderViewModel(renderer);
+      }
+    } catch (err) {
+      reportFault('render', err);
+    }
+
+    try {
+      input.endFrame();
+    } catch (err) {
+      reportFault('input', err);
+    }
+
+    if (frameFaulted) {
+      faultStreak += 1;
+      if (faultStreak >= FAULT_FRAME_LIMIT) halt();
+    } else if (faultStreak > 0) {
+      // The failure passed: whatever fails next is news again.
+      faultStreak = 0;
+      faultLogged.simulation = faultLogged.presentation = faultLogged.render = faultLogged.input = false;
+    }
   }
 
   // ---- go ---------------------------------------------------------------------------------
@@ -580,5 +1047,14 @@ function boot() {
   };
 }
 
-if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot);
-else boot();
+function safeBoot() {
+  try {
+    boot();
+  } catch (err) {
+    console.error(err);
+    showFatal(TEXT_BOOT_FAILED);
+  }
+}
+
+if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', safeBoot);
+else safeBoot();

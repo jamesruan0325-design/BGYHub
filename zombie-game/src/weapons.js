@@ -1508,9 +1508,10 @@ export function createWeapons(ctx) {
     grenades: grenadeCfg.start,
     adsAmount: 0,
     reset, update, getSpread, unlock, addAmmo, addGrenades, renderViewModel, getMuzzleWorldPosition,
-    // Not part of the contract: handles for tests and debugging.
+    // The view-model's own scene and camera: main.js draws them once in its shader warm-up.
     viewScene: view.scene,
     viewCamera: view.camera,
+    // Not part of the contract: a handle for tests and debugging.
     grenadesInFlight: grenades.pool,
   };
 
