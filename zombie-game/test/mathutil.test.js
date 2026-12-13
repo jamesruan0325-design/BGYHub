@@ -1,0 +1,613 @@
+// Unit tests for the pure helpers in src/mathutil.js. Run: node --test test/
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  TAU, clamp, clamp01, lerp, invLerp, smoothstep, damp, wrapAngle, angleDelta,
+  mulberry32, randRange, randInt, pick, weightedPick, explosionFalloff, damageFalloff,
+  rayAABB, raySphere, rayCylinderY, circleIntersectsAABB, resolveCircleAABB,
+} from '../src/mathutil.js';
+import { CONFIG } from '../src/config.js';
+
+const near = (a, b, eps = 1e-9) => Math.abs(a - b) <= eps;
+const S = Math.SQRT1_2;
+
+/** rng stub that replays the given values (then repeats the last one). */
+function seq(...values) {
+  let i = 0;
+  return () => values[Math.min(i++, values.length - 1)];
+}
+
+// ---- scalars ------------------------------------------------------------------------------
+
+test('mathutil: TAU, clamp, clamp01', () => {
+  assert.equal(TAU, Math.PI * 2);
+  assert.equal(clamp(5, 0, 3), 3);
+  assert.equal(clamp(-1, 0, 3), 0);
+  assert.equal(clamp(2, 0, 3), 2);
+  assert.equal(clamp(0, 0, 3), 0);
+  assert.equal(clamp(3, 0, 3), 3);
+  assert.equal(clamp(-7, -5, -2), -5);
+  assert.equal(clamp01(-0.2), 0);
+  assert.equal(clamp01(1.2), 1);
+  assert.equal(clamp01(0.4), 0.4);
+});
+
+test('mathutil: lerp, invLerp, smoothstep', () => {
+  assert.equal(lerp(2, 6, 0), 2);
+  assert.equal(lerp(2, 6, 1), 6);
+  assert.equal(lerp(2, 6, 0.25), 3);
+  assert.equal(lerp(2, 6, 2), 10, 'lerp extrapolates');
+  assert.equal(lerp(6, 2, 0.5), 4);
+
+  assert.equal(invLerp(2, 6, 3), 0.25);
+  assert.equal(invLerp(2, 6, 2), 0);
+  assert.equal(invLerp(2, 6, 6), 1);
+  assert.equal(invLerp(2, 6, 8), 1.5, 'invLerp does not clamp');
+  assert.equal(invLerp(4, 4, 9), 0, 'degenerate range is 0, not NaN');
+  for (const t of [0, 0.1, 0.5, 0.9, 1]) assert.ok(near(invLerp(-3, 7, lerp(-3, 7, t)), t));
+
+  assert.equal(smoothstep(0, 1, 0), 0);
+  assert.equal(smoothstep(0, 1, 1), 1);
+  assert.equal(smoothstep(0, 1, 0.5), 0.5);
+  assert.equal(smoothstep(0, 1, -3), 0);
+  assert.equal(smoothstep(0, 1, 4), 1);
+  assert.ok(near(smoothstep(2, 4, 2.5), 0.15625));
+  assert.equal(smoothstep(4, 2, 4), 0, 'reversed edges run the other way');
+  assert.equal(smoothstep(4, 2, 2), 1);
+  assert.equal(smoothstep(3, 3, 5), 0, 'degenerate range does not produce NaN');
+  let prev = 0;
+  for (let v = 0; v <= 1.0001; v += 0.05) { const s = smoothstep(0, 1, v); assert.ok(s >= prev - 1e-12); prev = s; }
+});
+
+test('mathutil: damp approaches the target independently of the frame rate', () => {
+  assert.equal(damp(3, 10, 5, 0), 3, 'dt = 0 changes nothing');
+  assert.equal(damp(3, 10, 0, 0.5), 3, 'lambda = 0 changes nothing');
+  assert.ok(near(damp(0, 10, 5, 0.1), 10 * (1 - Math.exp(-0.5))));
+  assert.ok(near(damp(10, 0, 2, 0.25), 10 * Math.exp(-0.5)));
+  // one 0.1 s step = two 0.05 s steps = ten 0.01 s steps
+  const one = damp(2, 9, 7, 0.1);
+  const two = damp(damp(2, 9, 7, 0.05), 9, 7, 0.05);
+  let ten = 2;
+  for (let i = 0; i < 10; i++) ten = damp(ten, 9, 7, 0.01);
+  assert.ok(near(one, two, 1e-12) && near(one, ten, 1e-12));
+  assert.ok(near(damp(0, 10, 1000, 1), 10), 'a huge lambda snaps to the target');
+  const v = damp(0, 10, 3, 0.016);
+  assert.ok(v > 0 && v < 10, 'never overshoots');
+});
+
+test('mathutil: wrapAngle maps to (-PI, PI]', () => {
+  assert.equal(wrapAngle(0), 0);
+  assert.ok(near(wrapAngle(1), 1));
+  assert.ok(near(wrapAngle(-1), -1));
+  assert.equal(wrapAngle(Math.PI), Math.PI);
+  assert.equal(wrapAngle(-Math.PI), Math.PI, '-PI is the same direction as PI and maps to the closed end');
+  assert.ok(near(wrapAngle(3 * Math.PI / 2), -Math.PI / 2));
+  assert.ok(near(wrapAngle(-3 * Math.PI / 2), Math.PI / 2));
+  assert.ok(near(wrapAngle(TAU), 0));
+  assert.ok(near(wrapAngle(-TAU), 0));
+  assert.ok(near(wrapAngle(5 * TAU + 0.3), 0.3));
+  assert.ok(near(wrapAngle(-5 * TAU - 0.3), -0.3));
+  const rng = mulberry32(3);
+  for (let i = 0; i < 2000; i++) {
+    const a = (rng() - 0.5) * 200;
+    const w = wrapAngle(a);
+    assert.ok(w > -Math.PI && w <= Math.PI, `${a} → ${w}`);
+    assert.ok(near(Math.sin(w), Math.sin(a), 1e-9) && near(Math.cos(w), Math.cos(a), 1e-9), 'same direction');
+  }
+});
+
+test('mathutil: angleDelta is the shortest signed turn', () => {
+  assert.ok(near(angleDelta(0.1, 0.3), 0.2));
+  assert.ok(near(angleDelta(0.3, 0.1), -0.2));
+  assert.ok(near(angleDelta(3, -3), TAU - 6), 'across the ±PI seam: a small positive turn');
+  assert.ok(near(angleDelta(-3, 3), 6 - TAU));
+  assert.ok(near(angleDelta(0, Math.PI), Math.PI));
+  assert.ok(near(angleDelta(10 * TAU + 1, 1.5), 0.5), 'unwrapped inputs are fine');
+  const rng = mulberry32(4);
+  for (let i = 0; i < 1000; i++) {
+    const from = (rng() - 0.5) * 50;
+    const to = (rng() - 0.5) * 50;
+    const d = angleDelta(from, to);
+    assert.ok(Math.abs(d) <= Math.PI + 1e-12);
+    assert.ok(near(Math.sin(from + d), Math.sin(to), 1e-9) && near(Math.cos(from + d), Math.cos(to), 1e-9));
+  }
+});
+
+// ---- randomness ---------------------------------------------------------------------------
+
+test('mathutil: mulberry32 is deterministic and uniform in [0, 1)', () => {
+  // Golden values (checked against an independent BigInt implementation of the algorithm).
+  const one = mulberry32(1);
+  assert.deepEqual([one(), one(), one()], [0.6270739405881613, 0.002735721180215478, 0.5274470399599522]);
+  const zero = mulberry32(0);
+  assert.deepEqual([zero(), zero()], [0.26642920868471265, 0.0003297457005828619]);
+
+  const a = mulberry32(987654321);
+  const b = mulberry32(987654321);
+  const c = mulberry32(987654322);
+  let same = 0;
+  let sum = 0;
+  const buckets = new Array(10).fill(0);
+  for (let i = 0; i < 20000; i++) {
+    const v = a();
+    assert.equal(v, b());
+    if (v === c()) same++;
+    assert.ok(v >= 0 && v < 1);
+    sum += v;
+    buckets[Math.floor(v * 10)]++;
+  }
+  assert.ok(same < 5, 'neighbouring seeds give unrelated streams');
+  assert.ok(Math.abs(sum / 20000 - 0.5) < 0.01);
+  for (const n of buckets) assert.ok(n > 1800 && n < 2200, `bucket of ${n}`);
+  // Seeds are taken modulo 2^32.
+  assert.equal(mulberry32(-1)(), mulberry32(0xffffffff)());
+  assert.equal(mulberry32(2 ** 32 + 5)(), mulberry32(5)());
+});
+
+test('mathutil: randRange, randInt, pick', () => {
+  assert.equal(randRange(seq(0), 2, 5), 2);
+  assert.equal(randRange(seq(0.5), 2, 5), 3.5);
+  assert.ok(randRange(seq(0.999999), 2, 5) < 5);
+  assert.equal(randRange(seq(0.25), 5, 1), 4, 'reversed bounds interpolate downwards');
+
+  assert.equal(randInt(seq(0), 3, 6), 3);
+  assert.equal(randInt(seq(0.999999), 3, 6), 6, 'upper bound is inclusive');
+  assert.equal(randInt(seq(0.5), 7, 7), 7);
+  const rng = mulberry32(9);
+  const seen = new Set();
+  for (let i = 0; i < 500; i++) {
+    const v = randInt(rng, -2, 2);
+    assert.ok(Number.isInteger(v) && v >= -2 && v <= 2);
+    seen.add(v);
+  }
+  assert.equal(seen.size, 5);
+
+  const arr = ['a', 'b', 'c', 'd'];
+  assert.equal(pick(seq(0), arr), 'a');
+  assert.equal(pick(seq(0.49), arr), 'b');
+  assert.equal(pick(seq(0.5), arr), 'c');
+  assert.equal(pick(seq(0.999999), arr), 'd');
+  assert.equal(pick(seq(0.3), ['only']), 'only');
+});
+
+test('mathutil: weightedPick honours weights and ignores non-positive ones', () => {
+  const table = { a: 1, b: 3 };
+  assert.equal(weightedPick(seq(0), table), 'a');
+  assert.equal(weightedPick(seq(0.24), table), 'a');
+  assert.equal(weightedPick(seq(0.26), table), 'b');
+  assert.equal(weightedPick(seq(0.999999), table), 'b');
+
+  assert.equal(weightedPick(seq(0.5), {}), null);
+  assert.equal(weightedPick(seq(0.5), { a: 0, b: -2 }), null);
+  assert.equal(weightedPick(seq(0), { a: 0, b: 2, c: -1 }), 'b');
+  assert.equal(weightedPick(seq(0.999999), { a: 2, b: 0, c: -5 }), 'a', 'trailing dead entries are never returned');
+  assert.equal(weightedPick(seq(0.5), { a: NaN, b: 1 }), 'b');
+
+  const rng = mulberry32(77);
+  const counts = { ammo: 0, health: 0, grenade: 0, double: 0, infinite: 0 };
+  const drop = CONFIG.pickups.dropTable;
+  const total = Object.values(drop).reduce((s, w) => s + w, 0);
+  const N = 40000;
+  for (let i = 0; i < N; i++) counts[weightedPick(rng, drop)]++;
+  for (const k of Object.keys(drop)) assert.ok(Math.abs(counts[k] / N - drop[k] / total) < 0.012, `${k}: ${counts[k] / N}`);
+});
+
+// ---- damage curves ------------------------------------------------------------------------
+
+test('mathutil: explosionFalloff is 1 at the centre, 0.15 at the rim, 0 outside', () => {
+  assert.equal(explosionFalloff(0, 6), 1);
+  assert.ok(near(explosionFalloff(3, 6), 0.575));
+  assert.ok(near(explosionFalloff(5.999999, 6), 0.15, 1e-6));
+  assert.equal(explosionFalloff(6, 6), 0, 'the rim itself is outside');
+  assert.equal(explosionFalloff(9, 6), 0);
+  assert.equal(explosionFalloff(0, 0), 0, 'a zero radius never damages (and never divides by zero)');
+  let prev = 1;
+  for (let d = 0; d < 6; d += 0.25) { const f = explosionFalloff(d, 6); assert.ok(f <= prev && f >= 0.15); prev = f; }
+});
+
+test('mathutil: damageFalloff ramps from 1 to falloffMin between falloffStart and falloffEnd', () => {
+  const def = { falloffStart: 10, falloffEnd: 30, falloffMin: 0.5 };
+  assert.equal(damageFalloff(def, 0), 1);
+  assert.equal(damageFalloff(def, 10), 1);
+  assert.ok(near(damageFalloff(def, 15), 0.875));
+  assert.ok(near(damageFalloff(def, 20), 0.75));
+  assert.equal(damageFalloff(def, 30), 0.5);
+  assert.equal(damageFalloff(def, 500), 0.5);
+  for (const id of CONFIG.weaponOrder) {
+    const w = CONFIG.weapons[id];
+    assert.equal(damageFalloff(w, w.falloffStart), 1, id);
+    assert.equal(damageFalloff(w, w.falloffEnd), w.falloffMin, id);
+    const mid = damageFalloff(w, (w.falloffStart + w.falloffEnd) / 2);
+    assert.ok(near(mid, (1 + w.falloffMin) / 2), id);
+  }
+});
+
+// ---- ray vs box ---------------------------------------------------------------------------
+
+const BOX = { minX: 1, maxX: 3, minY: 0, maxY: 2, minZ: -1, maxZ: 1 };
+
+test('mathutil: rayAABB hits each face and reports the face normal', () => {
+  const n = { x: 9, y: 9, z: 9 };
+  assert.equal(rayAABB(-2, 1, 0, 1, 0, 0, BOX, Infinity, n), 3);
+  assert.deepEqual(n, { x: -1, y: 0, z: 0 });
+  assert.equal(rayAABB(6, 1, 0, -1, 0, 0, BOX, Infinity, n), 3);
+  assert.deepEqual(n, { x: 1, y: 0, z: 0 });
+  assert.equal(rayAABB(2, 5, 0, 0, -1, 0, BOX, Infinity, n), 3);
+  assert.deepEqual(n, { x: 0, y: 1, z: 0 });
+  assert.equal(rayAABB(2, -3, 0, 0, 1, 0, BOX, Infinity, n), 3);
+  assert.deepEqual(n, { x: 0, y: -1, z: 0 });
+  assert.equal(rayAABB(2, 1, -4, 0, 0, 1, BOX, Infinity, n), 3);
+  assert.deepEqual(n, { x: 0, y: 0, z: -1 });
+  assert.equal(rayAABB(2, 1, 4, 0, 0, -1, BOX, Infinity, n), 3);
+  assert.deepEqual(n, { x: 0, y: 0, z: 1 });
+  // The normal argument is optional.
+  assert.equal(rayAABB(-2, 1, 0, 1, 0, 0, BOX), 3);
+  assert.equal(rayAABB(-2, 1, 0, 1, 0, 0, BOX, 10, null), 3);
+});
+
+test('mathutil: rayAABB with oblique rays picks the face that is entered last', () => {
+  const n = { x: 0, y: 0, z: 0 };
+  // Crosses z = -1 first (still left of the box), then enters through the x = 1 face.
+  assert.ok(near(rayAABB(0, 1, -1.5, S, 0, S, BOX, Infinity, n), Math.SQRT2));
+  assert.deepEqual(n, { x: -1, y: 0, z: 0 });
+  // Crosses x = 1 first (still in front of the box), then enters through the z = 1 face.
+  assert.ok(near(rayAABB(0, 1, 2.5, S, 0, -S, BOX, Infinity, n), 1.5 * Math.SQRT2));
+  assert.deepEqual(n, { x: 0, y: 0, z: 1 });
+  // Same direction from further away passes the far corner without touching.
+  assert.equal(rayAABB(0, 1, 5, S, 0, -S, BOX), -1);
+  // Steep ray from above lands on the top face.
+  const len = Math.hypot(1, -4, 0.5);
+  const t = rayAABB(1.5, 6, -0.5, 1 / len, -4 / len, 0.5 / len, BOX, Infinity, n);
+  assert.ok(near(t, len));
+  assert.deepEqual(n, { x: 0, y: 1, z: 0 });
+});
+
+test('mathutil: rayAABB misses — parallel outside a slab, pointing away, box behind', () => {
+  assert.equal(rayAABB(-2, 5, 0, 1, 0, 0, BOX), -1, 'parallel above the box');
+  assert.equal(rayAABB(-2, 1, 3, 1, 0, 0, BOX), -1, 'parallel beside the box');
+  assert.equal(rayAABB(-2, -0.001, 0, 1, 0, 0, BOX), -1, 'parallel just below');
+  assert.equal(rayAABB(-2, 1, 0, -1, 0, 0, BOX), -1, 'pointing away');
+  assert.equal(rayAABB(5, 1, 0, 1, 0, 0, BOX), -1, 'box behind the origin');
+  assert.equal(rayAABB(2, 3, 0, 0, 1, 0, BOX), -1, 'above, going up');
+});
+
+test('mathutil: rayAABB grazing — rays in a face plane or along an edge count as hits', () => {
+  const n = { x: 0, y: 0, z: 0 };
+  assert.equal(rayAABB(-2, 2, 0, 1, 0, 0, BOX, Infinity, n), 3, 'sliding along the top face');
+  assert.deepEqual(n, { x: -1, y: 0, z: 0 });
+  assert.equal(rayAABB(-2, 1, 1, 1, 0, 0, BOX), 3, 'sliding along the z = 1 face');
+  assert.equal(rayAABB(-2, 2, 1, 1, 0, 0, BOX), 3, 'along the top edge');
+  assert.equal(rayAABB(-2, 2.0001, 0, 1, 0, 0, BOX), -1, 'a hair above the top');
+  assert.equal(rayAABB(-2, 1, 1.0001, 1, 0, 0, BOX), -1, 'a hair beside');
+  // Through the corner (1, y, -1) exactly: both slabs are entered at the same time.
+  assert.ok(near(rayAABB(0, 1, -2, S, 0, S, BOX), Math.SQRT2));
+});
+
+test('mathutil: rayAABB from inside reports t = 0 and a normal facing back along the ray', () => {
+  const n = { x: 0, y: 0, z: 0 };
+  assert.equal(rayAABB(2, 1, 0, 1, 0, 0, BOX, Infinity, n), 0);
+  assert.deepEqual(n, { x: -1, y: -0, z: -0 });
+  assert.equal(rayAABB(2, 1, 0, 0, S, S, BOX, Infinity, n), 0);
+  assert.ok(near(n.x, 0) && near(n.y, -S) && near(n.z, -S));
+  assert.equal(rayAABB(2, 1, 0, 0, 1, 0, BOX, 0, n), 0, 'even with maxDist 0');
+  // Starting exactly on a face and heading in is also "inside".
+  assert.equal(rayAABB(1, 1, 0, 1, 0, 0, BOX), 0);
+});
+
+test('mathutil: rayAABB respects maxDist', () => {
+  assert.equal(rayAABB(-2, 1, 0, 1, 0, 0, BOX, 2.999), -1);
+  assert.equal(rayAABB(-2, 1, 0, 1, 0, 0, BOX, 3), 3, 'a hit exactly at maxDist counts');
+  assert.equal(rayAABB(-2, 1, 0, 1, 0, 0, BOX, 3.001), 3);
+  assert.equal(rayAABB(-2, 1, 0, 1, 0, 0, BOX, 0), -1);
+});
+
+test('mathutil: rayAABB hit points lie on the reported face (random rays)', () => {
+  const rng = mulberry32(2025);
+  const n = { x: 0, y: 0, z: 0 };
+  let hits = 0;
+  for (let i = 0; i < 3000; i++) {
+    // From a shell around the box toward a random point in or near it.
+    const ang = rng() * TAU;
+    const ox = 2 + Math.cos(ang) * (4 + rng() * 6);
+    const oz = Math.sin(ang) * (4 + rng() * 6);
+    const oy = -3 + rng() * 8;
+    const tx = 0.5 + rng() * 3;
+    const ty = -0.5 + rng() * 3;
+    const tz = -1.5 + rng() * 3;
+    const len = Math.hypot(tx - ox, ty - oy, tz - oz);
+    const dx = (tx - ox) / len;
+    const dy = (ty - oy) / len;
+    const dz = (tz - oz) / len;
+    const t = rayAABB(ox, oy, oz, dx, dy, dz, BOX, Infinity, n);
+    const inside = tx > BOX.minX && tx < BOX.maxX && ty > BOX.minY && ty < BOX.maxY && tz > BOX.minZ && tz < BOX.maxZ;
+    if (inside) assert.ok(t >= 0 && t < len, 'a ray aimed into the box must hit before reaching its aim point');
+    if (t < 0) continue;
+    hits++;
+    const px = ox + dx * t;
+    const py = oy + dy * t;
+    const pz = oz + dz * t;
+    const e = 1e-9;
+    assert.ok(px >= BOX.minX - e && px <= BOX.maxX + e && py >= BOX.minY - e && py <= BOX.maxY + e && pz >= BOX.minZ - e && pz <= BOX.maxZ + e);
+    assert.equal(Math.abs(n.x) + Math.abs(n.y) + Math.abs(n.z), 1, 'axis-aligned unit normal');
+    assert.ok(n.x * dx + n.y * dy + n.z * dz < 0, 'the normal faces the ray');
+    if (n.x) assert.ok(near(px, n.x < 0 ? BOX.minX : BOX.maxX));
+    if (n.y) assert.ok(near(py, n.y < 0 ? BOX.minY : BOX.maxY));
+    if (n.z) assert.ok(near(pz, n.z < 0 ? BOX.minZ : BOX.maxZ));
+  }
+  assert.ok(hits > 1000);
+});
+
+// ---- ray vs sphere ------------------------------------------------------------------------
+
+test('mathutil: raySphere hits, misses and edge cases', () => {
+  // sphere centre (1, 2, 3), radius 2
+  assert.equal(raySphere(-5, 2, 3, 1, 0, 0, 1, 2, 3, 2), 4);
+  assert.equal(raySphere(1, 9, 3, 0, -1, 0, 1, 2, 3, 2), 5);
+  assert.equal(raySphere(1, 2, 3, 1, 0, 0, 1, 2, 3, 2), 0, 'origin at the centre');
+  assert.equal(raySphere(2.5, 2, 3, 0, 0, 1, 1, 2, 3, 2), 0, 'origin inside');
+  assert.equal(raySphere(-1, 2, 3, -1, 0, 0, 1, 2, 3, 2), 0, 'origin on the surface');
+  assert.equal(raySphere(-5, 2, 3, -1, 0, 0, 1, 2, 3, 2), -1, 'pointing away');
+  assert.equal(raySphere(5, 2, 3, 1, 0, 0, 1, 2, 3, 2), -1, 'sphere behind');
+  assert.equal(raySphere(-5, 4.5, 3, 1, 0, 0, 1, 2, 3, 2), -1, 'passing above');
+  assert.equal(raySphere(-5, 4, 3, 1, 0, 0, 1, 2, 3, 2), 6, 'tangent rays graze the sphere');
+  assert.equal(raySphere(-5, 4.0001, 3, 1, 0, 0, 1, 2, 3, 2), -1);
+  assert.equal(raySphere(-5, 2, 3, 1, 0, 0, 1, 2, 3, 2, 3.999), -1, 'beyond maxDist');
+  assert.equal(raySphere(-5, 2, 3, 1, 0, 0, 1, 2, 3, 2, 4), 4, 'exactly at maxDist');
+  assert.equal(raySphere(-5, 2, 3, 1, 0, 0, 1, 2, 3, 0), 6, 'a zero radius is a point: only a dead-centre ray hits it');
+  assert.equal(raySphere(-5, 2.001, 3, 1, 0, 0, 1, 2, 3, 0), -1);
+});
+
+test('mathutil: raySphere hit points lie on the sphere (random rays)', () => {
+  const rng = mulberry32(31);
+  let hits = 0;
+  for (let i = 0; i < 2000; i++) {
+    const ox = (rng() - 0.5) * 20;
+    const oy = (rng() - 0.5) * 20;
+    const oz = (rng() - 0.5) * 20;
+    if (Math.hypot(ox, oy, oz) < 3.1) continue;
+    const tx = (rng() - 0.5) * 8;
+    const ty = (rng() - 0.5) * 8;
+    const tz = (rng() - 0.5) * 8;
+    const len = Math.hypot(tx - ox, ty - oy, tz - oz);
+    const dx = (tx - ox) / len;
+    const dy = (ty - oy) / len;
+    const dz = (tz - oz) / len;
+    const t = raySphere(ox, oy, oz, dx, dy, dz, 0, 0, 0, 3);
+    // Closest approach of the full ray to the centre decides hit or miss.
+    const along = -(ox * dx + oy * dy + oz * dz);
+    const closest = Math.hypot(ox + dx * along, oy + dy * along, oz + dz * along);
+    if (along > 0 && closest < 3 - 1e-6) {
+      assert.ok(t > 0);
+      assert.ok(near(Math.hypot(ox + dx * t, oy + dy * t, oz + dz * t), 3, 1e-7));
+      assert.ok(t <= along, 'the first intersection is reported');
+      hits++;
+    } else if (closest > 3 + 1e-6 || along < 0) {
+      assert.equal(t, -1);
+    }
+  }
+  assert.ok(hits > 300);
+});
+
+// ---- ray vs upright cylinder --------------------------------------------------------------
+
+// cylinder: axis through (0, 0), radius 1, from y = 0 to y = 2
+const cyl = (ox, oy, oz, dx, dy, dz, maxDist) => rayCylinderY(ox, oy, oz, dx, dy, dz, 0, 0, 1, 0, 2, maxDist);
+
+test('mathutil: rayCylinderY side hits', () => {
+  assert.equal(cyl(-5, 1, 0, 1, 0, 0), 4);
+  assert.equal(cyl(0, 1, 6, 0, 0, -1), 5);
+  assert.equal(cyl(-5, 3, 0, 1, 0, 0), -1, 'passing over the top');
+  assert.equal(cyl(-5, -0.5, 0, 1, 0, 0), -1, 'passing under the bottom');
+  assert.equal(cyl(-5, 2, 0, 1, 0, 0), 4, 'skimming the top rim still hits');
+  assert.equal(cyl(-5, 0, 0, 1, 0, 0), 4, 'skimming the bottom rim still hits');
+  assert.equal(cyl(-5, 1, 0, -1, 0, 0), -1, 'pointing away');
+  assert.equal(cyl(5, 1, 0, 1, 0, 0), -1, 'cylinder behind');
+  assert.equal(cyl(-5, 1, 1, 1, 0, 0), 5, 'tangent rays graze the side');
+  assert.equal(cyl(-5, 1, 1.001, 1, 0, 0), -1);
+  // Oblique descent into the side wall.
+  assert.ok(near(cyl(-3, 3, 0, S, -S, 0), 2 * Math.SQRT2));
+  // Oblique climb into the side wall.
+  assert.ok(near(cyl(-3, -1, 0, S, S, 0), 2 * Math.SQRT2));
+  // A cylinder elsewhere in the world.
+  assert.equal(rayCylinderY(10, 1, -10, 0, 0, 1, 10, -4, 1, 0, 2), 5);
+  assert.equal(rayCylinderY(10, 1, -10, 0, 0, 1, 12.5, -4, 1, 0, 2), -1);
+});
+
+test('mathutil: rayCylinderY caps', () => {
+  assert.equal(cyl(0.3, 5, 0.2, 0, -1, 0), 3, 'straight down onto the top cap');
+  assert.equal(cyl(0, -3, 0, 0, 1, 0), 3, 'straight up into the bottom cap');
+  assert.equal(cyl(2, 5, 0, 0, -1, 0), -1, 'vertical ray outside the radius');
+  assert.equal(cyl(0.3, 5, 0.2, 0, 1, 0), -1, 'above the cap, going up');
+  assert.equal(cyl(0.3, -5, 0.2, 0, -1, 0), -1, 'below the cap, going down');
+  // Oblique from above and outside: enters the radius above the top, then meets the top cap.
+  assert.ok(near(cyl(-3, 5, 0, S, -S, 0), 3 * Math.SQRT2));
+  // Oblique from below and outside: meets the bottom cap.
+  assert.ok(near(cyl(-3, -3, 0, S, S, 0), 3 * Math.SQRT2));
+  // Too steep/too far: crosses the cap plane outside the radius.
+  assert.equal(cyl(-3, 7, 0, S, -S, 0), -1);
+  // Above the cylinder, inside its radius, flying level: never touches it.
+  assert.equal(cyl(0, 3, 0, 1, 0, 0), -1);
+  // Inside the radius above the top, descending at an angle: lands on the cap.
+  const len = Math.hypot(0.2, -1);
+  assert.ok(near(cyl(0, 3, 0, 0.2 / len, -1 / len, 0), len));
+});
+
+test('mathutil: rayCylinderY from inside and maxDist', () => {
+  assert.equal(cyl(0, 1, 0, 1, 0, 0), 0);
+  assert.equal(cyl(0.5, 0.1, -0.5, 0, 1, 0), 0);
+  assert.equal(cyl(1, 2, 0, 0, 0, 1), 0, 'on the rim counts as inside');
+  assert.equal(cyl(-5, 1, 0, 1, 0, 0, 3.5), -1);
+  assert.equal(cyl(-5, 1, 0, 1, 0, 0, 4), 4);
+  assert.equal(cyl(0.3, 5, 0.2, 0, -1, 0, 2.9), -1, 'cap hit beyond maxDist');
+  assert.equal(cyl(0.3, 5, 0.2, 0, -1, 0, 3), 3);
+});
+
+test('mathutil: rayCylinderY agrees with a brute-force march (random rays)', () => {
+  const rng = mulberry32(64);
+  let hits = 0;
+  let misses = 0;
+  for (let i = 0; i < 1500; i++) {
+    const ang = rng() * TAU;
+    const ox = Math.cos(ang) * (2 + rng() * 5);
+    const oz = Math.sin(ang) * (2 + rng() * 5);
+    const oy = -3 + rng() * 8;
+    const tx = (rng() - 0.5) * 3;
+    const ty = -1 + rng() * 4;
+    const tz = (rng() - 0.5) * 3;
+    const len = Math.hypot(tx - ox, ty - oy, tz - oz);
+    const dx = (tx - ox) / len;
+    const dy = (ty - oy) / len;
+    const dz = (tz - oz) / len;
+    const t = cyl(ox, oy, oz, dx, dy, dz);
+    // March along the ray in 2 mm steps and find the first sample inside the solid cylinder.
+    let marched = -1;
+    for (let s = 0; s < 20; s += 0.002) {
+      const x = ox + dx * s;
+      const y = oy + dy * s;
+      const z = oz + dz * s;
+      if (x * x + z * z <= 1 && y >= 0 && y <= 2) { marched = s; break; }
+    }
+    if (marched >= 0) {
+      assert.ok(t >= 0, `missed a cylinder the ray passes through (ray ${i})`);
+      assert.ok(t <= marched + 1e-9 && t >= marched - 0.0021, `hit at ${t}, march found ${marched}`);
+      hits++;
+    } else if (t >= 0) {
+      // The march can step over a sliver; the analytic point must still be on the surface.
+      const x = ox + dx * t;
+      const y = oy + dy * t;
+      const z = oz + dz * t;
+      assert.ok(x * x + z * z <= 1 + 1e-9 && y >= -1e-9 && y <= 2 + 1e-9);
+    } else {
+      misses++;
+    }
+  }
+  assert.ok(hits > 300 && misses > 100, `${hits} hits, ${misses} misses`);
+});
+
+// ---- circle vs box (XZ plane) -------------------------------------------------------------
+
+const FLAT = { minX: 0, maxX: 2, minZ: 0, maxZ: 2 };
+
+test('mathutil: circleIntersectsAABB', () => {
+  assert.equal(circleIntersectsAABB(1, 1, 0.1, FLAT), true, 'centre inside');
+  assert.equal(circleIntersectsAABB(-0.3, 1, 0.5, FLAT), true, 'overlapping an edge');
+  assert.equal(circleIntersectsAABB(-0.5, 1, 0.5, FLAT), false, 'touching is not intersecting');
+  assert.equal(circleIntersectsAABB(-0.6, 1, 0.5, FLAT), false);
+  assert.equal(circleIntersectsAABB(-0.5, -0.5, 0.8, FLAT), true, 'overlapping a corner');
+  assert.equal(circleIntersectsAABB(-0.5, -0.5, 0.7, FLAT), false, 'inside the corner square but outside the rounded corner');
+  assert.equal(circleIntersectsAABB(2.4, 2.4, 0.5, FLAT), false);
+  assert.equal(circleIntersectsAABB(1, 2.2, 0.5, FLAT), true);
+  assert.equal(circleIntersectsAABB(0, 0, 0, FLAT), false, 'a zero radius never intersects');
+});
+
+test('mathutil: resolveCircleAABB leaves separate circles alone', () => {
+  const pos = { x: -0.6, z: 1 };
+  const n = { x: 7, z: 7 };
+  assert.equal(resolveCircleAABB(pos, 0.5, FLAT, n), false);
+  assert.deepEqual(pos, { x: -0.6, z: 1 });
+  assert.deepEqual(n, { x: 7, z: 7 }, 'outNormal is untouched when nothing moved');
+  assert.equal(resolveCircleAABB({ x: -0.5, z: 1 }, 0.5, FLAT), false, 'touching needs no push');
+  assert.equal(resolveCircleAABB({ x: -0.4, z: -0.4 }, 0.5, FLAT), false, 'near a corner but outside its rounding');
+});
+
+test('mathutil: resolveCircleAABB pushes out along the edge normal', () => {
+  const n = { x: 0, z: 0 };
+  let pos = { x: -0.2, z: 1 };
+  assert.equal(resolveCircleAABB(pos, 0.5, FLAT, n), true);
+  assert.ok(near(pos.x, -0.5) && near(pos.z, 1));
+  assert.deepEqual(n, { x: -1, z: 0 });
+
+  pos = { x: 2.3, z: 0.4 };
+  assert.equal(resolveCircleAABB(pos, 0.5, FLAT, n), true);
+  assert.ok(near(pos.x, 2.5) && near(pos.z, 0.4));
+  assert.deepEqual(n, { x: 1, z: 0 });
+
+  pos = { x: 1.7, z: -0.1 };
+  assert.equal(resolveCircleAABB(pos, 0.5, FLAT, n), true);
+  assert.ok(near(pos.x, 1.7) && near(pos.z, -0.5));
+  assert.deepEqual(n, { x: 0, z: -1 });
+
+  pos = { x: 1, z: 2.4 };
+  assert.equal(resolveCircleAABB(pos, 0.5, FLAT, n), true);
+  assert.ok(near(pos.x, 1) && near(pos.z, 2.5));
+  assert.deepEqual(n, { x: 0, z: 1 });
+
+  // Works on Vector3-like objects and leaves y alone; the normal is optional.
+  const v = { x: -0.2, y: 1.66, z: 1 };
+  assert.equal(resolveCircleAABB(v, 0.5, FLAT), true);
+  assert.deepEqual(v, { x: -0.5, y: 1.66, z: 1 });
+});
+
+test('mathutil: resolveCircleAABB pushes out of a corner along the diagonal', () => {
+  const n = { x: 0, z: 0 };
+  const pos = { x: -0.3, z: -0.3 };
+  assert.equal(resolveCircleAABB(pos, 0.5, FLAT, n), true);
+  assert.ok(near(pos.x, -0.5 * S) && near(pos.z, -0.5 * S));
+  assert.ok(near(n.x, -S) && near(n.z, -S));
+  assert.ok(near(Math.hypot(pos.x, pos.z), 0.5), 'ends exactly one radius from the corner');
+
+  const far = { x: 2.3, z: 2.1 };
+  assert.equal(resolveCircleAABB(far, 0.5, FLAT, n), true);
+  const len = Math.hypot(0.3, 0.1);
+  assert.ok(near(n.x, 0.3 / len) && near(n.z, 0.1 / len));
+  assert.ok(near(far.x, 2 + (0.3 / len) * 0.5) && near(far.z, 2 + (0.1 / len) * 0.5));
+});
+
+test('mathutil: resolveCircleAABB with the centre inside the box leaves through the nearest face', () => {
+  const n = { x: 0, z: 0 };
+  let pos = { x: 0.3, z: 1 };
+  assert.equal(resolveCircleAABB(pos, 0.5, FLAT, n), true);
+  assert.deepEqual(pos, { x: -0.5, z: 1 });
+  assert.deepEqual(n, { x: -1, z: 0 });
+
+  pos = { x: 1.8, z: 1 };
+  assert.equal(resolveCircleAABB(pos, 0.5, FLAT, n), true);
+  assert.deepEqual(pos, { x: 2.5, z: 1 });
+  assert.deepEqual(n, { x: 1, z: 0 });
+
+  pos = { x: 1, z: 0.2 };
+  assert.equal(resolveCircleAABB(pos, 0.5, FLAT, n), true);
+  assert.deepEqual(pos, { x: 1, z: -0.5 });
+  assert.deepEqual(n, { x: 0, z: -1 });
+
+  pos = { x: 1.1, z: 1.9 };
+  assert.equal(resolveCircleAABB(pos, 0.5, FLAT, n), true);
+  assert.deepEqual(pos, { x: 1.1, z: 2.5 });
+  assert.deepEqual(n, { x: 0, z: 1 });
+
+  // Centre exactly on a face, and dead centre (all faces tie): still a clean axis push.
+  pos = { x: 0, z: 1 };
+  assert.equal(resolveCircleAABB(pos, 0.5, FLAT, n), true);
+  assert.deepEqual(pos, { x: -0.5, z: 1 });
+  pos = { x: 1, z: 1 };
+  assert.equal(resolveCircleAABB(pos, 0.5, FLAT, n), true);
+  assert.equal(Math.abs(n.x) + Math.abs(n.z), 1);
+  assert.ok(Number.isFinite(pos.x) && Number.isFinite(pos.z));
+});
+
+test('mathutil: resolveCircleAABB always ends clear of the box with a unit normal (random)', () => {
+  const rng = mulberry32(808);
+  const n = { x: 0, z: 0 };
+  let moved = 0;
+  for (let i = 0; i < 4000; i++) {
+    const radius = 0.2 + rng() * 0.9;
+    const pos = { x: -1.5 + rng() * 5, z: -1.5 + rng() * 5 };
+    const before = { ...pos };
+    const hit = circleIntersectsAABB(pos.x, pos.z, radius, FLAT);
+    const res = resolveCircleAABB(pos, radius, FLAT, n);
+    assert.equal(res, hit, 'moves exactly the circles that intersect');
+    if (!res) { assert.deepEqual(pos, before); continue; }
+    moved++;
+    assert.ok(near(Math.hypot(n.x, n.z), 1), 'unit normal');
+    // Distance from the box is now the radius (within rounding).
+    const cx = clamp(pos.x, FLAT.minX, FLAT.maxX);
+    const cz = clamp(pos.z, FLAT.minZ, FLAT.maxZ);
+    assert.ok(near(Math.hypot(pos.x - cx, pos.z - cz), radius, 1e-9));
+    // The push went along the reported normal.
+    const mx = pos.x - before.x;
+    const mz = pos.z - before.z;
+    const ml = Math.hypot(mx, mz);
+    if (ml > 1e-9) assert.ok(near(mx / ml, n.x, 1e-6) && near(mz / ml, n.z, 1e-6));
+  }
+  assert.ok(moved > 1000);
+});

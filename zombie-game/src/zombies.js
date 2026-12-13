@@ -1,0 +1,2692 @@
+// The horde: zombie simulation, AI, procedural animation, instanced rendering and hit testing.
+//
+// Layout of this file
+//   1. shared geometry + materials   seven InstancedMeshes draw every zombie, corpse, chunk and glob
+//   2. skeleton maths                3x4 affine matrices in one flat scratch array
+//   3. rigs                          per-type proportions, body parts and palettes
+//   4. poses                         procedural animation (locomotion, actions, flinch, rise, death)
+//   5. createZombies(ctx)            pools, AI, combat, rendering
+//
+// Model space: a zombie faces -Z (yaw 0), +X is its right hand, +Y is up. Rigs are authored in
+// "base metres" for a 1.8 m humanoid and multiplied by the archetype's `scale` at the root.
+import * as THREE from 'three';
+import {
+  TAU, clamp, clamp01, damp, smoothstep, angleDelta, wrapAngle,
+  explosionFalloff, raySphere, rayCylinderY, rayAABB, resolveCircleAABB,
+} from './mathutil.js';
+
+const HALF_PI = Math.PI / 2;
+
+// ---- capacities (everything is pooled) ----------------------------------------------------
+const ALIVE_CAP = 80;
+const CORPSE_SOFT_CAP = 18;   // above this the oldest bodies start sinking early
+const CORPSE_HARD_CAP = 28;
+const BODY_CAP = ALIVE_CAP + CORPSE_HARD_CAP;
+const CHUNK_CAP = 240;
+const GLOB_CAP = 16;
+const MOUND_CAP = 48;
+
+// ---- behaviour tuning that is not part of CONFIG -------------------------------------------
+const DIRECT_RANGE = 9;           // with line of sight inside this range zombies walk straight in
+const MELEE_SLACK = 0.35;         // extra reach granted when the swing lands
+const MELEE_ARC = 1.0;            // half-angle (rad) in front of the zombie that a swing covers
+const LUNGE_SPEED = 1.6;          // forward shove (m/s, decays) as a swing lands
+const SEPARATION_RATE = 16;       // 1/s: how quickly overlapping zombies are eased apart
+const SEPARATION_MAX_STEP = 0.12; // m per frame, keeps freshly spawned overlaps from popping
+const PLAYER_SHARE = 0.4;         // zombies take 40% of a zombie-vs-player overlap, the player 60%
+const PLAYER_MAX_OVERLAP = 0.05;  // deeper overlaps (crowd squeeze) are resolved by the zombie alone
+const ARRIVE_DIST = 0.45;         // zombies slow down over this distance so they stop at arm's length
+const PERSONAL_SPACE = 0.1;       // m inside its stop distance before a zombie is eased back out
+const PERSONAL_SPACE_RATE = 6;    // 1/s
+const KNOCK_DECAY = 6;
+const KNOCK_MAX = 7;
+const FLASH_TIME = 0.12;
+const GROAN_RANGE = 30;
+const GROAN_TIME = 0.9;
+const SPITTER_HOLD_RANGE = 11;    // spitters with a clear view stop advancing inside this range
+const SPIT_LEAD = 0.75;           // fraction of the player's velocity the glob is aimed ahead by
+const GLOB_GRAVITY = 13;
+const GLOB_RADIUS = 0.17;
+const SPLASH_DAMAGE_MUL = 0.5;    // standing in the splash hurts less than a direct hit
+const CHUNK_GRAVITY = 17;
+const FALL_TIME = 0.6;
+const SINK_TIME = 2;
+const EXPLODER_CHAIN_DELAY = 0.14; // exploders killed by a blast go off a beat later
+const STUCK_WINDOW = 1;           // seconds per progress sample
+const STUCK_SIDESTEP_AFTER = 2;   // samples without progress before trying to go around
+const STUCK_REEMERGE_AFTER = 6;   // ...before burrowing to a fresh spawn point
+const CROWD_RANGE = 9;            // inside this range a blocked zombie is queueing, not stuck
+const QUEUE_SLACK = 0.06;         // m of overlap with the zombie ahead at which a queueing one stops pushing
+const BOSS_SPECIAL_GAP = 1.4;     // breathing room between two boss abilities
+const MOUND_LINGER = 1.6;
+
+// =============================================================================================
+// 1. Geometry + materials
+// =============================================================================================
+
+const G_LIMB = 0;   // tapered six-sided limb, pivot at the top end, hangs down to y = -1
+const G_TORSO = 1;  // tapered chest, pivot at the bottom, rises to y = 1
+const G_HEAD = 2;   // skull, authored at real size, centred
+const G_BOX = 3;    // slightly tapered unit box, centred
+const G_BLOB = 4;   // faceted unit-diameter ball, centred
+const G_SPIKE = 5;  // curved horn, pivot at the base, tip at y = 1
+const G_GLOW = 6;   // unlit faceted ball: eyes, boils, sacs, acid
+const GEOM_COUNT = 7;
+/** Local y of each geometry's centre of mass: flying chunks spin around it. */
+const GEOM_CENTRE_Y = [-0.5, 0.5, 0, 0, 0, 0.35, 0];
+
+function hash01(n) {
+  const s = Math.sin(n * 127.1 + 311.7) * 43758.5453;
+  return s - Math.floor(s);
+}
+
+/**
+ * Triangle soup of a prism built from horizontal rings `[y, radiusX, radiusZ, offsetZ?]`
+ * (bottom to top). A ring with zero radius is a point (cone tip). Both ends are capped.
+ */
+function prismPositions(rings, sides, phase) {
+  const out = [];
+  const a = [0, 0, 0];
+  const b = [0, 0, 0];
+  const c = [0, 0, 0];
+  const d = [0, 0, 0];
+  const point = (ring, j, v) => {
+    const ang = phase + (j / sides) * TAU;
+    v[0] = ring[1] * Math.cos(ang);
+    v[1] = ring[0];
+    v[2] = ring[2] * Math.sin(ang) + (ring[3] || 0);
+  };
+  const tri = (p, q, r) => out.push(p[0], p[1], p[2], q[0], q[1], q[2], r[0], r[1], r[2]);
+  for (let i = 0; i < rings.length - 1; i++) {
+    const lo = rings[i];
+    const hi = rings[i + 1];
+    for (let j = 0; j < sides; j++) {
+      point(lo, j, a); point(lo, j + 1, b); point(hi, j + 1, c); point(hi, j, d);
+      if (lo[1] > 0) tri(a, c, b);
+      if (hi[1] > 0) tri(a, d, c);
+    }
+  }
+  const bottom = rings[0];
+  const top = rings[rings.length - 1];
+  for (let j = 0; j < sides; j++) {
+    if (bottom[1] > 0) {
+      point(bottom, j, a); point(bottom, j + 1, b);
+      c[0] = 0; c[1] = bottom[0]; c[2] = bottom[3] || 0;
+      tri(c, a, b);
+    }
+    if (top[1] > 0) {
+      point(top, j, a); point(top, j + 1, b);
+      c[0] = 0; c[1] = top[0]; c[2] = top[3] || 0;
+      tri(c, b, a);
+    }
+  }
+  return out;
+}
+
+/**
+ * Non-indexed geometry with a baked per-face shade (darker toward the bottom plus a little
+ * per-facet variation) in the vertex colours, which multiply the per-instance colour.
+ */
+function shadedGeometry(positions, shadeBottom, shadeTop) {
+  let yMin = Infinity;
+  let yMax = -Infinity;
+  for (let i = 1; i < positions.length; i += 3) {
+    if (positions[i] < yMin) yMin = positions[i];
+    if (positions[i] > yMax) yMax = positions[i];
+  }
+  const colours = new Float32Array(positions.length);
+  for (let f = 0; f < positions.length / 9; f++) {
+    const o = f * 9;
+    const cy = (positions[o + 1] + positions[o + 4] + positions[o + 7]) / 3;
+    const t = (cy - yMin) / (yMax - yMin || 1);
+    const k = (shadeBottom + (shadeTop - shadeBottom) * t) * (0.93 + 0.14 * hash01(f));
+    for (let v = 0; v < 9; v++) colours[o + v] = k;
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  g.setAttribute('color', new THREE.BufferAttribute(colours, 3));
+  g.computeVertexNormals();
+  return g;
+}
+
+function buildGeometries() {
+  const geoms = new Array(GEOM_COUNT);
+  geoms[G_LIMB] = shadedGeometry(prismPositions(
+    [[-1, 0.33, 0.33], [-0.62, 0.45, 0.45], [-0.14, 0.5, 0.5], [0, 0.4, 0.4]], 6, 0), 0.76, 1.0);
+  geoms[G_TORSO] = shadedGeometry(prismPositions(
+    [[0, 0.36, 0.44], [0.5, 0.45, 0.52], [0.84, 0.5, 0.47], [1, 0.3, 0.3]], 6, 0), 0.78, 1.04);
+  // Skull: six sides with a vertex ridge down the face, so the eyes sit on two angled planes.
+  // Rings: upper jaw, cheekbones, pinched eye line, brow, cranium, crown.
+  geoms[G_HEAD] = shadedGeometry(prismPositions(
+    [[-0.085, 0.064, 0.07, -0.024], [-0.04, 0.1, 0.1, -0.008], [0.002, 0.094, 0.108, 0],
+      [0.05, 0.114, 0.122, 0.008], [0.105, 0.097, 0.106, 0.016], [0.14, 0.05, 0.056, 0.022]], 6, Math.PI / 6), 0.8, 1.04);
+  geoms[G_BOX] = shadedGeometry(prismPositions(
+    [[-0.5, 0.7071, 0.7071], [0.5, 0.594, 0.594]], 4, Math.PI / 4), 0.86, 1.02);
+  geoms[G_BLOB] = shadedGeometry(Array.from(new THREE.IcosahedronGeometry(0.5, 1).getAttribute('position').array), 0.76, 1.04);
+  geoms[G_SPIKE] = shadedGeometry(prismPositions(
+    [[0, 0.5, 0.5, 0], [0.45, 0.3, 0.3, 0.06], [1, 0, 0, 0.22]], 5, 0), 0.8, 1.1);
+  geoms[G_GLOW] = shadedGeometry(Array.from(new THREE.IcosahedronGeometry(0.5, 1).getAttribute('position').array), 0.5, 1.0);
+  return geoms;
+}
+
+/**
+ * Flat-shaded lit material for flesh, cloth and bone. Two additions keep the horde readable at
+ * night: a little self-illumination proportional to the albedo (bodies never sink to pure
+ * black, and the white hit flash works by over-driving the instance colour) and a cool rim on
+ * facets seen edge-on, which lifts silhouettes off the dark fog.
+ */
+function makeBodyMaterial() {
+  const material = new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true });
+  material.onBeforeCompile = (shader) => {
+    shader.fragmentShader = shader.fragmentShader.replace(
+      '#include <emissivemap_fragment>',
+      `#include <emissivemap_fragment>
+      float zombieRim = 1.0 - abs( dot( normalize( vViewPosition ), normal ) );
+      totalEmissiveRadiance += diffuseColor.rgb * 0.2 + vec3( 0.05, 0.09, 0.11 ) * ( zombieRim * zombieRim * zombieRim );`,
+    );
+  };
+  material.customProgramCacheKey = () => 'zombie-body';
+  return material;
+}
+
+// =============================================================================================
+// 2. Skeleton maths
+// =============================================================================================
+
+// Bone ids are offsets into BONES (12 floats each: basis columns X, Y, Z, then translation).
+const B_ROOT = 0;
+const B_PELVIS = 12;
+const B_CHEST = 24;
+const B_HEAD = 36;
+const B_JAW = 48;
+const B_ARM_L = 60;
+const B_FORE_L = 72;
+const B_ARM_R = 84;
+const B_FORE_R = 96;
+const B_LEG_L = 108;
+const B_SHIN_L = 120;
+const B_LEG_R = 132;
+const B_SHIN_R = 144;
+const B_IDENTITY = 156;
+const BONES = new Float64Array(168);
+BONES[B_IDENTITY] = 1; BONES[B_IDENTITY + 4] = 1; BONES[B_IDENTITY + 8] = 1;
+
+const MIRROR_BONE = {
+  [B_ARM_L]: B_ARM_R, [B_FORE_L]: B_FORE_R, [B_LEG_L]: B_LEG_R, [B_SHIN_L]: B_SHIN_R,
+};
+
+/**
+ * BONES[dst] = BONES[src] * translate(ox, oy, oz) * rotY(ry) * rotX(rx) * rotZ(rz).
+ * Most joints are pure hinges about X, so that case skips four of the six trig calls.
+ */
+function setBone(dst, src, ox, oy, oz, rx, ry, rz) {
+  const B = BONES;
+  const cx = Math.cos(rx);
+  const sx = Math.sin(rx);
+  let r00 = 1; let r01 = 0; let r02 = 0;
+  let r10 = 0; let r11 = cx; let r12 = -sx;
+  let r20 = 0; let r21 = sx; let r22 = cx;
+  if (ry !== 0 || rz !== 0) {
+    const cy = Math.cos(ry);
+    const sy = Math.sin(ry);
+    const cz = Math.cos(rz);
+    const sz = Math.sin(rz);
+    r00 = cy * cz + sy * sx * sz; r01 = sy * sx * cz - cy * sz; r02 = sy * cx;
+    r10 = cx * sz; r11 = cx * cz;
+    r20 = cy * sx * sz - sy * cz; r21 = sy * sz + cy * sx * cz; r22 = cy * cx;
+  }
+  const p0 = B[src]; const p1 = B[src + 1]; const p2 = B[src + 2];
+  const p3 = B[src + 3]; const p4 = B[src + 4]; const p5 = B[src + 5];
+  const p6 = B[src + 6]; const p7 = B[src + 7]; const p8 = B[src + 8];
+  B[dst] = p0 * r00 + p3 * r10 + p6 * r20;
+  B[dst + 1] = p1 * r00 + p4 * r10 + p7 * r20;
+  B[dst + 2] = p2 * r00 + p5 * r10 + p8 * r20;
+  B[dst + 3] = p0 * r01 + p3 * r11 + p6 * r21;
+  B[dst + 4] = p1 * r01 + p4 * r11 + p7 * r21;
+  B[dst + 5] = p2 * r01 + p5 * r11 + p8 * r21;
+  B[dst + 6] = p0 * r02 + p3 * r12 + p6 * r22;
+  B[dst + 7] = p1 * r02 + p4 * r12 + p7 * r22;
+  B[dst + 8] = p2 * r02 + p5 * r12 + p8 * r22;
+  B[dst + 9] = p0 * ox + p3 * oy + p6 * oz + B[src + 9];
+  B[dst + 10] = p1 * ox + p4 * oy + p7 * oz + B[src + 10];
+  B[dst + 11] = p2 * ox + p5 * oy + p8 * oz + B[src + 11];
+}
+
+// =============================================================================================
+// 3. Rigs
+// =============================================================================================
+
+// Colour slots of a zombie's private palette (per-instance colours are read from these).
+const C_SKIN = 0;
+const C_SKIN2 = 1;   // darker skin: jaws, hands, brows
+const C_CLOTH = 2;
+const C_PANTS = 3;
+const C_ACCENT = 4;  // bone: teeth, claws, horns
+const C_BLOOD = 5;
+const C_DARK = 6;    // eye sockets, mouths, boots
+const C_EYE = 7;     // unlit
+const C_GLOW = 8;    // unlit, pulses
+const SLOT_COUNT = 9;
+
+// Part flags.
+const F_GIB = 1;     // becomes a flying chunk when the body bursts
+const F_HEAD = 2;    // belongs to the head (hidden once the head has popped)
+const F_SWELL = 4;   // inflates with the pose's swell factor (about the rig's swell centre)
+const F_EYE = 8;
+
+function linear(hex) {
+  const c = new THREE.Color(hex);
+  return [c.r, c.g, c.b];
+}
+const EARTH = linear(0x6f5c48);
+const GORE = linear(0x8e2a22);
+const BONE = linear(0xd6cdb6);
+const DARK = linear(0x2c2a2e);
+
+/** Local matrix translate * rotY * rotX * rotZ * scale as 12 floats. */
+function writeLocal(out, o, p) {
+  setBone(B_ROOT, B_IDENTITY, p[3], p[4], p[5], p[9], p[10], p[11]);
+  for (let c = 0; c < 3; c++) {
+    const s = p[6 + c];
+    out[o + c * 3] = BONES[c * 3] * s;
+    out[o + c * 3 + 1] = BONES[c * 3 + 1] * s;
+    out[o + c * 3 + 2] = BONES[c * 3 + 2] * s;
+  }
+  out[o + 9] = BONES[9]; out[o + 10] = BONES[10]; out[o + 11] = BONES[11];
+}
+
+/**
+ * @param {object} spec  { dims, palette, build(add, pair, dims), ...behaviour and animation fields }
+ * `add(geom, bone, slot, px,py,pz, sx,sy,sz, rx,ry,rz, flags)` places one part in bone space;
+ * `pair(...)` places it on the left side and mirrors it onto the right.
+ */
+function defineRig(spec) {
+  const parts = [];
+  const add = (geom, bone, slot, px, py, pz, sx, sy, sz, rx = 0, ry = 0, rz = 0, flags = 0) => {
+    parts.push([geom, bone, slot, px, py, pz, sx, sy, sz, rx, ry, rz, flags]);
+  };
+  const pair = (geom, bone, slot, px, py, pz, sx, sy, sz, rx = 0, ry = 0, rz = 0, flags = 0) => {
+    add(geom, bone, slot, px, py, pz, sx, sy, sz, rx, ry, rz, flags);
+    add(geom, MIRROR_BONE[bone] ?? bone, slot, -px, py, pz, sx, sy, sz, rx, -ry, -rz, flags);
+  };
+  // Jaw hinge: back of the skull's underside.
+  const head = spec.head;
+  spec.dims.jawY = spec.dims.neck - 0.07 * head.scale;
+  spec.dims.jawZ = -spec.dims.headFwd + 0.045 * head.scale;
+  spec.build(add, pair, spec.dims, head);
+  const n = parts.length;
+  const rig = {
+    ...spec,
+    count: n,
+    geom: new Uint8Array(n),
+    bone: new Uint8Array(n),
+    slot: new Uint8Array(n),     // pre-multiplied by 3
+    flags: new Uint8Array(n),
+    local: new Float32Array(n * 12),
+    perGeom: new Array(GEOM_COUNT).fill(0),
+  };
+  for (let i = 0; i < n; i++) {
+    const p = parts[i];
+    rig.geom[i] = p[0];
+    rig.bone[i] = p[1];
+    rig.slot[i] = p[2] * 3;
+    rig.flags[i] = p[12];
+    rig.perGeom[p[0]] += 1;
+    writeLocal(rig.local, i * 12, p);
+  }
+  return rig;
+}
+
+/**
+ * Skull with a dark eye band, slanted glowing eyes, scowling brows, teeth and a hinged jaw that
+ * narrows to the chin. `o`: { scale, wide, jaw, eye }. The jaw bone sits at the back of the
+ * skull's underside (dims.jawY / jawZ are derived from `o` by defineRig).
+ */
+function addHead(add, pair, d, o) {
+  const hs = o.scale;
+  const w = hs * o.wide;
+  const cy = d.neck;
+  const cz = -d.headFwd;
+  add(G_HEAD, B_HEAD, C_SKIN, 0, cy, cz, w, hs, hs, 0, 0, 0, F_HEAD | F_GIB);
+  add(G_BOX, B_HEAD, C_DARK, 0, cy + 0.008 * hs, cz - 0.079 * hs, 0.168 * w, 0.05 * hs, 0.05 * hs, 0, 0, 0, F_HEAD);     // sockets
+  pair(G_GLOW, B_HEAD, C_EYE, -0.046 * w, cy + 0.01 * hs, cz - 0.1 * hs, o.eye, o.eye * 0.5, o.eye * 0.5, 0, 0.42, -0.3, F_HEAD | F_EYE);
+  pair(G_BOX, B_HEAD, C_SKIN2, -0.05 * w, cy + 0.044 * hs, cz - 0.094 * hs, 0.105 * w, 0.026 * hs, 0.036 * hs, 0.3, 0, -0.4, F_HEAD); // scowling brows
+  add(G_BOX, B_HEAD, C_DARK, 0, cy - 0.085 * hs, cz - 0.03 * hs, 0.1 * w, 0.03 * hs, 0.1 * hs, 0, 0, 0, F_HEAD);         // mouth
+  add(G_BOX, B_HEAD, C_ACCENT, 0, cy - 0.09 * hs, cz - 0.088 * hs, 0.085 * w, 0.02 * hs, 0.018 * hs, 0, 0, 0, F_HEAD);   // upper teeth
+  // Jaw (in jaw-bone space: hinge at the origin, chin toward -Z), box flipped so it tapers down.
+  const jl = 0.15 * hs * o.jaw;
+  add(G_BOX, B_JAW, C_SKIN2, 0, -0.034 * hs, -jl * 0.52, 0.125 * w * o.jaw, 0.06 * hs, jl, Math.PI, 0, 0, F_HEAD);
+  add(G_BOX, B_JAW, C_ACCENT, 0, -0.002 * hs, -jl * 0.94, 0.075 * w * o.jaw, 0.018 * hs, 0.016 * hs, 0, 0, 0, F_HEAD);   // lower teeth
+}
+
+/** Arms, hands, legs and feet. `o` gives thicknesses and colour slots. */
+function addLimbs(add, pair, d, o) {
+  pair(G_LIMB, B_ARM_L, o.sleeve, 0, 0.03, 0, o.upperArm, d.upperArm + 0.05, o.upperArm, 0, 0, 0, F_GIB);
+  pair(G_LIMB, B_FORE_L, C_SKIN, 0, 0.02, 0, o.forearm, d.foreArm + 0.03, o.forearm, 0, 0, 0, F_GIB);
+  pair(G_BOX, B_FORE_L, C_SKIN2, 0, -d.foreArm - o.hand[1] * 0.4, -0.012, o.hand[0], o.hand[1], o.hand[2], 0.3, 0, 0);
+  pair(G_LIMB, B_LEG_L, C_PANTS, 0, 0.05, 0, o.thigh, d.thigh + 0.07, o.thigh, 0, 0, 0, F_GIB);
+  add(G_LIMB, B_SHIN_L, o.shinL, 0, 0.02, 0, o.shin, d.shin + 0.02, o.shin, 0, 0, 0, F_GIB);
+  add(G_LIMB, B_SHIN_R, o.shinR, 0, 0.02, 0, o.shin, d.shin + 0.02, o.shin, 0, 0, 0, F_GIB);
+  pair(G_BOX, B_SHIN_L, o.footSlot, 0, -d.shin - d.foot * 0.35, -o.foot[2] * 0.28, o.foot[0], o.foot[1], o.foot[2]);
+}
+
+// Pose channels (see section 4). Angles in radians, "forward-positive" where it applies.
+const P_Y = 0;          // root lift in world metres (rise / sink / lying thickness)
+const P_PITCH = 1;      // whole body about the feet (+ = toppling backward)
+const P_ROLL = 2;
+const P_HIP_LEAN = 3;
+const P_HIP_ROLL = 4;
+const P_HIP_YAW = 5;
+const P_LEAN = 6;       // spine pitch (+ = forward)
+const P_SWAY = 7;       // spine roll (+ = toward its right)
+const P_TWIST = 8;      // spine yaw (+ = turning left)
+const P_NOD = 9;        // head pitch (+ = chin down)
+const P_TILT = 10;      // head roll
+const P_LOOK = 11;      // head yaw
+const P_JAW = 12;
+const P_ARM_L = 13;     // shoulder swing (+ = forward/up)
+const P_ARM_L_OUT = 14; // shoulder abduction (+ = away from the body)
+const P_ELBOW_L = 15;
+const P_ARM_R = 16;
+const P_ARM_R_OUT = 17;
+const P_ELBOW_R = 18;
+const P_LEG_L = 19;     // hip swing (+ = forward)
+const P_LEG_L_OUT = 20;
+const P_KNEE_L = 21;    // knee flex (+ = bent)
+const P_LEG_R = 22;
+const P_LEG_R_OUT = 23;
+const P_KNEE_R = 24;
+const P_SWELL = 25;     // scale of F_SWELL parts
+const POSE_SIZE = 26;
+
+// Pose actions (played over the locomotion pose).
+const ACT_NONE = 0;
+const ACT_MELEE = 1;
+const ACT_SPIT = 2;
+const ACT_SWELL = 3;        // exploder wind-up
+const ACT_CHARGE_TELE = 4;  // boss: crouch + roar
+const ACT_SLAM = 5;         // boss: arms up, then down
+const ACT_ROAR = 6;         // boss: summon
+
+/** Leg swing for a gait cycle: hips are sinusoidal, the knee lifts while its leg travels forward. */
+function swingLegs(P, phase, amp, kneeRest, kneeLift, limp) {
+  const s = Math.sin(phase);
+  const c = Math.cos(phase);
+  P[P_LEG_L] = amp * s;
+  P[P_KNEE_L] = kneeRest + kneeLift * (c > 0 ? c : 0);
+  P[P_LEG_R] = -amp * s * limp;
+  P[P_KNEE_R] = kneeRest + kneeLift * limp * (c < 0 ? -c : 0);
+}
+
+/** Random value in -1..1 that is held for one unit of `x` and snaps to the next (head jerks). */
+function jerk(x) {
+  const i = Math.floor(x);
+  const f = x - i;
+  const a = hash01(i - 1) * 2 - 1;
+  const b = hash01(i) * 2 - 1;
+  const k = f < 0.25 ? f * 4 : 1;
+  return a + (b - a) * k * k * (3 - 2 * k);
+}
+
+function setArms(P, swing, out, elbow) {
+  P[P_ARM_L] = swing; P[P_ARM_R] = swing;
+  P[P_ARM_L_OUT] = out; P[P_ARM_R_OUT] = out;
+  P[P_ELBOW_L] = elbow; P[P_ELBOW_R] = elbow;
+}
+
+// ---- walker 行尸 -----------------------------------------------------------------------------
+const WALKER = defineRig({
+  type: 'walker',
+  dims: {
+    thigh: 0.44, shin: 0.42, foot: 0.06, hipHalf: 0.095, waist: 0.12, chest: 0.44, neck: 0.18, headFwd: 0.03,
+    shoulderHalf: 0.215, shoulderY: 0.37, upperArm: 0.29, foreArm: 0.27, top: 1.83, thick: 0.12,
+  },
+  head: { scale: 1.1, wide: 1, jaw: 1, eye: 0.052 },
+  palette: {
+    skin: [0xa3b896, 0x98ad90, 0xb0bb9c, 0x9db3a6],
+    cloth: [0x8f97a6, 0xab9c86, 0x9a8a96, 0x84a096, 0xb9b2a0, 0xa27b74, 0x8294ab],
+    pants: [0x7a8494, 0x8a8170, 0x6f7f8c, 0x86767c],
+    eye: [0xfff2a0], glow: [0xfff2a0],
+  },
+  turn: 3.4, accel: 5, attackMove: 0.5, flinch: 1, legAmp: 0.4,
+  build(add, pair, d, head) {
+    add(G_TORSO, B_PELVIS, C_PANTS, 0, -0.1, 0, 0.34, 0.27, 0.23, 0, 0, 0, F_GIB);
+    add(G_TORSO, B_CHEST, C_CLOTH, 0, -0.03, 0, 0.46, 0.5, 0.27, 0, 0, 0, F_GIB);
+    add(G_BOX, B_CHEST, C_CLOTH, -0.1, -0.08, -0.11, 0.17, 0.17, 0.03, 0.12, 0, 0.12);    // torn shirt tails
+    add(G_BOX, B_CHEST, C_CLOTH, 0.12, -0.06, 0.1, 0.14, 0.13, 0.03, -0.12, 0, -0.1);
+    add(G_BOX, B_CHEST, C_BLOOD, 0.07, 0.27, -0.117, 0.13, 0.1, 0.014, -0.08, 0, 0.5);    // chest wound
+    add(G_BOX, B_CHEST, C_BLOOD, 0.1, 0.17, -0.124, 0.07, 0.13, 0.014, -0.05, 0, -0.25);
+    add(G_LIMB, B_CHEST, C_SKIN, 0, d.chest + 0.08, 0, 0.115, 0.15, 0.115);               // neck
+    addHead(add, pair, d, head);
+    addLimbs(add, pair, d, {
+      sleeve: C_CLOTH, upperArm: 0.118, forearm: 0.092, hand: [0.085, 0.13, 0.05],
+      thigh: 0.155, shin: 0.118, shinL: C_PANTS, shinR: C_SKIN, footSlot: C_DARK, foot: [0.1, 0.07, 0.23],
+    });
+  },
+  loco(z, P) {
+    const m = z.move; const t = z.animT; const ph = z.phase; const a = z.seedA; const b = z.seedB;
+    const s = Math.sin(ph);
+    swingLegs(P, ph, 0.4 * m, 0.14, 0.55 * m, 0.55);          // the right leg drags
+    P[P_LEG_L_OUT] = 0.04; P[P_LEG_R_OUT] = 0.06;
+    P[P_HIP_ROLL] = -0.05 * m * s;
+    P[P_LEAN] = 0.32 + 0.06 * m * Math.sin(2 * ph + 0.6) + 0.03 * Math.sin(t * 0.9);
+    P[P_SWAY] = 0.14 * a + 0.1 * m * s + 0.04 * Math.sin(t * 0.7 + 2);
+    P[P_TWIST] = 0.1 * b + 0.08 * m * s;
+    P[P_NOD] = 0.16 - 0.14 * z.aggro;
+    P[P_TILT] = 0.34 * b + 0.06 * Math.sin(t * 1.3);
+    P[P_LOOK] = 0.15 * Math.sin(t * 0.6 + a * 5);
+    P[P_JAW] = 0.3 + 0.1 * Math.sin(t * 2.1);
+    const reach = 0.3 + 0.7 * z.aggro;                         // arms sink when there is no prey
+    P[P_ARM_L] = reach * (1.2 + 0.2 * a) + 0.1 * m * Math.sin(ph + 0.8);
+    P[P_ARM_R] = reach * (0.85 - 0.2 * a) + 0.1 * m * Math.sin(ph + 2.6);
+    P[P_ARM_L_OUT] = 0.1; P[P_ARM_R_OUT] = 0.14;
+    P[P_ELBOW_L] = 0.35 + 0.1 * Math.sin(t * 1.7);
+    P[P_ELBOW_R] = 0.55 + 0.1 * Math.sin(t * 1.3 + 1);
+  },
+  wind(z, P) {             // both arms hauled up overhead
+    setArms(P, 2.5, 0.25, 0.7);
+    P[P_LEAN] = -0.12; P[P_NOD] = -0.25; P[P_JAW] = 0.85;
+  },
+  strike(z, P) {           // claws rake down and forward
+    setArms(P, 1.12, -0.05, 0.25);
+    P[P_LEAN] = 0.62; P[P_NOD] = 0.05; P[P_JAW] = 0.5;
+  },
+});
+
+// ---- runner 疾行者 ---------------------------------------------------------------------------
+const RUNNER = defineRig({
+  type: 'runner',
+  dims: {
+    thigh: 0.47, shin: 0.45, foot: 0.055, hipHalf: 0.085, waist: 0.11, chest: 0.4, neck: 0.165, headFwd: 0.04,
+    shoulderHalf: 0.19, shoulderY: 0.34, upperArm: 0.31, foreArm: 0.3, top: 1.8, thick: 0.1,
+  },
+  head: { scale: 1.03, wide: 0.9, jaw: 1.2, eye: 0.05 },
+  palette: {
+    skin: [0xc0958a, 0xb58b82, 0xc8a092], cloth: [0x6b5a5e], pants: [0x6c6672, 0x636b76, 0x776c62],
+    eye: [0xff3a2a], glow: [0xff3a2a],
+  },
+  turn: 6.5, accel: 8, attackMove: 0.85, flinch: 1.1, legAmp: 0.85,
+  build(add, pair, d, head) {
+    add(G_TORSO, B_PELVIS, C_PANTS, 0, -0.09, 0, 0.29, 0.24, 0.2, 0, 0, 0, F_GIB);
+    add(G_TORSO, B_CHEST, C_SKIN, 0, -0.03, 0, 0.38, 0.46, 0.21, 0, 0, 0, F_GIB);
+    add(G_BOX, B_CHEST, C_SKIN2, 0, 0.1, -0.09, 0.22, 0.024, 0.03);                        // starved ribs
+    add(G_BOX, B_CHEST, C_SKIN2, 0, 0.17, -0.095, 0.26, 0.024, 0.03);
+    add(G_BOX, B_CHEST, C_SKIN2, 0, 0.24, -0.094, 0.28, 0.024, 0.03);
+    for (let i = 0; i < 3; i++) {                                                          // spine ridge
+      add(G_SPIKE, B_CHEST, C_ACCENT, 0, 0.1 + i * 0.12, 0.075, 0.05, 0.14 - i * 0.015, 0.05, 1.15, 0, 0);
+    }
+    add(G_LIMB, B_CHEST, C_SKIN, 0, d.chest + 0.08, 0, 0.095, 0.15, 0.095);
+    addHead(add, pair, d, head);
+    addLimbs(add, pair, d, {
+      sleeve: C_SKIN, upperArm: 0.088, forearm: 0.074, hand: [0.075, 0.13, 0.045],
+      thigh: 0.132, shin: 0.098, shinL: C_SKIN, shinR: C_SKIN, footSlot: C_SKIN2, foot: [0.085, 0.06, 0.22],
+    });
+    pair(G_SPIKE, B_FORE_L, C_ACCENT, 0, -d.foreArm - 0.1, -0.02, 0.055, 0.15, 0.035, Math.PI - 0.35, 0, 0);  // claws
+  },
+  loco(z, P) {
+    const m = z.move; const t = z.animT; const ph = z.phase;
+    const s = Math.sin(ph);
+    const idle = 1 - m;
+    swingLegs(P, ph, 0.85 * m, 0.22 + 0.2 * idle, 1.25 * m, 1);
+    P[P_LEG_L_OUT] = 0.03 + 0.08 * idle; P[P_LEG_R_OUT] = 0.03 + 0.08 * idle;
+    P[P_HIP_YAW] = 0.12 * m * s;
+    P[P_LEAN] = 0.34 + 0.34 * m;                              // pitches far forward at speed
+    P[P_TWIST] = -0.24 * m * s;
+    P[P_SWAY] = 0.05 * Math.sin(t * 1.9);
+    P[P_NOD] = -0.2 - 0.2 * m;                                // keeps its eyes on the prey
+    P[P_LOOK] = 0.3 * jerk(t * 4.5 + z.seedA * 9);
+    P[P_TILT] = 0.28 * jerk(t * 4.5 + 40 + z.seedB * 9);
+    P[P_JAW] = 0.4 + 0.15 * Math.sin(t * 9);
+    P[P_ARM_L] = 0.45 * idle + 0.2 - 0.95 * m * s;
+    P[P_ARM_R] = 0.35 * idle + 0.2 + 0.95 * m * s;
+    P[P_ARM_L_OUT] = 0.12 + 0.25 * idle; P[P_ARM_R_OUT] = 0.12 + 0.25 * idle;
+    P[P_ELBOW_L] = 0.9 + 0.45 * m; P[P_ELBOW_R] = 0.9 + 0.45 * m;
+  },
+  wind(z, P) {             // right claw cocked back behind the shoulder
+    P[P_ARM_R] = -1.0; P[P_ELBOW_R] = 1.6; P[P_ARM_R_OUT] = 0.5;
+    P[P_ARM_L] = 1.2; P[P_ELBOW_L] = 0.4;
+    P[P_TWIST] = -0.5; P[P_LEAN] = 0.35; P[P_JAW] = 0.9;
+  },
+  strike(z, P) {           // slash across the body
+    P[P_ARM_R] = 1.7; P[P_ELBOW_R] = 0.3; P[P_ARM_R_OUT] = -0.35;
+    P[P_ARM_L] = -0.3; P[P_ELBOW_L] = 0.8;
+    P[P_TWIST] = 0.5; P[P_LEAN] = 0.75; P[P_JAW] = 0.6;
+  },
+});
+
+// ---- spitter 喷吐者 --------------------------------------------------------------------------
+const SPITTER = defineRig({
+  type: 'spitter',
+  dims: {
+    thigh: 0.43, shin: 0.43, foot: 0.055, hipHalf: 0.095, waist: 0.12, chest: 0.44, neck: 0.17, headFwd: 0.05,
+    shoulderHalf: 0.2, shoulderY: 0.36, upperArm: 0.3, foreArm: 0.31, top: 1.8, thick: 0.14,
+  },
+  head: { scale: 1.08, wide: 1.04, jaw: 1.3, eye: 0.046 },
+  palette: {
+    skin: [0xb0b68c, 0xa8b096, 0xbab888], cloth: [0x98a486, 0xa3a08a, 0x8ca096], pants: [0x7b8472, 0x747a80],
+    eye: [0x9dff62], glow: [0x86e63a],
+  },
+  turn: 4, accel: 5, attackMove: 0.4, flinch: 1, legAmp: 0.36,
+  swellCentre: [0, 0.4, -0.04],
+  build(add, pair, d, head) {
+    add(G_TORSO, B_PELVIS, C_PANTS, 0, -0.1, 0, 0.34, 0.27, 0.24, 0, 0, 0, F_GIB);
+    add(G_TORSO, B_CHEST, C_CLOTH, 0, -0.03, 0, 0.43, 0.48, 0.28, 0, 0, 0, F_GIB);
+    add(G_BOX, B_CHEST, C_CLOTH, 0.09, -0.08, -0.115, 0.16, 0.2, 0.03, 0.15, 0, -0.12);     // ragged hem
+    add(G_BLOB, B_CHEST, C_SKIN2, 0, 0.31, 0.1, 0.4, 0.34, 0.3, 0, 0, 0, F_GIB);            // hump
+    add(G_GLOW, B_CHEST, C_GLOW, -0.1, 0.42, 0.2, 0.12, 0.12, 0.12);                        // back pustules
+    add(G_GLOW, B_CHEST, C_GLOW, 0.09, 0.33, 0.235, 0.15, 0.15, 0.13);
+    add(G_GLOW, B_CHEST, C_GLOW, -0.02, 0.2, 0.19, 0.1, 0.1, 0.1);
+    add(G_GLOW, B_CHEST, C_GLOW, 0, 0.4, -0.15, 0.25, 0.26, 0.21, 0, 0, 0, F_SWELL);        // throat sac
+    add(G_LIMB, B_CHEST, C_SKIN, 0, d.chest + 0.08, 0, 0.12, 0.15, 0.12);
+    addHead(add, pair, d, head);
+    addLimbs(add, pair, d, {
+      sleeve: C_CLOTH, upperArm: 0.1, forearm: 0.08, hand: [0.08, 0.16, 0.045],
+      thigh: 0.15, shin: 0.115, shinL: C_PANTS, shinR: C_PANTS, footSlot: C_DARK, foot: [0.1, 0.07, 0.23],
+    });
+  },
+  loco(z, P) {
+    const m = z.move; const t = z.animT; const ph = z.phase;
+    const s = Math.sin(ph);
+    swingLegs(P, ph, 0.36 * m, 0.32, 0.5 * m, 0.85);
+    P[P_LEG_L_OUT] = 0.06; P[P_LEG_R_OUT] = 0.06;
+    P[P_LEAN] = 0.6 + 0.05 * m * Math.sin(2 * ph) + 0.03 * Math.sin(t);
+    P[P_SWAY] = 0.07 * m * s + 0.03 * Math.sin(t * 0.8 + 1);
+    P[P_NOD] = -0.5 + 0.05 * Math.sin(t * 1.4);                // peers up out of the hunch
+    P[P_LOOK] = 0.2 * Math.sin(t * 0.8 + z.seedA * 4);
+    P[P_TILT] = 0.12 * z.seedB;
+    P[P_JAW] = 0.45 + 0.15 * Math.sin(t * 1.6);
+    P[P_ARM_L] = 0.45 - 0.15 * m * s; P[P_ARM_R] = 0.4 + 0.15 * m * s;
+    P[P_ARM_L_OUT] = 0.06; P[P_ARM_R_OUT] = 0.1;
+    P[P_ELBOW_L] = 0.75 + 0.08 * Math.sin(t * 1.2); P[P_ELBOW_R] = 0.6;
+    P[P_SWELL] = 1 + 0.06 * Math.sin(t * 2.2);                 // the sac breathes
+  },
+  wind(z, P, act) {
+    if (act === ACT_SPIT) {  // rears back, sac ballooning
+      setArms(P, -0.4, 0.5, 0.9);
+      P[P_LEAN] = -0.1; P[P_NOD] = -0.75; P[P_JAW] = 0.08;
+      P[P_KNEE_L] = 0.45; P[P_KNEE_R] = 0.45;
+      P[P_SWELL] = 1.2 + 0.3 * clamp01(z.actT / z.actWind);
+    } else {
+      setArms(P, 2.1, 0.3, 0.9);
+      P[P_LEAN] = 0.2; P[P_NOD] = -0.6; P[P_JAW] = 0.9;
+    }
+  },
+  strike(z, P, act) {
+    if (act === ACT_SPIT) {  // whips forward, mouth wide
+      setArms(P, 0.2, 0.3, 0.5);
+      P[P_LEAN] = 0.9; P[P_NOD] = -0.25; P[P_JAW] = 1.1; P[P_SWELL] = 0.78;
+    } else {
+      setArms(P, 1.0, -0.05, 0.3);
+      P[P_LEAN] = 0.85; P[P_NOD] = -0.2; P[P_JAW] = 0.6;
+    }
+  },
+});
+
+// ---- exploder 爆裂者 -------------------------------------------------------------------------
+const EXPLODER = defineRig({
+  type: 'exploder',
+  dims: {
+    thigh: 0.36, shin: 0.36, foot: 0.055, hipHalf: 0.14, waist: 0.14, chest: 0.5, neck: 0.13, headFwd: 0.06,
+    shoulderHalf: 0.31, shoulderY: 0.38, upperArm: 0.24, foreArm: 0.22, top: 1.68, thick: 0.3,
+  },
+  head: { scale: 1, wide: 1.05, jaw: 1.05, eye: 0.05 },
+  palette: {
+    skin: [0xcfb09a, 0xc8a88e, 0xd4b7a6], cloth: [0x8d8174], pants: [0x7a746e, 0x70767e],
+    eye: [0xffb648], glow: [0xff8420],
+  },
+  turn: 5, accel: 6, attackMove: 0.35, flinch: 0.8, legAmp: 0.48,
+  swellCentre: [0, 0.24, -0.02],
+  build(add, pair, d, head) {
+    add(G_TORSO, B_PELVIS, C_PANTS, 0, -0.1, 0, 0.46, 0.26, 0.36, 0, 0, 0, F_GIB);
+    add(G_BLOB, B_CHEST, C_SKIN, 0, 0.17, -0.05, 0.8, 0.74, 0.74, 0, 0, 0, F_GIB | F_SWELL);   // belly
+    add(G_BLOB, B_CHEST, C_SKIN, 0, 0.42, 0.01, 0.66, 0.42, 0.5, 0, 0, 0, F_GIB | F_SWELL);    // shoulders
+    // Boils: front, flanks, back and shoulders.
+    add(G_GLOW, B_CHEST, C_GLOW, -0.17, 0.26, -0.37, 0.17, 0.17, 0.14, 0, 0, 0, F_SWELL);
+    add(G_GLOW, B_CHEST, C_GLOW, 0.19, 0.1, -0.36, 0.13, 0.13, 0.11, 0, 0, 0, F_SWELL);
+    add(G_GLOW, B_CHEST, C_GLOW, 0.08, 0.38, -0.3, 0.1, 0.1, 0.09, 0, 0, 0, F_SWELL);
+    add(G_GLOW, B_CHEST, C_GLOW, 0.37, 0.24, -0.08, 0.14, 0.15, 0.14, 0, 0, 0, F_SWELL);
+    add(G_GLOW, B_CHEST, C_GLOW, -0.36, 0.12, 0.02, 0.15, 0.15, 0.15, 0, 0, 0, F_SWELL);
+    add(G_GLOW, B_CHEST, C_GLOW, 0.12, 0.2, 0.31, 0.18, 0.18, 0.13, 0, 0, 0, F_SWELL);
+    add(G_GLOW, B_CHEST, C_GLOW, -0.2, 0.5, 0.14, 0.13, 0.11, 0.13, 0, 0, 0, F_SWELL);
+    addHead(add, pair, d, head);
+    addLimbs(add, pair, d, {
+      sleeve: C_SKIN, upperArm: 0.14, forearm: 0.11, hand: [0.09, 0.1, 0.05],
+      thigh: 0.21, shin: 0.14, shinL: C_SKIN, shinR: C_SKIN, footSlot: C_SKIN2, foot: [0.12, 0.07, 0.22],
+    });
+  },
+  loco(z, P) {
+    const m = z.move; const t = z.animT; const ph = z.phase;
+    const s = Math.sin(ph);
+    swingLegs(P, ph, 0.48 * m, 0.18, 0.5 * m, 1);
+    P[P_LEG_L_OUT] = 0.2; P[P_LEG_R_OUT] = 0.2;                // wide waddle
+    P[P_HIP_ROLL] = 0.15 * m * s;
+    P[P_SWAY] = -0.09 * m * s + 0.03 * Math.sin(t * 1.2);
+    P[P_LEAN] = -0.1 + 0.04 * m * Math.sin(2 * ph);            // leans back under the belly
+    P[P_NOD] = 0.1; P[P_TILT] = 0.12 * Math.sin(t * 1.1 + z.seedA * 3);
+    P[P_JAW] = 0.35 + 0.1 * Math.sin(t * 2.6);
+    P[P_ARM_L] = 0.2 - 0.25 * m * s; P[P_ARM_R] = 0.2 + 0.25 * m * s;
+    P[P_ARM_L_OUT] = 0.85 + 0.12 * m * Math.sin(2 * ph); P[P_ARM_R_OUT] = 0.85 - 0.12 * m * Math.sin(2 * ph);
+    P[P_ELBOW_L] = 0.5; P[P_ELBOW_R] = 0.5;
+    P[P_SWELL] = 1 + 0.035 * Math.sin(t * 3);
+  },
+  wind(z, P) {             // arms thrown wide, head back, body ballooning and shuddering
+    const u = clamp01(z.actT / z.actWind);
+    setArms(P, -0.5, 1.3, 0.3);
+    P[P_LEAN] = -0.3; P[P_NOD] = -0.45; P[P_JAW] = 1.0;
+    P[P_SWELL] = 1.06 + 0.34 * u * u;
+    P[P_ROLL] = 0.05 * Math.sin(z.animT * 55) * u;
+  },
+  strike() {},
+});
+
+// ---- brute 屠夫 ------------------------------------------------------------------------------
+const BRUTE = defineRig({
+  type: 'brute',
+  dims: {
+    thigh: 0.38, shin: 0.38, foot: 0.06, hipHalf: 0.14, waist: 0.16, chest: 0.56, neck: 0.11, headFwd: 0.08,
+    shoulderHalf: 0.4, shoulderY: 0.45, upperArm: 0.34, foreArm: 0.34, top: 1.76, thick: 0.2,
+  },
+  head: { scale: 0.92, wide: 1.02, jaw: 1.3, eye: 0.046 },
+  palette: {
+    skin: [0xa69eb4, 0x9f9baa, 0xaea3b2], cloth: [0xc4bdaa, 0xb8b4ac], pants: [0x6e6876, 0x666c76],
+    eye: [0xffffff], glow: [0xffffff],
+  },
+  turn: 2.2, accel: 3.5, attackMove: 0.35, flinch: 0.4, legAmp: 0.46,
+  build(add, pair, d, head) {
+    add(G_TORSO, B_PELVIS, C_PANTS, 0, -0.1, 0, 0.56, 0.32, 0.38, 0, 0, 0, F_GIB);
+    add(G_TORSO, B_CHEST, C_SKIN, 0, -0.04, 0, 0.82, 0.62, 0.48, 0, 0, 0, F_GIB);
+    add(G_BOX, B_CHEST, C_CLOTH, 0, 0.1, -0.215, 0.44, 0.66, 0.05, -0.04, 0, 0);            // butcher's apron
+    add(G_BOX, B_CHEST, C_BLOOD, 0.06, 0.03, -0.245, 0.22, 0.26, 0.03, -0.04, 0, 0.35);
+    add(G_BOX, B_CHEST, C_BLOOD, -0.03, 0.14, -0.243, 0.15, 0.2, 0.03, -0.04, 0, -0.5);
+    add(G_BOX, B_CHEST, C_BLOOD, -0.1, 0.3, -0.24, 0.12, 0.1, 0.03, -0.04, 0, -0.3);
+    pair(G_BLOB, B_ARM_L, C_SKIN, -0.02, 0.02, 0, 0.36, 0.32, 0.36, 0, 0, 0, F_GIB);        // deltoids
+    add(G_BLOB, B_CHEST, C_SKIN2, 0, 0.5, 0.1, 0.5, 0.26, 0.36);                            // trapezius hump
+    addHead(add, pair, d, head);
+    // Left arm: slab of muscle ending in a fist.
+    add(G_LIMB, B_ARM_L, C_SKIN, 0, 0.02, 0, 0.21, d.upperArm + 0.04, 0.21, 0, 0, 0, F_GIB);
+    add(G_LIMB, B_FORE_L, C_SKIN, 0, 0.02, 0, 0.2, d.foreArm + 0.02, 0.2, 0, 0, 0, F_GIB);
+    add(G_BOX, B_FORE_L, C_SKIN2, 0, -d.foreArm - 0.06, -0.01, 0.19, 0.2, 0.17, 0.2, 0, 0, F_GIB);
+    // Right arm: the forearm has fused into a bone-studded club that widens toward its end.
+    add(G_LIMB, B_ARM_R, C_SKIN, 0, 0.02, 0, 0.22, d.upperArm + 0.04, 0.22, 0, 0, 0, F_GIB);
+    add(G_LIMB, B_FORE_R, C_SKIN2, 0, -0.66, 0, 0.34, 0.7, 0.34, Math.PI, 0, 0, F_GIB);
+    add(G_BLOB, B_FORE_R, C_ACCENT, 0, -0.66, 0, 0.36, 0.26, 0.36, 0, 0, 0, F_GIB);
+    add(G_SPIKE, B_FORE_R, C_ACCENT, 0.13, -0.56, 0, 0.1, 0.2, 0.1, 0, 0, -1.9);
+    add(G_SPIKE, B_FORE_R, C_ACCENT, -0.13, -0.6, 0.02, 0.1, 0.2, 0.1, 0, 0, 1.9);
+    add(G_SPIKE, B_FORE_R, C_ACCENT, 0, -0.5, -0.13, 0.1, 0.22, 0.1, -1.9, 0, 0);
+    add(G_SPIKE, B_FORE_R, C_ACCENT, 0, -0.62, 0.13, 0.1, 0.18, 0.1, 1.9, 0, 0);
+    pair(G_LIMB, B_LEG_L, C_PANTS, 0, 0.05, 0, 0.27, d.thigh + 0.07, 0.27, 0, 0, 0, F_GIB);
+    pair(G_LIMB, B_SHIN_L, C_PANTS, 0, 0.02, 0, 0.2, d.shin + 0.02, 0.2, 0, 0, 0, F_GIB);
+    pair(G_BOX, B_SHIN_L, C_DARK, 0, -d.shin - 0.02, -0.08, 0.18, 0.1, 0.32);               // boots
+  },
+  loco(z, P) {
+    const m = z.move; const t = z.animT; const ph = z.phase;
+    const s = Math.sin(ph);
+    swingLegs(P, ph, 0.46 * m, 0.22, 0.62 * m, 1);
+    P[P_LEG_L_OUT] = 0.12; P[P_LEG_R_OUT] = 0.12;
+    P[P_HIP_ROLL] = 0.06 * m * s;
+    P[P_LEAN] = 0.24 + 0.06 * m * Math.sin(2 * ph + 1) + 0.02 * Math.sin(t * 0.8);
+    P[P_TWIST] = 0.18 * m * s;                                 // shoulders roll with each stomp
+    P[P_SWAY] = -0.1 * m * s;
+    P[P_NOD] = 0.08; P[P_LOOK] = 0.12 * Math.sin(t * 0.5 + z.seedA * 3);
+    P[P_JAW] = 0.25 + 0.06 * Math.sin(t * 1.5);
+    P[P_ARM_L] = 0.3 - 0.35 * m * s; P[P_ARM_L_OUT] = 0.28; P[P_ELBOW_L] = 0.45;
+    P[P_ARM_R] = 0.12 + 0.2 * m * s; P[P_ARM_R_OUT] = 0.34; P[P_ELBOW_R] = 0.3;   // club carried low
+  },
+  wind(z, P) {             // club hauled overhead, body coiled back
+    P[P_ARM_R] = 3.0; P[P_ELBOW_R] = 0.5; P[P_ARM_R_OUT] = 0.15;
+    P[P_ARM_L] = 0.9; P[P_ARM_L_OUT] = 0.5; P[P_ELBOW_L] = 0.8;
+    P[P_LEAN] = -0.28; P[P_TWIST] = -0.35; P[P_NOD] = -0.2; P[P_JAW] = 0.8;
+    P[P_KNEE_L] += 0.15; P[P_KNEE_R] += 0.15;
+  },
+  strike(z, P) {           // smashed into the ground ahead
+    P[P_ARM_R] = 1.05; P[P_ELBOW_R] = 0.1; P[P_ARM_R_OUT] = -0.1;
+    P[P_ARM_L] = -0.3; P[P_ARM_L_OUT] = 0.4; P[P_ELBOW_L] = 0.6;
+    P[P_LEAN] = 0.72; P[P_TWIST] = 0.3; P[P_NOD] = 0.1; P[P_JAW] = 0.5;
+    P[P_KNEE_L] += 0.35; P[P_KNEE_R] += 0.35;
+  },
+});
+
+// ---- boss 尸王 -------------------------------------------------------------------------------
+const BOSS = defineRig({
+  type: 'boss',
+  dims: {
+    thigh: 0.46, shin: 0.46, foot: 0.06, hipHalf: 0.11, waist: 0.13, chest: 0.46, neck: 0.15, headFwd: 0.035,
+    shoulderHalf: 0.3, shoulderY: 0.4, upperArm: 0.36, foreArm: 0.36, top: 1.85, thick: 0.15,
+  },
+  head: { scale: 1, wide: 1, jaw: 1.25, eye: 0.052 },
+  palette: {
+    skin: [0x958aa3], cloth: [0x8f3e4a], pants: [0x5e5768], eye: [0xff1c2c], glow: [0xff4a26],
+  },
+  turn: 2.4, accel: 4, attackMove: 0.3, flinch: 0.15, legAmp: 0.44,
+  build(add, pair, d, head) {
+    add(G_TORSO, B_PELVIS, C_PANTS, 0, -0.1, 0, 0.38, 0.27, 0.26, 0, 0, 0, F_GIB);
+    add(G_BOX, B_PELVIS, C_CLOTH, 0, -0.2, -0.125, 0.22, 0.38, 0.03, 0.1, 0, 0);            // loincloth
+    add(G_BOX, B_PELVIS, C_CLOTH, 0, -0.22, 0.125, 0.28, 0.44, 0.03, -0.12, 0, 0);
+    add(G_TORSO, B_CHEST, C_SKIN2, 0, -0.03, 0, 0.62, 0.52, 0.32, 0, 0, 0, F_GIB);
+    add(G_GLOW, B_CHEST, C_GLOW, 0, 0.23, -0.095, 0.32, 0.32, 0.16);                        // heart-fire behind the ribs
+    add(G_BOX, B_CHEST, C_ACCENT, 0, 0.25, -0.18, 0.04, 0.3, 0.04);                         // sternum
+    for (let i = 0; i < 3; i++) {
+      pair(G_BOX, B_CHEST, C_ACCENT, -0.1, 0.13 + i * 0.085, -0.168, 0.18, 0.032, 0.05, 0, 0.25, 0.22);
+    }
+    pair(G_BOX, B_ARM_L, C_ACCENT, -0.05, 0.05, 0, 0.32, 0.1, 0.34, 0, 0, 0.45, F_GIB);     // pauldrons
+    pair(G_BOX, B_ARM_L, C_ACCENT, -0.12, -0.04, 0, 0.2, 0.08, 0.28, 0, 0, 1.0);
+    pair(G_SPIKE, B_ARM_L, C_ACCENT, -0.08, 0.09, 0, 0.11, 0.3, 0.11, 0, 0, 0.6);
+    add(G_SPIKE, B_CHEST, C_ACCENT, 0, 0.3, 0.13, 0.09, 0.2, 0.09, 1.0, 0, 0);              // spine horns
+    add(G_SPIKE, B_CHEST, C_ACCENT, 0, 0.14, 0.14, 0.08, 0.16, 0.08, 1.2, 0, 0);
+    add(G_LIMB, B_CHEST, C_SKIN, 0, d.chest + 0.07, 0, 0.13, 0.14, 0.13);
+    addHead(add, pair, d, head);
+    // Crown: six bone spikes splayed out of the skull.
+    const crownY = d.neck + 0.09;
+    const crownZ = -d.headFwd + 0.01;
+    pair(G_SPIKE, B_HEAD, C_ACCENT, -0.045, crownY, crownZ - 0.07, 0.05, 0.25, 0.05, -0.38, 0, 0.28, F_HEAD);
+    pair(G_SPIKE, B_HEAD, C_ACCENT, -0.085, crownY - 0.01, crownZ, 0.05, 0.21, 0.05, 0, 0, 0.55, F_HEAD);
+    pair(G_SPIKE, B_HEAD, C_ACCENT, -0.05, crownY, crownZ + 0.07, 0.05, 0.17, 0.05, 0.5, 0, 0.3, F_HEAD);
+    pair(G_SPIKE, B_JAW, C_ACCENT, -0.05, -0.01, -0.15, 0.03, 0.09, 0.03, -0.15, 0, 0, F_HEAD);   // tusks
+    addLimbs(add, pair, d, {
+      sleeve: C_SKIN, upperArm: 0.155, forearm: 0.135, hand: [0.13, 0.14, 0.08],
+      thigh: 0.2, shin: 0.155, shinL: C_SKIN, shinR: C_SKIN, footSlot: C_SKIN2, foot: [0.14, 0.08, 0.3],
+    });
+    for (let i = -1; i <= 1; i++) {                                                          // claws
+      pair(G_SPIKE, B_FORE_L, C_ACCENT, i * 0.042, -d.foreArm - 0.1, -0.035, 0.036, 0.17, 0.036, Math.PI - 0.25, 0, 0);
+    }
+  },
+  loco(z, P) {
+    const m = z.move; const t = z.animT; const ph = z.phase; const q = z.sprint;
+    const s = Math.sin(ph);
+    swingLegs(P, ph, (0.44 + 0.4 * q) * m, 0.16 + 0.22 * q, (0.55 + 0.55 * q) * m, 1);
+    P[P_LEG_L_OUT] = 0.1; P[P_LEG_R_OUT] = 0.1;
+    P[P_HIP_ROLL] = 0.04 * m * s;
+    P[P_LEAN] = 0.14 + 0.5 * q + 0.04 * m * Math.sin(2 * ph);
+    P[P_TWIST] = 0.14 * m * s;
+    P[P_SWAY] = -0.05 * m * s + 0.02 * Math.sin(t * 0.8);
+    P[P_NOD] = 0.22 - 0.5 * q;                                 // glares down at the player
+    P[P_LOOK] = 0.1 * Math.sin(t * 0.5);
+    P[P_JAW] = 0.25 + 0.6 * q + 0.06 * Math.sin(t * 1.7);
+    const swing = 0.3 * m * s * (1 - q);
+    P[P_ARM_L] = 0.15 - swing - 0.75 * q; P[P_ARM_R] = 0.15 + swing - 0.75 * q;
+    P[P_ARM_L_OUT] = 0.3 + 0.25 * q; P[P_ARM_R_OUT] = 0.3 + 0.25 * q;
+    P[P_ELBOW_L] = 0.45 + 0.1 * Math.sin(t) + 0.3 * q;
+    P[P_ELBOW_R] = 0.45 + 0.1 * Math.sin(t + 1.3) + 0.3 * q;
+  },
+  wind(z, P, act) {
+    const shake = 0.03 * Math.sin(z.animT * 48);
+    if (act === ACT_CHARGE_TELE) {         // deep crouch, arms swept back, roaring
+      setArms(P, -0.7, 0.8, 0.9);
+      P[P_KNEE_L] = 0.8; P[P_KNEE_R] = 0.8; P[P_LEG_L] = 0; P[P_LEG_R] = 0;
+      P[P_LEAN] = 0.68; P[P_NOD] = -0.6; P[P_JAW] = 1.15; P[P_ROLL] = shake;
+    } else if (act === ACT_SLAM) {         // stretches tall, both fists high overhead
+      setArms(P, 3.05, 0.2, 0.15);
+      P[P_KNEE_L] = 0.08; P[P_KNEE_R] = 0.08;
+      P[P_LEAN] = -0.32; P[P_NOD] = -0.3; P[P_JAW] = 0.9;
+    } else if (act === ACT_ROAR) {         // arms spread low, head thrown back
+      setArms(P, 0.2, 1.1, 0.7);
+      P[P_LEAN] = -0.25; P[P_NOD] = -0.55; P[P_JAW] = 1.25; P[P_ROLL] = shake;
+    } else {                               // melee: arms opened wide
+      setArms(P, -0.4, 1.25, 0.6);
+      P[P_LEAN] = -0.2; P[P_NOD] = 0; P[P_JAW] = 0.8;
+    }
+  },
+  strike(z, P, act) {
+    if (act === ACT_SLAM) {                // fists driven into the ground
+      setArms(P, 0.95, 0.1, 0.05);
+      P[P_KNEE_L] = 0.75; P[P_KNEE_R] = 0.75;
+      P[P_LEAN] = 0.95; P[P_NOD] = 0.1; P[P_JAW] = 0.6;
+    } else {                               // both claws clap shut in front
+      setArms(P, 1.35, -0.18, 0.2);
+      P[P_LEAN] = 0.6; P[P_NOD] = 0.25; P[P_JAW] = 0.5;
+    }
+  },
+});
+
+const RIGS = { walker: WALKER, runner: RUNNER, spitter: SPITTER, exploder: EXPLODER, brute: BRUTE, boss: BOSS };
+
+// Palettes: hex lists → linear RGB triples, indexed by slot.
+for (const type in RIGS) {
+  const rig = RIGS[type];
+  const src = rig.palette;
+  const table = new Array(SLOT_COUNT);
+  table[C_SKIN] = src.skin.map(linear);
+  table[C_SKIN2] = null;                    // derived from the chosen skin tone
+  table[C_CLOTH] = src.cloth.map(linear);
+  table[C_PANTS] = src.pants.map(linear);
+  table[C_ACCENT] = [BONE];
+  table[C_BLOOD] = [GORE];
+  table[C_DARK] = [DARK];
+  table[C_EYE] = src.eye.map(linear);
+  table[C_GLOW] = src.glow.map(linear);
+  rig.colours = table;
+  // Metres travelled per full gait cycle at scale 1, so feet do not skate.
+  rig.cycle = 4 * (rig.dims.thigh + rig.dims.shin + rig.dims.foot) * Math.sin(rig.legAmp);
+}
+
+/** Fill a zombie's private palette: random outfit plus a slight brightness / warmth shift. */
+function paint(rig, col) {
+  const bright = 0.9 + Math.random() * 0.2;
+  const warm = (Math.random() - 0.5) * 0.1;
+  for (let s = 0; s < SLOT_COUNT; s++) {
+    const options = rig.colours[s];
+    if (!options) continue;
+    const c = options[(Math.random() * options.length) | 0];
+    const lit = s < C_EYE;
+    col[s * 3] = c[0] * (lit ? bright * (1 + warm) : 1);
+    col[s * 3 + 1] = c[1] * (lit ? bright : 1);
+    col[s * 3 + 2] = c[2] * (lit ? bright * (1 - warm) : 1);
+  }
+  col[C_SKIN2 * 3] = col[C_SKIN * 3] * 0.68;
+  col[C_SKIN2 * 3 + 1] = col[C_SKIN * 3 + 1] * 0.66;
+  col[C_SKIN2 * 3 + 2] = col[C_SKIN * 3 + 2] * 0.7;
+}
+
+// =============================================================================================
+// 4. Poses
+// =============================================================================================
+
+const POSE = new Float64Array(POSE_SIZE);
+const POSE_WIND = new Float64Array(POSE_SIZE);
+const POSE_STRIKE = new Float64Array(POSE_SIZE);
+
+function mixTo(index, target, w) {
+  POSE[index] += (target - POSE[index]) * w;
+}
+
+/** Climbing out of the ground: hands first, then head and shoulders, wobbling upright. */
+function applyRise(z, riseTime) {
+  const P = POSE;
+  const u = clamp01(z.riseT / riseTime);
+  const up = 1 - (1 - u) * (1 - u);
+  P[P_Y] -= z.riseDepth * (1 - up);
+  const claw = 1 - smoothstep(0.5, 1, u);
+  mixTo(P_ARM_L, 2.75 + 0.2 * Math.sin(u * 14), claw);
+  mixTo(P_ARM_R, 2.95 + 0.2 * Math.sin(u * 14 + 2), claw);
+  mixTo(P_ARM_L_OUT, 0.2, claw); mixTo(P_ARM_R_OUT, 0.3, claw);
+  mixTo(P_ELBOW_L, 0.35 + 0.25 * Math.sin(u * 17), claw);
+  mixTo(P_ELBOW_R, 0.3 + 0.25 * Math.sin(u * 17 + 1.5), claw);
+  mixTo(P_LEAN, 0.1, claw); mixTo(P_NOD, -0.55, claw); mixTo(P_JAW, 0.75, claw);
+  mixTo(P_KNEE_L, 0.05, claw); mixTo(P_KNEE_R, 0.05, claw);
+  mixTo(P_LEG_L, 0, claw); mixTo(P_LEG_R, 0, claw);
+  P[P_ROLL] += 0.1 * Math.sin(u * 10 + z.seedA * 3) * (1 - u);
+  P[P_PITCH] -= 0.1 * (1 - u);
+}
+
+/** Recoil from a hit, in the direction the blow pushed (zombie-local). */
+function applyFlinch(z) {
+  const f = z.flinch * z.rig.flinch;
+  if (f < 0.01) return;
+  const P = POSE;
+  const back = z.flinchZ;
+  const side = z.flinchX;
+  P[P_LEAN] -= 0.5 * f * back; P[P_SWAY] += 0.35 * f * side; P[P_TWIST] += 0.3 * f * side;
+  P[P_NOD] -= 0.45 * f * back; P[P_TILT] += 0.3 * f * side;
+  P[P_ARM_L_OUT] += 0.4 * f; P[P_ARM_R_OUT] += 0.4 * f;
+  P[P_ARM_L] -= 0.3 * f * back; P[P_ARM_R] -= 0.3 * f * back;
+  P[P_KNEE_L] += 0.18 * f; P[P_KNEE_R] += 0.18 * f;
+  P[P_JAW] += 0.3 * f;
+}
+
+/** Toppling over (backward or forward), settling into a sprawled pose, later sinking away. */
+function applyDeath(z, corpseTime) {
+  const P = POSE;
+  const dims = z.rig.dims;
+  const q = z.deathT / (FALL_TIME * (0.75 + 0.25 * z.scale));
+  let a;
+  if (q < 1) {
+    a = q * q * (0.85 + 0.15 * q);
+  } else {                                  // a small bounce as the body lands
+    const r = q - 1;
+    a = 1 - 0.07 * Math.exp(-r * 6) * Math.abs(Math.sin(r * 9));
+  }
+  const angle = a * HALF_PI * 0.985;
+  const onBack = z.fallDir > 0;
+  P[P_PITCH] += z.fallDir * angle;
+  P[P_Y] += Math.sin(angle) * dims.thick * z.scale;
+  P[P_ROLL] += 0.1 * z.seedA * a;
+
+  const limp = smoothstep(0, 0.9, q);
+  const sa = z.seedA;
+  const sb = z.seedB;
+  if (onBack) {
+    mixTo(P_ARM_L, 0.05, limp); mixTo(P_ARM_R, 0.1, limp);
+    mixTo(P_ARM_L_OUT, 1.0 + 0.4 * sa, limp); mixTo(P_ARM_R_OUT, 0.65 - 0.3 * sa, limp);
+    mixTo(P_ELBOW_L, 0.45, limp); mixTo(P_ELBOW_R, 0.2, limp);
+    mixTo(P_KNEE_L, 0.1, limp); mixTo(P_KNEE_R, 0.25 + 0.3 * Math.abs(sb), limp);
+    mixTo(P_LEAN, -0.05, limp); mixTo(P_NOD, -0.2, limp);
+  } else {
+    mixTo(P_ARM_L, 0.08, limp); mixTo(P_ARM_R, 0.05, limp);
+    mixTo(P_ARM_L_OUT, 2.2 + 0.3 * sa, limp); mixTo(P_ARM_R_OUT, 0.55 - 0.25 * sa, limp);
+    mixTo(P_ELBOW_L, 0.1, limp); mixTo(P_ELBOW_R, 0.12, limp);
+    mixTo(P_KNEE_L, 0.08, limp); mixTo(P_KNEE_R, 0.12, limp);
+    mixTo(P_LEAN, 0.04, limp); mixTo(P_NOD, -0.25, limp);
+  }
+  mixTo(P_LEG_L, 0, limp); mixTo(P_LEG_R, 0, limp);
+  mixTo(P_LEG_L_OUT, 0.16, limp); mixTo(P_LEG_R_OUT, 0.22 + 0.1 * sb, limp);
+  mixTo(P_SWAY, 0.1 * sb, limp); mixTo(P_TWIST, 0, limp);
+  mixTo(P_HIP_ROLL, 0, limp); mixTo(P_HIP_YAW, 0, limp);
+  mixTo(P_LOOK, (sb > 0 ? 0.8 : -0.8), limp); mixTo(P_TILT, 0.3 * sa, limp);
+  mixTo(P_JAW, 0.6, limp);
+
+  if (q < 1) {                              // knees give way and limbs fling while it drops
+    const buckle = Math.sin(Math.PI * q);
+    P[P_KNEE_L] += 0.5 * buckle; P[P_KNEE_R] += 0.7 * buckle;
+    P[P_LEAN] += (onBack ? -0.3 : 0.4) * buckle;
+    P[P_ARM_L_OUT] += 0.4 * buckle; P[P_ARM_R_OUT] += 0.4 * buckle;
+  }
+  if (z.deathT > corpseTime) {
+    P[P_Y] -= (z.deathT - corpseTime) * ((2 * dims.thick * z.scale + 0.25) / SINK_TIME);
+  }
+}
+
+/** Fill POSE for a zombie record (living or corpse). */
+function computePose(z, tuning) {
+  const P = POSE;
+  P.fill(0);
+  P[P_SWELL] = 1;
+  const rig = z.rig;
+  rig.loco(z, P);
+  if (z.groan > 0) P[P_JAW] += 0.55 * Math.sin(Math.PI * clamp01(z.groan / GROAN_TIME));
+
+  if (z.act !== ACT_NONE && z.actW > 0.002) {
+    // k1 = weight of the wind-up pose, k2 = weight of the strike pose.
+    let k1 = 1;
+    let k2 = 0;
+    const t = z.actT;
+    const strikeStart = z.actWind - z.actStrike * 0.6;   // the swing starts just before it lands
+    if (z.actStrike > 0 && t >= strikeStart) {
+      const s = (t - strikeStart) / z.actStrike;
+      if (s < 1) {
+        k2 = 1 - (1 - s) * (1 - s);
+        k1 = 1 - k2;
+      } else {
+        k1 = 0;
+        k2 = 1 - smoothstep(0, 1, (s - 1) * z.actStrike / z.actRecover);
+      }
+    } else {
+      const u = clamp01(t / Math.min(z.actWind, 0.4));
+      k1 = 1 - (1 - u) * (1 - u) * (1 - u);
+    }
+    k1 *= z.actW;
+    k2 *= z.actW;
+    if (k1 > 0) { POSE_WIND.set(P); rig.wind(z, POSE_WIND, z.act); }
+    if (k2 > 0) { POSE_STRIKE.set(P); rig.strike(z, POSE_STRIKE, z.act); }
+    for (let i = 0; i < POSE_SIZE; i++) {
+      const base = P[i];
+      let v = base;
+      if (k1 > 0) v += (POSE_WIND[i] - base) * k1;
+      if (k2 > 0) v += (POSE_STRIKE[i] - base) * k2;
+      P[i] = v;
+    }
+  }
+
+  applyFlinch(z);
+  if (z.state === 'rising') applyRise(z, tuning.riseTime);
+  else if (z.state === 'dead' && z.fuse <= 0) applyDeath(z, tuning.corpseTime);
+}
+
+/** Build the bone matrices for POSE and record where the head centre ended up. */
+function buildBones(z) {
+  const P = POSE;
+  const d = z.rig.dims;
+  // Hip height follows the legs so the lower foot always touches the ground (free bob).
+  const hipL = P[P_LEG_L] + P[P_KNEE_L] * 0.5;
+  const hipR = P[P_LEG_R] + P[P_KNEE_R] * 0.5;
+  const dropL = d.thigh * Math.cos(hipL) + d.shin * Math.cos(hipL - P[P_KNEE_L]);
+  const dropR = d.thigh * Math.cos(hipR) + d.shin * Math.cos(hipR - P[P_KNEE_R]);
+  const hipY = (dropL > dropR ? dropL : dropR) + d.foot;
+
+  setBone(B_ROOT, B_IDENTITY, z.pos.x, z.pos.y + P[P_Y], z.pos.z, P[P_PITCH], z.yaw, P[P_ROLL]);
+  const s = z.scale;
+  for (let i = 0; i < 9; i++) BONES[i] *= s;
+  setBone(B_PELVIS, B_ROOT, 0, hipY, 0, -P[P_HIP_LEAN], P[P_HIP_YAW], -P[P_HIP_ROLL]);
+  setBone(B_CHEST, B_PELVIS, 0, d.waist, 0, -P[P_LEAN], P[P_TWIST], -P[P_SWAY]);
+  setBone(B_HEAD, B_CHEST, 0, d.chest, 0, -P[P_NOD], P[P_LOOK], -P[P_TILT]);
+  setBone(B_JAW, B_HEAD, 0, d.jawY, d.jawZ, -P[P_JAW], 0, 0);
+  setBone(B_ARM_L, B_CHEST, -d.shoulderHalf, d.shoulderY, 0, P[P_ARM_L], 0, -P[P_ARM_L_OUT]);
+  setBone(B_FORE_L, B_ARM_L, 0, -d.upperArm, 0, P[P_ELBOW_L], 0, 0);
+  setBone(B_ARM_R, B_CHEST, d.shoulderHalf, d.shoulderY, 0, P[P_ARM_R], 0, P[P_ARM_R_OUT]);
+  setBone(B_FORE_R, B_ARM_R, 0, -d.upperArm, 0, P[P_ELBOW_R], 0, 0);
+  setBone(B_LEG_L, B_PELVIS, -d.hipHalf, 0, 0, hipL, 0, -P[P_LEG_L_OUT]);
+  setBone(B_SHIN_L, B_LEG_L, 0, -d.thigh, 0, -P[P_KNEE_L], 0, 0);
+  setBone(B_LEG_R, B_PELVIS, d.hipHalf, 0, 0, hipR, 0, P[P_LEG_R_OUT]);
+  setBone(B_SHIN_R, B_LEG_R, 0, -d.thigh, 0, -P[P_KNEE_R], 0, 0);
+
+  const B = BONES;
+  const hy = d.neck;
+  const hz = -d.headFwd;
+  z.headX = B[B_HEAD + 3] * hy + B[B_HEAD + 6] * hz + B[B_HEAD + 9];
+  z.headY = B[B_HEAD + 4] * hy + B[B_HEAD + 7] * hz + B[B_HEAD + 10];
+  z.headZ = B[B_HEAD + 5] * hy + B[B_HEAD + 8] * hz + B[B_HEAD + 11];
+}
+
+// =============================================================================================
+// 5. The system
+// =============================================================================================
+
+// AI sub-states of state 'special'.
+const SUB_NONE = 0;
+const SUB_SPIT = 1;
+const SUB_CHARGE_TELE = 2;
+const SUB_CHARGE = 3;
+const SUB_SLAM_TELE = 4;
+const SUB_SLAM_END = 5;
+const SUB_ROAR = 6;
+
+function makeRecord() {
+  return {
+    // ---- public (see the contract) ----
+    id: 0, type: 'walker', def: null, alive: false, pos: new THREE.Vector3(), yaw: 0,
+    radius: 0, height: 0, health: 0, maxHealth: 0, state: 'dead',
+    // ---- private ----
+    rig: null, scale: 1, col: new Float32Array(SLOT_COUNT * 3),
+    speed: 0, damageMul: 1, modHp: 1, modSpeed: 1, modBossHp: 1, mass: 1, stopDist: 1,
+    stateT: 0, sub: SUB_NONE, struck: false,
+    vel: 0, kvx: 0, kvz: 0, fx: 0, fz: -1, sepX: 0, sepZ: 0, blocked: false, press: 0, queue: 0, flank: 1,
+    prevX: 0, prevZ: 0, fwdSpeed: 0, wantMove: false,
+    atkCd: 0, spitCd: 0, chargeCd: 0, slamCd: 0, specialCd: 0, summonsDone: 0, summonQueue: 0,
+    los: true, losT: 0, sidestep: 0, stuckT: 0, stuckN: 0, stuckX: 0, stuckZ: 0,
+    wanderT: 0, wanderX: 0, wanderZ: 0, wanderGo: false, groanT: 0,
+    // animation
+    animT: 0, phase: 0, move: 0, aggro: 0, sprint: 0, seedA: 0, seedB: 0,
+    act: ACT_NONE, actT: 0, actWind: 1, actStrike: 0, actRecover: 0.3, actW: 0, acting: false,
+    flinch: 0, flinchX: 0, flinchZ: 0, flash: 0, groan: 0, pulse: 0, heat: 0,
+    riseT: 0, riseDepth: 0, deathT: 0, fallDir: 1, headless: false, fuse: 0,
+    // hit testing
+    headX: 0, headY: 0, headZ: 0, bodyTop: 0, boundR: 1,
+  };
+}
+
+/**
+ * @param {object} ctx  shared context (see main.js)
+ */
+export function createZombies(ctx) {
+  const cfg = ctx.config;
+  const tuning = cfg.zombie;
+  const events = ctx.events;
+  const rng = () => ctx.rng();
+
+  // ---- render objects -----------------------------------------------------------------------
+  const group = new THREE.Group();
+  group.name = 'zombies';
+  const geometries = buildGeometries();
+  const bodyMaterial = makeBodyMaterial();
+  // Unlit and fog-free: eyes, boils and acid stay visible as points of light deep in the fog.
+  const glowMaterial = new THREE.MeshBasicMaterial({ vertexColors: true, fog: false, toneMapped: false });
+
+  const extras = [CHUNK_CAP, CHUNK_CAP >> 1, CHUNK_CAP >> 2, CHUNK_CAP + MOUND_CAP * 4, CHUNK_CAP + MOUND_CAP, 96, GLOB_CAP * 3];
+  const caps = new Array(GEOM_COUNT);
+  const meshes = new Array(GEOM_COUNT);
+  const matrices = new Array(GEOM_COUNT);
+  const colours = new Array(GEOM_COUNT);
+  const counts = new Int32Array(GEOM_COUNT);
+  for (let g = 0; g < GEOM_COUNT; g++) {
+    let perBody = 0;
+    for (const type in RIGS) {
+      if (type !== 'boss' && RIGS[type].perGeom[g] > perBody) perBody = RIGS[type].perGeom[g];
+    }
+    caps[g] = perBody * BODY_CAP + BOSS.perGeom[g] * 3 + extras[g];
+    const mesh = new THREE.InstancedMesh(geometries[g], g === G_GLOW ? glowMaterial : bodyMaterial, caps[g]);
+    mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    mesh.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(caps[g] * 3), 3);
+    mesh.instanceColor.setUsage(THREE.DynamicDrawUsage);
+    mesh.frustumCulled = false;
+    mesh.matrixAutoUpdate = false;
+    mesh.raycast = () => {};   // hit testing goes through raycast() below, never THREE.Raycaster
+    mesh.receiveShadow = false;
+    mesh.count = 0;
+    mesh.visible = false;
+    // The bottom row of every instance matrix is constant; only the 3x4 part is rewritten.
+    const arr = mesh.instanceMatrix.array;
+    arr.fill(0);
+    for (let i = 15; i < arr.length; i += 16) arr[i] = 1;
+    meshes[g] = mesh;
+    matrices[g] = arr;
+    colours[g] = mesh.instanceColor.array;
+    group.add(mesh);
+  }
+  ctx.scene.add(group);
+
+  function applyQuality() {
+    const shadows = !!(ctx.quality && ctx.quality.shadows);
+    for (let g = 0; g < GEOM_COUNT; g++) meshes[g].castShadow = shadows && g !== G_GLOW;
+  }
+  applyQuality();
+  events.on('quality:change', applyQuality);
+
+  // ---- pools --------------------------------------------------------------------------------
+  const freeRecords = [];
+  for (let i = 0; i < BODY_CAP; i++) freeRecords.push(makeRecord());
+  /** Living zombies (public). */
+  const list = [];
+  /** Dead bodies still on show: falling, lying, sinking, or exploders on a short fuse. */
+  const corpses = [];
+  /** Exploders whose wind-up finished this frame; they go off after the AI loop. */
+  const detonations = [];
+
+  const chunks = [];
+  for (let i = 0; i < CHUNK_CAP; i++) {
+    chunks.push({
+      active: false, geom: 0, x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, ax: 0, ay: 1, az: 0, spin: 0, angle: 0,
+      m: new Float32Array(9), pivot: 0, size: 0.1, r: 1, g: 1, b: 1, life: 0, ttl: 1,
+    });
+  }
+  let chunkCursor = 0;
+  let activeChunks = 0;
+
+  const globs = [];
+  for (let i = 0; i < GLOB_CAP; i++) {
+    globs.push({ active: false, x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, damage: 0, radius: 1, life: 0 });
+  }
+  let activeGlobs = 0;
+
+  const mounds = [];
+  for (let i = 0; i < MOUND_CAP; i++) mounds.push({ active: false, x: 0, z: 0, r: 0.4, t: 0, life: 1, seed: 0 });
+  let moundCursor = 0;
+  let activeMounds = 0;
+
+  // ---- scratch ------------------------------------------------------------------------------
+  const navDir = { x: 0, z: 0 };
+  const spawnOpts = { minDist: cfg.waves.spawnMinDist, maxDist: cfg.waves.spawnMaxDist, rng };
+  const summonMods = { hpMul: 1, speedMul: 1, damageMul: 1, bossHpMul: 1 };
+  const hitPoint = new THREE.Vector3();
+  const hitDir = new THREE.Vector3();
+  const eventPos = new THREE.Vector3();
+  const blastPos = new THREE.Vector3();
+  const camPos = new THREE.Vector3();
+  const rayHit = { zombie: null, dist: 0, point: new THREE.Vector3(), headshot: false };
+  const damageResult = { killed: false };   // scratch return value of damage()
+
+  let nextId = 1;
+  let epoch = 0;              // bumped by reset(); loops that emit events bail out when it changes
+  let radiusDepth = 0;        // > 0 while damageRadius is running (see kill())
+  let blastX = 0;
+  let blastY = 0;
+  let blastZ = 0;
+  // Per-frame target snapshot and steering outputs of the think* functions.
+  let hasTarget = false;
+  let tgtX = 0;
+  let tgtZ = 0;
+  let wishYaw = 0;
+  let wishSpeed = 0;
+  let turnMul = 1;
+  let accelMul = 1;
+
+  const api = {
+    list,
+    get count() { return list.length; },
+    /** The living boss record, or null. */
+    boss: null,
+    reset,
+    spawn,
+    update,
+    raycast,
+    getHeadPosition,
+    damage,
+    damageRadius,
+  };
+
+  // ===========================================================================================
+  // Lifecycle
+  // ===========================================================================================
+
+  function releaseRecord(z) {
+    z.alive = false;
+    z.state = 'dead';
+    z.fuse = 0;
+    freeRecords.push(z);
+  }
+
+  function reset() {
+    for (let i = 0; i < list.length; i++) releaseRecord(list[i]);
+    for (let i = 0; i < corpses.length; i++) releaseRecord(corpses[i]);
+    list.length = 0;
+    corpses.length = 0;
+    detonations.length = 0;
+    for (let i = 0; i < CHUNK_CAP; i++) chunks[i].active = false;
+    for (let i = 0; i < GLOB_CAP; i++) globs[i].active = false;
+    for (let i = 0; i < MOUND_CAP; i++) mounds[i].active = false;
+    activeChunks = 0;
+    activeGlobs = 0;
+    activeMounds = 0;
+    api.boss = null;
+    epoch += 1;
+    for (let g = 0; g < GEOM_COUNT; g++) {
+      meshes[g].count = 0;
+      meshes[g].visible = false;
+    }
+  }
+
+  /** Take the longest-dead body off the ground (never one on a fuse). Returns it, or null. */
+  function evictOldestCorpse() {
+    let oldest = -1;
+    for (let i = 0; i < corpses.length; i++) {
+      if (corpses[i].fuse <= 0 && (oldest < 0 || corpses[i].deathT > corpses[oldest].deathT)) oldest = i;
+    }
+    if (oldest < 0) return null;
+    const z = corpses[oldest];
+    corpses[oldest] = corpses[corpses.length - 1];
+    corpses.pop();
+    return z;
+  }
+
+  /** A free record; when the pool is dry the longest-dead corpse is recycled. */
+  function takeRecord() {
+    return freeRecords.length > 0 ? freeRecords.pop() : evictOldestCorpse();
+  }
+
+  function addMound(x, z, radius, life) {
+    const m = mounds[moundCursor];
+    moundCursor = (moundCursor + 1) % MOUND_CAP;
+    if (!m.active) activeMounds += 1;
+    m.active = true;
+    m.x = x; m.z = z; m.r = radius; m.t = 0; m.life = life;
+    m.seed = Math.random() * TAU;
+  }
+
+  /** Put a zombie underground at its current position and start the climb out. */
+  function beginRise(z) {
+    z.state = 'rising';
+    z.stateT = 0;
+    z.riseT = 0;
+    z.vel = 0; z.kvx = 0; z.kvz = 0;
+    z.act = ACT_NONE; z.acting = false; z.actW = 0;
+    z.sub = SUB_NONE;
+    z.bodyTop = 0;
+    z.stuckN = 0; z.stuckT = 0; z.sidestep = 0;
+    z.prevX = z.pos.x; z.prevZ = z.pos.z;
+    addMound(z.pos.x, z.pos.z, z.radius, tuning.riseTime + MOUND_LINGER);
+    computePose(z, tuning);
+    buildBones(z);
+  }
+
+  function spawn(type, x, zPos, mods) {
+    const def = cfg.zombies[type];
+    const rig = RIGS[type];
+    if (!def || !rig || list.length >= ALIVE_CAP) return null;
+    const z = takeRecord();
+    if (!z) return null;
+
+    const hpMul = mods && mods.hpMul > 0 ? mods.hpMul : 1;
+    const speedMul = mods && mods.speedMul > 0 ? mods.speedMul : 1;
+    const damageMul = mods && mods.damageMul > 0 ? mods.damageMul : 1;
+    const bossHpMul = mods && mods.bossHpMul > 0 ? mods.bossHpMul : 1;
+
+    z.id = nextId++;
+    z.type = type;
+    z.def = def;
+    z.rig = rig;
+    z.alive = true;
+    z.pos.set(x, 0, zPos);
+    z.radius = def.radius;
+    z.height = def.height;
+    z.maxHealth = def.health * (def.boss ? bossHpMul : hpMul);
+    z.health = z.maxHealth;
+    z.scale = def.scale * (0.96 + Math.random() * 0.08);
+    z.speed = Math.max(0.3, (def.speed + (rng() * 2 - 1) * def.speedJitter) * speedMul);
+    z.damageMul = damageMul;
+    z.modHp = hpMul; z.modSpeed = speedMul; z.modBossHp = bossHpMul;
+    z.mass = def.radius * def.radius;
+    const playerRadius = ctx.player && ctx.player.radius > 0 ? ctx.player.radius : cfg.player.radius;
+    z.stopDist = Math.max(playerRadius + def.radius + 0.22, def.attackRange * 0.78);
+    z.boundR = def.height * 0.62 + def.radius;
+    z.riseDepth = rig.dims.top * z.scale * 1.12;
+
+    // Face the player if there is one, otherwise a random way.
+    const p = ctx.player;
+    z.yaw = p ? Math.atan2(-(p.pos.x - x), -(p.pos.z - zPos)) : rng() * TAU - Math.PI;
+    z.fx = -Math.sin(z.yaw); z.fz = -Math.cos(z.yaw);
+
+    z.blocked = false; z.press = 0; z.queue = 0;
+    z.flank = rng() < 0.5 ? -1 : 1;
+    z.sepX = 0; z.sepZ = 0; z.fwdSpeed = 0; z.wantMove = false;
+    z.atkCd = 0;
+    z.spitCd = def.spit ? 1 + rng() * 2 : 0;
+    z.chargeCd = 2.5; z.slamCd = 1.5; z.specialCd = 0;
+    z.summonsDone = 0; z.summonQueue = 0;
+    z.los = true; z.losT = rng() * 0.3;
+    z.wanderT = 0; z.wanderGo = false;
+    z.groanT = tuning.groanInterval[0] + rng() * (tuning.groanInterval[1] - tuning.groanInterval[0]);
+    z.struck = false;
+
+    z.animT = Math.random() * 20;
+    z.phase = Math.random() * TAU;
+    z.move = 0; z.aggro = 1; z.sprint = 0;
+    z.seedA = Math.random() * 2 - 1;
+    z.seedB = Math.random() * 2 - 1;
+    z.flinch = 0; z.flinchX = 0; z.flinchZ = 0; z.flash = 0; z.groan = 0;
+    z.pulse = Math.random() * TAU; z.heat = 0;
+    z.deathT = 0; z.fallDir = 1; z.headless = false; z.fuse = 0;
+    paint(rig, z.col);
+
+    list.push(z);
+    beginRise(z);
+    if (def.boss) api.boss = z;
+    events.emit('zombie:spawn', { zombie: z });
+    if (def.boss) events.emit('boss:spawn', { zombie: z });
+    return z;
+  }
+
+  function removeFromList(z) {
+    const i = list.indexOf(z);
+    if (i < 0) return;
+    list[i] = list[list.length - 1];
+    list.pop();
+    if (api.boss === z) {
+      api.boss = null;
+      for (let k = 0; k < list.length; k++) if (list[k].def.boss) { api.boss = list[k]; break; }
+    }
+  }
+
+  // ===========================================================================================
+  // Actions (pose + AI state changes)
+  // ===========================================================================================
+
+  function startAction(z, act, wind, strike, recover) {
+    z.act = act;
+    z.actT = 0;
+    z.actWind = wind;
+    z.actStrike = strike;
+    z.actRecover = recover;
+    z.acting = true;
+    z.struck = false;
+    z.stateT = 0;
+  }
+
+  function setChase(z) {
+    z.state = 'chase';
+    z.stateT = 0;
+    z.sub = SUB_NONE;
+    z.acting = false;        // the action pose fades out through actW
+  }
+
+  function startMelee(z) {
+    const def = z.def;
+    z.state = 'attack';
+    if (def.explode) startAction(z, ACT_SWELL, def.attackWindup, 0, 0.3);
+    else startAction(z, ACT_MELEE, def.attackWindup, 0.15, 0.32);
+    events.emit('zombie:attack', { zombie: z, type: z.type, position: z.pos });
+  }
+
+  // ===========================================================================================
+  // AI
+  // ===========================================================================================
+
+  /** False when the player stands on something taller than the zombie (out of its reach). */
+  function canReachUp(z) {
+    return ctx.player.pos.y < z.pos.y + z.height;
+  }
+
+  function thinkWander(z, dt, dist) {
+    // No prey: drift toward the body, then mill around it.
+    const p = ctx.player;
+    if (p && dist > 8) {
+      const nav = ctx.nav;
+      if (nav && nav.sampleDir(z.pos.x, z.pos.z, navDir) && (navDir.x !== 0 || navDir.z !== 0)) {
+        wishYaw = Math.atan2(-navDir.x, -navDir.z);
+      } else {
+        wishYaw = Math.atan2(-(tgtX - z.pos.x), -(tgtZ - z.pos.z));
+      }
+      wishSpeed = z.speed * 0.6;
+      return;
+    }
+    z.wanderT -= dt;
+    if (z.wanderT <= 0) {
+      z.wanderT = 2 + rng() * 4;
+      z.wanderGo = rng() < 0.65;
+      const ang = rng() * TAU;
+      const rad = 1.4 + rng() * 3.2;
+      z.wanderX = (p ? tgtX : z.pos.x) + Math.cos(ang) * rad;
+      z.wanderZ = (p ? tgtZ : z.pos.z) + Math.sin(ang) * rad;
+    }
+    const wx = z.wanderX - z.pos.x;
+    const wz = z.wanderZ - z.pos.z;
+    if (z.wanderGo && wx * wx + wz * wz > 0.4) {
+      wishYaw = Math.atan2(-wx, -wz);
+      wishSpeed = Math.min(z.speed * 0.5, 1.5);
+    }
+  }
+
+  function thinkChase(z, dt, dist, faceYaw) {
+    const def = z.def;
+    if (!hasTarget) { thinkWander(z, dt, dist); return; }
+
+    const nav = ctx.nav;
+    z.losT -= dt;
+    if (z.losT <= 0) {
+      z.losT = 0.2 + rng() * 0.2;
+      z.los = nav ? nav.hasLineOfSight(z.pos.x, z.pos.z, tgtX, tgtZ) : true;
+    }
+
+    const stop = z.stopDist;
+    wishYaw = faceYaw;
+    if (nav && dist > stop + 0.6 && !(z.los && dist < DIRECT_RANGE)) {
+      nav.sampleDir(z.pos.x, z.pos.z, navDir);
+      if (navDir.x !== 0 || navDir.z !== 0) wishYaw = Math.atan2(-navDir.x, -navDir.z);
+    }
+    // Queueing behind another zombie: ease off, stop leaning on it, and try to flow around.
+    z.queue = damp(z.queue, z.blocked ? 1 : 0, 8, dt);
+    if (dist > stop) {
+      wishSpeed = z.speed * (1 - 0.5 * z.queue) * clamp01(1 - z.press / QUEUE_SLACK)
+        * clamp((dist - stop) / ARRIVE_DIST, 0.12, 1);
+      wishYaw += z.flank * 0.7 * z.queue + z.sidestep;
+      z.wantMove = !(z.queue > 0.3 && dist < CROWD_RANGE);
+    }
+
+    if (def.boss) {
+      if (bossDecide(z, dist)) return;
+    } else if (def.spit) {
+      const sp = def.spit;
+      if (z.los && dist >= sp.minRange && dist <= sp.maxRange) {
+        if (z.spitCd <= 0) {
+          z.state = 'special';
+          z.sub = SUB_SPIT;
+          startAction(z, ACT_SPIT, sp.windup, 0.12, 0.35);
+          wishSpeed = 0;
+          return;
+        }
+        if (dist < SPITTER_HOLD_RANGE) {   // good firing spot: hold it instead of walking into melee
+          wishSpeed = 0;
+          wishYaw = faceYaw;
+          z.wantMove = false;
+        }
+      }
+    }
+
+    if (z.atkCd <= 0 && dist <= def.attackRange * 0.92 && Math.abs(angleDelta(z.yaw, faceYaw)) < MELEE_ARC && canReachUp(z)) {
+      startMelee(z);
+    }
+  }
+
+  function thinkAttack(z, dist, faceYaw, dx, dz) {
+    const def = z.def;
+    wishYaw = faceYaw;
+    turnMul = 0.7;
+    if (!z.struck) {
+      if (dist > z.stopDist) wishSpeed = z.speed * z.rig.attackMove;
+      if (z.stateT >= z.actWind) {
+        z.struck = true;
+        z.atkCd = def.attackCooldown;
+        if (def.explode) { detonations.push(z); return; }
+        if (hasTarget && dist <= def.attackRange + MELEE_SLACK && Math.abs(angleDelta(z.yaw, faceYaw)) < MELEE_ARC && canReachUp(z)) {
+          const p = ctx.player;
+          p.damage(def.damage * z.damageMul, z.pos, 'melee');
+          if (def.knockback && dist > 1e-3) p.knockback(dx / dist, dz / dist, def.knockback);
+        }
+        if (dist > z.stopDist) { z.kvx += z.fx * LUNGE_SPEED; z.kvz += z.fz * LUNGE_SPEED; }
+      }
+    } else if (z.stateT >= z.actWind + z.actStrike * 0.4 + z.actRecover * 0.8) {
+      setChase(z);
+    }
+  }
+
+  function thinkSpit(z, faceYaw) {
+    wishYaw = faceYaw;
+    turnMul = 1.3;
+    const sp = z.def.spit;
+    if (!z.struck) {
+      if (z.stateT >= sp.windup) {
+        z.struck = true;
+        z.spitCd = sp.cooldown * (0.85 + rng() * 0.3);
+        if (hasTarget) launchGlob(z);
+      }
+    } else if (z.stateT >= sp.windup + 0.4) {
+      setChase(z);
+    }
+  }
+
+  /** Boss ability selection while chasing. Returns true when an ability was started. */
+  function bossDecide(z, dist) {
+    const def = z.def;
+    if (z.specialCd > 0) return false;
+    if (z.summonQueue > 0 && def.summon) {
+      z.summonQueue -= 1;
+      z.state = 'special';
+      z.sub = SUB_ROAR;
+      startAction(z, ACT_ROAR, 0.35, 0, 0.4);
+      events.emit('zombie:groan', { type: z.type, position: z.pos });
+      wishSpeed = 0;
+      return true;
+    }
+    const slam = def.slam;
+    if (slam && z.slamCd <= 0 && dist <= slam.range) {
+      z.state = 'special';
+      z.sub = SUB_SLAM_TELE;
+      startAction(z, ACT_SLAM, slam.telegraph, 0.16, 0.5);
+      events.emit('boss:telegraph', { zombie: z, kind: 'slam', duration: slam.telegraph });
+      wishSpeed = 0;
+      return true;
+    }
+    const charge = def.charge;
+    if (charge && z.chargeCd <= 0 && z.los && dist >= charge.minRange && dist <= charge.maxRange) {
+      z.state = 'special';
+      z.sub = SUB_CHARGE_TELE;
+      startAction(z, ACT_CHARGE_TELE, charge.telegraph, 0, 0.3);
+      events.emit('boss:telegraph', { zombie: z, kind: 'charge', duration: charge.telegraph });
+      wishSpeed = 0;
+      return true;
+    }
+    return false;
+  }
+
+  function endBossSpecial(z) {
+    z.specialCd = BOSS_SPECIAL_GAP;
+    setChase(z);
+  }
+
+  function thinkBossSpecial(z, dist, faceYaw, dx, dz) {
+    const def = z.def;
+    const p = ctx.player;
+    wishYaw = faceYaw;
+    switch (z.sub) {
+      case SUB_CHARGE_TELE:
+        turnMul = 1.6;
+        if (z.stateT >= def.charge.telegraph) {
+          z.sub = SUB_CHARGE;
+          z.stateT = 0;
+          z.struck = false;
+          z.acting = false;
+        }
+        break;
+      case SUB_CHARGE: {
+        const c = def.charge;
+        turnMul = 0.3;                 // committed: it can barely steer, so a sidestep dodges it
+        accelMul = 3;
+        wishSpeed = c.speed;
+        const reach = z.radius + (p ? p.radius || cfg.player.radius : 0) + 0.5;
+        if (hasTarget && !z.struck && dist < reach && canReachUp(z)) {
+          z.struck = true;
+          p.damage(c.damage * z.damageMul, z.pos, 'charge');
+          if (dist > 1e-3) p.knockback(dx / dist, dz / dist, def.knockback * 1.2);
+        }
+        // Ends on a hit, when time runs out, or when a wall has stopped it.
+        if (z.struck || z.stateT >= c.duration || (z.stateT > 0.3 && z.fwdSpeed < c.speed * 0.2)) {
+          z.chargeCd = c.cooldown;
+          endBossSpecial(z);
+        }
+        break;
+      }
+      case SUB_SLAM_TELE: {
+        const s = def.slam;
+        turnMul = 0.5;
+        if (z.stateT >= s.telegraph) {
+          z.sub = SUB_SLAM_END;
+          z.stateT = 0;
+          z.slamCd = s.cooldown;
+          eventPos.copy(z.pos);
+          events.emit('boss:slam', { position: eventPos, radius: s.radius });
+          // The shockwave travels along the ground: being airborne dodges it.
+          if (hasTarget && dist <= s.radius && p.onGround) {
+            p.damage(s.damage * z.damageMul, z.pos, 'slam');
+            if (dist > 1e-3) p.knockback(dx / dist, dz / dist, def.knockback * 0.8);
+          }
+        }
+        break;
+      }
+      case SUB_SLAM_END:
+        turnMul = 0;
+        if (z.stateT >= 0.7) endBossSpecial(z);
+        break;
+      case SUB_ROAR:
+        turnMul = 0.5;
+        if (!z.struck && z.stateT >= 0.5) {
+          z.struck = true;
+          summon(z);
+        }
+        if (z.stateT >= 1.1) endBossSpecial(z);
+        break;
+      default:
+        setChase(z);
+    }
+  }
+
+  /** Raise the boss's minions out of the ground in a ring around it. */
+  function summon(z) {
+    const s = z.def.summon;
+    const nav = ctx.nav;
+    const bounds = ctx.world && ctx.world.bounds;
+    summonMods.hpMul = z.modHp;
+    summonMods.speedMul = z.modSpeed;
+    summonMods.damageMul = z.damageMul;
+    summonMods.bossHpMul = z.modBossHp;
+    const started = epoch;
+    for (let i = 0; i < s.count && epoch === started; i++) {
+      const ang = z.yaw + ((i + 0.5) / s.count) * TAU;
+      let x = z.pos.x;
+      let zz = z.pos.z;
+      // Walk the candidate inward until it stands on open ground.
+      for (let rad = z.radius + 2.6; rad > 0.5; rad -= 0.7) {
+        x = z.pos.x + Math.cos(ang) * rad;
+        zz = z.pos.z + Math.sin(ang) * rad;
+        if (bounds) {
+          x = clamp(x, bounds.minX + 1, bounds.maxX - 1);
+          zz = clamp(zz, bounds.minZ + 1, bounds.maxZ - 1);
+        }
+        if (!nav || nav.isWalkable(x, zz)) break;
+      }
+      spawn(s.type, x, zz, summonMods);
+    }
+  }
+
+  /** Timers, state machine, turning and the intended move of one living zombie. */
+  function think(z, dt) {
+    z.animT += dt;
+    if (z.flash > 0) z.flash = Math.max(0, z.flash - dt / FLASH_TIME);
+    z.flinch *= Math.exp(-5 * dt);
+    if (z.groan > 0) z.groan -= dt;
+    z.prevX = z.pos.x;
+    z.prevZ = z.pos.z;
+
+    // Action pose clock and weight.
+    if (z.act !== ACT_NONE) {
+      z.actT += dt;
+      z.actW = damp(z.actW, z.acting ? 1 : 0, z.acting ? 26 : 12, dt);
+      if (!z.acting && z.actW < 0.004) { z.act = ACT_NONE; z.actW = 0; }
+    }
+    // Glow: boils and sacs pulse, racing and heating up during an exploder's wind-up.
+    const swelling = z.act === ACT_SWELL && z.acting;
+    z.heat = damp(z.heat, swelling ? clamp01(z.actT / z.actWind) : 0, 14, dt);
+    z.pulse += dt * (3 + 34 * z.heat);
+    if (z.pulse > TAU) z.pulse -= TAU;
+
+    if (z.state === 'rising') {
+      z.riseT += dt;
+      const u = clamp01(z.riseT / tuning.riseTime);
+      z.bodyTop = Math.max(0, z.height - 2 * z.def.headRadius - z.riseDepth * (1 - u) * (1 - u));
+      if (z.riseT >= tuning.riseTime) {
+        z.bodyTop = z.height - 2 * z.def.headRadius;
+        setChase(z);
+      }
+      return;
+    }
+
+    z.atkCd -= dt; z.spitCd -= dt; z.chargeCd -= dt; z.slamCd -= dt; z.specialCd -= dt;
+    z.stateT += dt;
+    z.sidestep *= Math.exp(-1.5 * dt);
+    z.aggro = damp(z.aggro, hasTarget ? 1 : 0.2, 3, dt);
+    z.sprint = damp(z.sprint, z.sub === SUB_CHARGE ? 1 : 0, 8, dt);
+
+    const dx = tgtX - z.pos.x;
+    const dz = tgtZ - z.pos.z;
+    const dist = Math.sqrt(dx * dx + dz * dz);
+    const faceYaw = dist > 1e-3 ? Math.atan2(-dx, -dz) : z.yaw;
+    wishYaw = z.yaw;
+    wishSpeed = 0;
+    turnMul = 1;
+    accelMul = 1;
+    z.wantMove = false;
+
+    switch (z.state) {
+      case 'stagger':
+        if (z.stateT >= tuning.staggerTime) setChase(z);
+        break;
+      case 'attack':
+        thinkAttack(z, dist, faceYaw, dx, dz);
+        break;
+      case 'special':
+        if (z.def.boss) thinkBossSpecial(z, dist, faceYaw, dx, dz);
+        else thinkSpit(z, faceYaw);
+        break;
+      default:
+        thinkChase(z, dt, dist, faceYaw);
+    }
+
+    // Idle vocalisation.
+    z.groanT -= dt;
+    if (z.groanT <= 0) {
+      z.groanT = tuning.groanInterval[0] + rng() * (tuning.groanInterval[1] - tuning.groanInterval[0]);
+      if (dist < GROAN_RANGE) {
+        z.groan = GROAN_TIME;
+        events.emit('zombie:groan', { type: z.type, position: z.pos });
+      }
+    }
+
+    // Turn toward the steering direction, then walk where it faces (slower while turning hard).
+    const rig = z.rig;
+    const dYaw = angleDelta(z.yaw, wishYaw);
+    const maxTurn = rig.turn * turnMul * dt;
+    z.yaw = wrapAngle(z.yaw + clamp(dYaw, -maxTurn, maxTurn));
+    z.fx = -Math.sin(z.yaw);
+    z.fz = -Math.cos(z.yaw);
+    const align = Math.cos(dYaw);
+    z.vel = damp(z.vel, wishSpeed * (align > 0.15 ? align : 0.15), rig.accel * accelMul, dt);
+    z.pos.x += (z.fx * z.vel + z.kvx) * dt;
+    z.pos.z += (z.fz * z.vel + z.kvz) * dt;
+    const decay = Math.exp(-KNOCK_DECAY * dt);
+    z.kvx *= decay;
+    z.kvz *= decay;
+  }
+
+  /** Ease overlapping zombies apart (heavier ones give way less) and note who is queueing. */
+  function separate(dt) {
+    const n = list.length;
+    const k = 1 - Math.exp(-SEPARATION_RATE * dt);
+    const spacing = tuning.separation;
+    for (let i = 0; i < n; i++) {
+      const z = list[i];
+      z.sepX = 0; z.sepZ = 0; z.blocked = false; z.press = 0;
+    }
+    for (let i = 0; i < n - 1; i++) {
+      const a = list[i];
+      const ax = a.pos.x;
+      const az = a.pos.z;
+      const ar = a.radius;
+      for (let j = i + 1; j < n; j++) {
+        const b = list[j];
+        const min = (ar + b.radius) * spacing;
+        const dx = b.pos.x - ax;
+        if (dx > min || dx < -min) continue;
+        const dz = b.pos.z - az;
+        if (dz > min || dz < -min) continue;
+        const d2 = dx * dx + dz * dz;
+        if (d2 >= min * min) continue;
+        let d = Math.sqrt(d2);
+        let nx;
+        let nz;
+        if (d > 1e-4) {
+          nx = dx / d; nz = dz / d;
+        } else {              // exactly stacked: split along a direction derived from the ids
+          const ang = (a.id * 7 + b.id * 13) * 2.399963;
+          nx = Math.cos(ang); nz = Math.sin(ang); d = 0;
+        }
+        const push = (min - d) * k;
+        // Zombies still in the ground do not budge; a charging boss ploughs through.
+        const ma = a.state === 'rising' ? 1e3 : (a.sub === SUB_CHARGE ? a.mass * 12 : a.mass);
+        const mb = b.state === 'rising' ? 1e3 : (b.sub === SUB_CHARGE ? b.mass * 12 : b.mass);
+        const wa = mb / (ma + mb);
+        a.sepX -= nx * push * wa; a.sepZ -= nz * push * wa;
+        b.sepX += nx * push * (1 - wa); b.sepZ += nz * push * (1 - wa);
+        // Queueing: walking into the back of a body that is not small enough to shove aside.
+        const fa = a.fx * nx + a.fz * nz;
+        if (fa > 0.5 && mb >= ma * 0.5) {
+          a.blocked = true;
+          if ((min - d) * fa > a.press) a.press = (min - d) * fa;
+        }
+        const fb = -(b.fx * nx + b.fz * nz);
+        if (fb > 0.5 && ma >= mb * 0.5) {
+          b.blocked = true;
+          if ((min - d) * fb > b.press) b.press = (min - d) * fb;
+        }
+      }
+    }
+    for (let i = 0; i < n; i++) {
+      const z = list[i];
+      if (z.state === 'rising') continue;
+      z.pos.x += clamp(z.sepX, -SEPARATION_MAX_STEP, SEPARATION_MAX_STEP);
+      z.pos.z += clamp(z.sepZ, -SEPARATION_MAX_STEP, SEPARATION_MAX_STEP);
+    }
+  }
+
+  /**
+   * Keep zombies out of the player's cylinder, and ease the ones the crowd has shoved in close
+   * back out to arm's length (otherwise the front rank ends up pressed against the camera).
+   */
+  function pushFromPlayer(dt) {
+    const p = ctx.player;
+    if (!p) return;
+    const pr = p.radius > 0 ? p.radius : cfg.player.radius;
+    const share = p.alive ? PLAYER_SHARE : 1;
+    const ease = 1 - Math.exp(-PERSONAL_SPACE_RATE * dt);
+    const py = p.pos.y;
+    for (let i = 0; i < list.length; i++) {
+      const z = list[i];
+      if (z.state === 'rising' || py > z.height) continue;
+      const min = pr + z.radius;
+      const soft = hasTarget && z.sub !== SUB_CHARGE ? z.stopDist - PERSONAL_SPACE : min;
+      const dx = z.pos.x - tgtX;
+      const dz = z.pos.z - tgtZ;
+      const d2 = dx * dx + dz * dz;
+      if (d2 >= soft * soft) continue;
+      const d = Math.sqrt(d2);
+      let move = (soft - d) * ease;
+      if (d < min) {
+        // Normally the zombie resolves its share and the player the rest; a deep overlap
+        // (crowd pressure from behind) is cleared by the zombie on its own.
+        const pen = min - d;
+        move = Math.max(move, pen * share, pen - PLAYER_MAX_OVERLAP);
+      }
+      if (d > 1e-4) {
+        z.pos.x += (dx / d) * move;
+        z.pos.z += (dz / d) * move;
+      } else {
+        z.pos.x -= z.fx * move;
+        z.pos.z -= z.fz * move;
+      }
+    }
+  }
+
+  /** Send a hopelessly stuck zombie back underground to surface somewhere useful. */
+  function reEmerge(z) {
+    const nav = ctx.nav;
+    const p = nav && nav.pickSpawn ? nav.pickSpawn(tgtX, tgtZ, spawnOpts) : null;
+    z.stuckN = 0;
+    if (!p) return;
+    z.pos.set(p.x, 0, p.z);
+    z.yaw = Math.atan2(-(tgtX - p.x), -(tgtZ - p.z));
+    z.fx = -Math.sin(z.yaw); z.fz = -Math.cos(z.yaw);
+    beginRise(z);
+    events.emit('zombie:spawn', { zombie: z });
+  }
+
+  /** World collision, gait bookkeeping and stuck detection after all pushes were applied. */
+  function settle(z, dt) {
+    if (z.state === 'rising') return;
+    const world = ctx.world;
+    const pos = z.pos;
+    if (!(pos.x === pos.x && pos.z === pos.z)) { pos.x = z.prevX; pos.z = z.prevZ; }   // NaN guard
+    if (world) {
+      const cols = world.colliders;
+      const r = z.radius;
+      if (cols) {
+        for (let i = 0; i < cols.length; i++) {
+          const c = cols[i];
+          if (!c.solid || c.active === false || c.minY >= z.height || c.maxY <= 0.05) continue;
+          if (pos.x + r <= c.minX || pos.x - r >= c.maxX || pos.z + r <= c.minZ || pos.z - r >= c.maxZ) continue;
+          resolveCircleAABB(pos, r, c);
+        }
+      }
+      const b = world.bounds;
+      if (b) {
+        pos.x = clamp(pos.x, b.minX + r, b.maxX - r);
+        pos.z = clamp(pos.z, b.minZ + r, b.maxZ - r);
+      }
+    }
+
+    // Gait follows the distance actually covered, so blocked zombies stop marching on the spot.
+    const mx = pos.x - z.prevX;
+    const mz = pos.z - z.prevZ;
+    const fwd = mx * z.fx + mz * z.fz;
+    z.fwdSpeed = fwd / dt;
+    const def = z.def;
+    const sprinting = z.sprint > 0.01 && def.charge;
+    const gaitSpeed = sprinting ? z.speed + (def.charge.speed - z.speed) * z.sprint : z.speed;
+    z.move = damp(z.move, clamp(Math.abs(z.fwdSpeed) / gaitSpeed, 0, 1.2), 9, dt);
+    let cycle = z.rig.cycle;
+    if (sprinting) cycle *= 1 + z.sprint * 0.75;
+    z.phase += (fwd / (cycle * z.scale)) * TAU;
+    if (z.phase > TAU) z.phase -= TAU;
+    else if (z.phase < 0) z.phase += TAU;
+
+    // Progress watchdog.
+    if (z.state === 'chase' && z.wantMove) {
+      z.stuckT += dt;
+      if (z.stuckT >= STUCK_WINDOW) {
+        const sx = pos.x - z.stuckX;
+        const sz = pos.z - z.stuckZ;
+        const need = Math.max(0.25, z.speed * 0.2);
+        if (sx * sx + sz * sz < need * need) {
+          z.stuckN += 1;
+          if (z.stuckN >= STUCK_REEMERGE_AFTER) reEmerge(z);
+          else if (z.stuckN >= STUCK_SIDESTEP_AFTER) z.sidestep = (z.stuckN & 1 ? 1.3 : -1.3) * z.flank;
+        } else {
+          z.stuckN = 0;
+        }
+        z.stuckT = 0;
+        z.stuckX = pos.x;
+        z.stuckZ = pos.z;
+      }
+    }
+  }
+
+  // ===========================================================================================
+  // Acid globs
+  // ===========================================================================================
+
+  function launchGlob(z) {
+    let g = null;
+    for (let i = 0; i < GLOB_CAP; i++) if (!globs[i].active) { g = globs[i]; break; }
+    if (!g) return;
+    const sp = z.def.spit;
+    const p = ctx.player;
+    const sx = z.headX + z.fx * 0.3;
+    const sy = z.headY;
+    const sz = z.headZ + z.fz * 0.3;
+    let ax = tgtX;
+    let az = tgtZ;
+    const ay = p.pos.y + 1.0;
+    // Lob: flight time from the horizontal distance, then aim where the player will be.
+    const flight = clamp(Math.hypot(ax - sx, az - sz) / sp.speed, 0.45, 1.6);
+    if (p.vel) {
+      ax += p.vel.x * flight * SPIT_LEAD;
+      az += p.vel.z * flight * SPIT_LEAD;
+    }
+    g.active = true;
+    activeGlobs += 1;
+    g.x = sx; g.y = sy; g.z = sz;
+    g.vx = (ax - sx) / flight;
+    g.vz = (az - sz) / flight;
+    g.vy = (ay - sy) / flight + 0.5 * GLOB_GRAVITY * flight;
+    g.damage = sp.damage * z.damageMul;
+    g.radius = sp.splashRadius;
+    g.life = 0;
+    eventPos.set(sx, sy, sz);
+    events.emit('zombie:spit', { position: eventPos });
+  }
+
+  function splashGlob(g, direct) {
+    g.active = false;
+    activeGlobs -= 1;
+    eventPos.set(g.x, Math.max(0.02, g.y), g.z);
+    events.emit('acid:splash', { position: eventPos, radius: g.radius });
+    if (!hasTarget) return;
+    const p = ctx.player;
+    if (direct) {
+      p.damage(g.damage, eventPos, 'acid');
+      return;
+    }
+    const dx = p.pos.x - g.x;
+    const dz = p.pos.z - g.z;
+    const dy = clamp(g.y, p.pos.y, p.pos.y + cfg.player.eyeHeight) - g.y;
+    if (dx * dx + dy * dy + dz * dz < g.radius * g.radius) p.damage(g.damage * SPLASH_DAMAGE_MUL, eventPos, 'acid');
+  }
+
+  function updateGlobs(dt) {
+    if (activeGlobs === 0) return;
+    const p = ctx.player;
+    const world = ctx.world;
+    const cols = world ? world.colliders : null;
+    const b = world ? world.bounds : null;
+    for (let i = 0; i < GLOB_CAP; i++) {
+      const g = globs[i];
+      if (!g.active) continue;
+      g.life += dt;
+      g.vy -= GLOB_GRAVITY * dt;
+      const stepX = g.vx * dt;
+      const stepY = g.vy * dt;
+      const stepZ = g.vz * dt;
+      const len = Math.sqrt(stepX * stepX + stepY * stepY + stepZ * stepZ);
+      // Swept test against bullet-stopping boxes so thin walls are not tunnelled.
+      let hitT = -1;
+      if (cols && len > 1e-6) {
+        const ux = stepX / len;
+        const uy = stepY / len;
+        const uz = stepZ / len;
+        for (let k = 0; k < cols.length; k++) {
+          const c = cols[k];
+          if (!c.bullets || c.active === false) continue;
+          const t = rayAABB(g.x, g.y, g.z, ux, uy, uz, c, len);
+          if (t >= 0 && (hitT < 0 || t < hitT)) hitT = t;
+        }
+        if (hitT >= 0) {
+          g.x += ux * hitT; g.y += uy * hitT; g.z += uz * hitT;
+          splashGlob(g, false);
+          continue;
+        }
+      }
+      g.x += stepX; g.y += stepY; g.z += stepZ;
+      if (hasTarget) {
+        const dx = g.x - p.pos.x;
+        const dz = g.z - p.pos.z;
+        const reach = (p.radius > 0 ? p.radius : cfg.player.radius) + GLOB_RADIUS;
+        if (dx * dx + dz * dz < reach * reach && g.y > p.pos.y - GLOB_RADIUS && g.y < p.pos.y + cfg.player.eyeHeight + 0.2) {
+          splashGlob(g, true);
+          continue;
+        }
+      }
+      if (g.y <= 0.04) {
+        g.y = 0;
+        splashGlob(g, false);
+      } else if (g.life > 6 || (b && (g.x < b.minX || g.x > b.maxX || g.z < b.minZ || g.z > b.maxZ))) {
+        splashGlob(g, false);
+      }
+    }
+  }
+
+  // ===========================================================================================
+  // Death, chunks, corpses
+  // ===========================================================================================
+
+  function takeChunk() {
+    // Round-robin: when every chunk is busy the oldest one is reused.
+    const c = chunks[chunkCursor];
+    chunkCursor = (chunkCursor + 1) % CHUNK_CAP;
+    if (!c.active) activeChunks += 1;
+    c.active = true;
+    c.life = 0;
+    c.angle = 0;
+    return c;
+  }
+
+  function launchChunk(c, ox, oy, oz, power, kvx, kvz) {
+    let dx = c.x - ox;
+    let dy = c.y - oy;
+    let dz = c.z - oz;
+    const d = Math.sqrt(dx * dx + dy * dy + dz * dz) || 1;
+    dx /= d; dy /= d; dz /= d;
+    const speed = power * (3 + Math.random() * 4.5);
+    c.vx = dx * speed + kvx * 0.5 + (Math.random() - 0.5) * 2.4;
+    c.vy = dy * speed * 0.6 + 2.5 + Math.random() * 3.5 * power;
+    c.vz = dz * speed + kvz * 0.5 + (Math.random() - 0.5) * 2.4;
+    // Random spin axis.
+    const u = Math.random() * 2 - 1;
+    const a = Math.random() * TAU;
+    const s = Math.sqrt(1 - u * u);
+    c.ax = s * Math.cos(a); c.ay = u; c.az = s * Math.sin(a);
+    c.spin = 4 + Math.random() * 10;
+    c.ttl = 2.4 + Math.random() * 1.6;
+  }
+
+  /** A loose chunk that is not part of a rig (skull fragments, gore). */
+  function spawnBit(geom, x, y, z, size, r, g, b, ox, oy, oz, power, kvx, kvz) {
+    const c = takeChunk();
+    c.geom = geom;
+    c.pivot = 0;
+    c.size = size * 0.5;
+    const m = c.m;
+    m.fill(0);
+    m[0] = size * (0.7 + Math.random() * 0.6);
+    m[4] = size * (0.7 + Math.random() * 0.6);
+    m[8] = size * (0.7 + Math.random() * 0.6);
+    c.x = x; c.y = y; c.z = z;
+    c.r = r; c.g = g; c.b = b;
+    launchChunk(c, ox, oy, oz, power, kvx, kvz);
+  }
+
+  /** Burst a body into its parts, thrown away from (ox, oy, oz). The record can be freed after. */
+  function gibBody(z, ox, oy, oz, power) {
+    computePose(z, tuning);
+    buildBones(z);
+    const rig = z.rig;
+    const B = BONES;
+    const L = rig.local;
+    for (let i = 0; i < rig.count; i++) {
+      const flags = rig.flags[i];
+      if (!(flags & F_GIB) || (z.headless && (flags & F_HEAD))) continue;
+      const c = takeChunk();
+      const g = rig.geom[i];
+      const b = rig.bone[i];
+      const l = i * 12;
+      const m = c.m;
+      for (let col = 0; col < 3; col++) {
+        const lx = L[l + col * 3];
+        const ly = L[l + col * 3 + 1];
+        const lz = L[l + col * 3 + 2];
+        m[col * 3] = B[b] * lx + B[b + 3] * ly + B[b + 6] * lz;
+        m[col * 3 + 1] = B[b + 1] * lx + B[b + 4] * ly + B[b + 7] * lz;
+        m[col * 3 + 2] = B[b + 2] * lx + B[b + 5] * ly + B[b + 8] * lz;
+      }
+      const lx = L[l + 9];
+      const ly = L[l + 10];
+      const lz = L[l + 11];
+      const pivot = GEOM_CENTRE_Y[g];
+      c.geom = g;
+      c.pivot = pivot;
+      c.x = B[b] * lx + B[b + 3] * ly + B[b + 6] * lz + B[b + 9] + m[3] * pivot;
+      c.y = B[b + 1] * lx + B[b + 4] * ly + B[b + 7] * lz + B[b + 10] + m[4] * pivot;
+      c.z = B[b + 2] * lx + B[b + 5] * ly + B[b + 8] * lz + B[b + 11] + m[5] * pivot;
+      c.size = 0.07 * z.scale;
+      const s = rig.slot[i];
+      c.r = z.col[s] * 0.9; c.g = z.col[s + 1] * 0.85; c.b = z.col[s + 2] * 0.85;
+      launchChunk(c, ox, oy, oz, power, z.kvx, z.kvz);
+    }
+    const cy = z.pos.y + z.height * 0.55;
+    for (let i = 0; i < 4; i++) {
+      spawnBit(G_BLOB, z.pos.x + (Math.random() - 0.5) * z.radius, cy + (Math.random() - 0.5) * 0.5, z.pos.z + (Math.random() - 0.5) * z.radius,
+        (0.09 + Math.random() * 0.08) * z.scale, GORE[0], GORE[1], GORE[2], ox, oy, oz, power, z.kvx, z.kvz);
+    }
+  }
+
+  /** Headshot gib: the skull bursts, the body drops headless. */
+  function popHead(z, dirX, dirZ) {
+    z.headless = true;
+    const s = z.scale;
+    const ox = z.headX - dirX * 0.3;
+    const oy = z.headY - 0.25 * s;
+    const oz = z.headZ - dirZ * 0.3;
+    for (let i = 0; i < 5; i++) {
+      const gore = i >= 3;
+      const k = i * 3;
+      spawnBit(gore ? G_BLOB : G_BOX,
+        z.headX + (Math.random() - 0.5) * 0.14 * s, z.headY + (Math.random() - 0.5) * 0.14 * s, z.headZ + (Math.random() - 0.5) * 0.14 * s,
+        (gore ? 0.07 : 0.1) * s,
+        gore ? GORE[0] : z.col[C_SKIN * 3] * (1 - 0.1 * (k % 2)), gore ? GORE[1] : z.col[C_SKIN * 3 + 1] * 0.9, gore ? GORE[2] : z.col[C_SKIN * 3 + 2] * 0.9,
+        ox, oy, oz, 0.75, z.kvx, z.kvz);
+    }
+  }
+
+  /** An exploder goes off: chunks, then the shared explosion (which calls back into damageRadius). */
+  function detonate(z) {
+    const ex = z.def.explode;
+    const y = z.pos.y + z.height * 0.5;
+    gibBody(z, z.pos.x, z.pos.y + z.height * 0.4, z.pos.z, 1.15);
+    blastPos.set(z.pos.x, y, z.pos.z);
+    const playerDamage = ex.playerDamage * z.damageMul;
+    releaseRecord(z);
+    if (typeof ctx.explode === 'function') {
+      ctx.explode(blastPos, {
+        radius: ex.radius, damage: ex.zombieDamage, playerDamage, zombieDamage: ex.zombieDamage, source: 'exploder',
+      });
+    }
+  }
+
+  function kill(z, source, headshot, weaponId, amount) {
+    const def = z.def;
+    z.health = 0;
+    z.alive = false;
+    z.state = 'dead';
+    z.sub = SUB_NONE;
+    z.deathT = 0;
+    removeFromList(z);
+    const started = epoch;
+    events.emit('zombie:hit', { zombie: z, damage: amount, point: hitPoint, dir: hitDir, headshot, killed: true, source });
+    events.emit('zombie:killed', { zombie: z, type: z.type, position: z.pos, headshot, source, weaponId });
+    if (epoch !== started) {   // a listener reset the horde: no corpse, no blast
+      releaseRecord(z);
+      return;
+    }
+
+    if (def.explode) {
+      if (radiusDepth > 0) {
+        // Killed by another blast: go off a beat later, from update(). Chains cascade visibly,
+        // and ctx.explode is never re-entered while an outer explosion is still being resolved.
+        z.fuse = EXPLODER_CHAIN_DELAY;
+        z.acting = true;
+        z.act = ACT_SWELL;
+        z.actT = z.actWind = def.attackWindup;
+        z.actStrike = 0;
+        z.actW = 1;
+        z.heat = 1;
+        corpses.push(z);
+      } else {
+        detonate(z);
+      }
+      return;
+    }
+    if (source === 'explosion') {
+      const power = clamp(0.7 + amount / 260, 0.8, 1.5);
+      if (radiusDepth > 0) gibBody(z, blastX, blastY, blastZ, power);
+      else gibBody(z, hitPoint.x - hitDir.x, z.pos.y + 0.2, hitPoint.z - hitDir.z, power);
+      releaseRecord(z);
+      return;
+    }
+    // Shot dead: topple away from the bullet.
+    z.acting = false;
+    z.fallDir = hitDir.x * z.fx + hitDir.z * z.fz <= 0 ? 1 : -1;
+    if (headshot && rng() < tuning.headshotGibChance) popHead(z, hitDir.x, hitDir.z);
+    if (corpses.length >= CORPSE_HARD_CAP) {
+      const old = evictOldestCorpse();
+      if (old) releaseRecord(old);
+    }
+    corpses.push(z);
+  }
+
+  function damage(z, amount, info) {
+    damageResult.killed = false;
+    if (!z || !z.alive || !(amount > 0)) return damageResult;
+    const def = z.def;
+    const source = (info && info.source) || 'bullet';
+    const headshot = !!(info && info.headshot);
+    if (info && info.dir) hitDir.copy(info.dir);
+    else hitDir.set(-z.fx, 0, -z.fz);
+    if (info && info.point) hitPoint.copy(info.point);
+    else hitPoint.set(z.pos.x, z.pos.y + z.height * 0.55, z.pos.z);
+
+    z.health -= amount;
+    z.flash = 1;
+    // Which way the blow pushes, in the zombie's own frame (for flinch and fall direction).
+    z.flinchZ = -(hitDir.x * z.fx + hitDir.z * z.fz);
+    z.flinchX = -hitDir.x * z.fz + hitDir.z * z.fx;
+
+    // Knock-back: bullets nudge, blasts shove; big bodies barely move.
+    const impulse = (source === 'explosion' ? clamp(amount * 0.04, 1, 9) : clamp(amount * 0.035, 0.3, 2.5)) / (z.scale * z.scale * z.scale);
+    z.kvx += hitDir.x * impulse;
+    z.kvz += hitDir.z * impulse;
+    const kv = Math.hypot(z.kvx, z.kvz);
+    if (kv > KNOCK_MAX) { z.kvx *= KNOCK_MAX / kv; z.kvz *= KNOCK_MAX / kv; }
+
+    if (z.health <= 0) {
+      kill(z, source, headshot, info ? info.weaponId : undefined, amount);
+      damageResult.killed = true;    // set last: kill() can re-enter damage() through an explosion
+      return damageResult;
+    }
+
+    if (def.summon) {
+      const fractions = def.summon.atHealthFractions;
+      while (z.summonsDone < fractions.length && z.health <= z.maxHealth * fractions[z.summonsDone]) {
+        z.summonsDone += 1;
+        z.summonQueue += 1;
+      }
+    }
+
+    // Stagger interrupts whatever it was doing (a wind-up, a spit); blasts always stagger
+    // anything that can be staggered at all.
+    const chance = source === 'explosion' && def.staggerChance > 0 ? 1 : def.staggerChance;
+    if (z.state !== 'rising' && chance > 0 && rng() < chance) {
+      z.state = 'stagger';
+      z.stateT = 0;
+      z.sub = SUB_NONE;
+      z.acting = false;
+      z.flinch = 1;
+    } else if (z.flinch < 0.45) {
+      z.flinch = 0.45;
+    }
+    events.emit('zombie:hit', { zombie: z, damage: amount, point: hitPoint, dir: hitDir, headshot, killed: false, source });
+    damageResult.killed = false;
+    return damageResult;
+  }
+
+  function damageRadius(position, radius, maxDamage, info) {
+    // Copy the centre: callers pass scratch vectors that listeners may overwrite.
+    const px = position.x;
+    const py = position.y;
+    const pz = position.z;
+    const source = (info && info.source) || 'explosion';
+    const weaponId = info ? info.weaponId : undefined;
+    const blow = { point: hitPoint, dir: hitDir, headshot: false, source, weaponId };
+    let kills = 0;
+    const started = epoch;
+    radiusDepth += 1;
+    // Backward: a kill swaps the last (already visited) zombie into the freed slot.
+    for (let i = list.length - 1; i >= 0 && epoch === started; i--) {
+      if (i >= list.length) continue;
+      const z = list[i];
+      // Distance to the nearest point of the body's axis, so tall bodies are judged fairly.
+      const ny = clamp(py, z.pos.y, z.pos.y + z.bodyTop + z.def.headRadius);
+      const dx = z.pos.x - px;
+      const dy = ny - py;
+      const dz = z.pos.z - pz;
+      const d = Math.sqrt(dx * dx + dy * dy + dz * dz);
+      const falloff = explosionFalloff(d, radius);
+      if (falloff <= 0) continue;
+      blastX = px; blastY = Math.min(py, z.pos.y + 0.3); blastZ = pz;
+      hitPoint.set(z.pos.x, ny, z.pos.z);
+      if (d > 1e-3) hitDir.set(dx / d, 0.25, dz / d).normalize();
+      else hitDir.set(0, 1, 0);
+      if (damage(z, maxDamage * falloff, blow).killed) kills += 1;
+    }
+    radiusDepth -= 1;
+    return kills;
+  }
+
+  function updateCorpses(dt) {
+    // Fuses first: a detonation may add corpses (appended, so not visited again this frame).
+    const started = epoch;
+    for (let i = corpses.length - 1; i >= 0; i--) {
+      if (i >= corpses.length) continue;
+      const c = corpses[i];
+      if (c.fuse <= 0) continue;
+      c.animT += dt;
+      c.pulse += dt * 37;
+      c.fuse -= dt;
+      if (c.fuse <= 0) {
+        corpses[i] = corpses[corpses.length - 1];
+        corpses.pop();
+        detonate(c);
+      }
+    }
+    if (epoch !== started) return;
+    const limit = tuning.corpseTime + SINK_TIME;
+    let oldest = null;        // longest-dead body that has not started sinking yet
+    for (let i = corpses.length - 1; i >= 0; i--) {
+      const c = corpses[i];
+      if (c.fuse > 0) continue;
+      c.deathT += dt;
+      c.animT += dt;
+      if (c.flash > 0) c.flash = Math.max(0, c.flash - dt / FLASH_TIME);
+      c.flinch *= Math.exp(-5 * dt);
+      if (c.act !== ACT_NONE) {
+        c.actW = damp(c.actW, 0, 12, dt);
+        if (c.actW < 0.004) { c.act = ACT_NONE; c.actW = 0; }
+      }
+      // The killing blow slides the body a little while it falls.
+      c.pos.x += c.kvx * dt;
+      c.pos.z += c.kvz * dt;
+      const decay = Math.exp(-KNOCK_DECAY * dt);
+      c.kvx *= decay;
+      c.kvz *= decay;
+      if (c.deathT >= limit) {
+        corpses[i] = corpses[corpses.length - 1];
+        corpses.pop();
+        releaseRecord(c);
+      } else if (c.deathT < tuning.corpseTime && (!oldest || c.deathT > oldest.deathT)) {
+        oldest = c;
+      }
+    }
+    // Too many bodies on the ground: the oldest one starts sinking now.
+    if (corpses.length > CORPSE_SOFT_CAP && oldest) oldest.deathT = tuning.corpseTime;
+  }
+
+  function updateChunks(dt) {
+    if (activeChunks === 0) return;
+    const b = ctx.world ? ctx.world.bounds : null;
+    for (let i = 0; i < CHUNK_CAP; i++) {
+      const c = chunks[i];
+      if (!c.active) continue;
+      c.life += dt;
+      if (c.life >= c.ttl) {
+        c.active = false;
+        activeChunks -= 1;
+        continue;
+      }
+      c.vy -= CHUNK_GRAVITY * dt;
+      c.x += c.vx * dt;
+      c.y += c.vy * dt;
+      c.z += c.vz * dt;
+      c.angle += c.spin * dt;
+      if (c.y < c.size) {
+        c.y = c.size;
+        if (c.vy < -1.2) {                  // bounce, losing most of the energy
+          c.vy *= -0.32;
+          c.vx *= 0.6; c.vz *= 0.6;
+          c.spin *= 0.55;
+        } else {                            // resting: slide to a stop
+          c.vy = 0;
+          const f = Math.exp(-7 * dt);
+          c.vx *= f; c.vz *= f;
+          c.spin *= Math.exp(-9 * dt);
+        }
+      }
+      if (b) {
+        if (c.x < b.minX + 0.2 || c.x > b.maxX - 0.2) { c.x = clamp(c.x, b.minX + 0.2, b.maxX - 0.2); c.vx *= -0.4; }
+        if (c.z < b.minZ + 0.2 || c.z > b.maxZ - 0.2) { c.z = clamp(c.z, b.minZ + 0.2, b.maxZ - 0.2); c.vz *= -0.4; }
+      }
+    }
+  }
+
+  function updateMounds(dt) {
+    if (activeMounds === 0) return;
+    for (let i = 0; i < MOUND_CAP; i++) {
+      const m = mounds[i];
+      if (!m.active) continue;
+      m.t += dt;
+      if (m.t >= m.life) {
+        m.active = false;
+        activeMounds -= 1;
+      }
+    }
+  }
+
+  // ===========================================================================================
+  // Frame
+  // ===========================================================================================
+
+  function simulate(dt) {
+    const p = ctx.player;
+    hasTarget = !!p && !!p.alive && ctx.state.mode === 'playing';
+    if (p) { tgtX = p.pos.x; tgtZ = p.pos.z; }
+
+    // Listeners of the events emitted below may call reset(); the frame is abandoned if so.
+    const started = epoch;
+    updateCorpses(dt);
+    if (epoch !== started) return;
+
+    // Zombies spawned during the loop (boss summons) are appended and start next frame.
+    const n = list.length;
+    for (let i = 0; i < n; i++) {
+      const z = list[i];
+      think(z, dt);
+      if (epoch !== started) {
+        if (!z.alive) z.state = 'dead';
+        return;
+      }
+    }
+    separate(dt);
+    pushFromPlayer(dt);
+    for (let i = list.length - 1; i >= 0; i--) {
+      settle(list[i], dt);
+      if (epoch !== started) return;
+    }
+
+    // Exploders whose wind-up completed. Done outside the loops because each one removes
+    // zombies from `list`.
+    for (let i = 0; i < detonations.length; i++) {
+      const z = detonations[i];
+      if (!z.alive || !z.def.explode) continue;
+      z.health = 0;
+      z.alive = false;
+      z.state = 'dead';
+      removeFromList(z);
+      detonate(z);
+    }
+    detonations.length = 0;
+
+    updateGlobs(dt);
+    updateChunks(dt);
+    updateMounds(dt);
+  }
+
+  /** Append one body's parts to the instance buffers. BONES must hold its skeleton. */
+  function emitBody(z, eyeScale) {
+    const rig = z.rig;
+    const B = BONES;
+    const L = rig.local;
+    const col = z.col;
+    const n = rig.count;
+    const swell = POSE[P_SWELL];
+    const flash = z.flash * 2.4;
+    // Unlit parts: eyes fade out after death; boils/sacs pulse and run white-hot before a blast.
+    const dead = z.state === 'dead' && z.fuse <= 0;
+    const eyeK = dead ? Math.max(0, 1 - z.deathT * 2.5) : 1;
+    const glowK = (dead ? Math.max(0.25, 1 - z.deathT) : 1) * (0.7 + 0.3 * Math.sin(z.pulse) + z.heat * 0.5);
+    const hot = z.heat * z.heat * 0.6 * (0.5 + 0.5 * Math.sin(z.pulse));
+    for (let i = 0; i < n; i++) {
+      const flags = rig.flags[i];
+      if (z.headless && (flags & F_HEAD)) continue;
+      const g = rig.geom[i];
+      const idx = counts[g];
+      if (idx >= caps[g]) continue;
+      counts[g] = idx + 1;
+      const out = matrices[g];
+      const o = idx * 16;
+      const b = rig.bone[i];
+      const l = i * 12;
+      const b0 = B[b]; const b1 = B[b + 1]; const b2 = B[b + 2];
+      const b3 = B[b + 3]; const b4 = B[b + 4]; const b5 = B[b + 5];
+      const b6 = B[b + 6]; const b7 = B[b + 7]; const b8 = B[b + 8];
+      let k = 1;
+      let tx = L[l + 9];
+      let ty = L[l + 10];
+      let tz = L[l + 11];
+      if (flags & F_SWELL) {               // inflate about the rig's swell centre
+        const c = rig.swellCentre;
+        k = swell;
+        tx = c[0] + (tx - c[0]) * k; ty = c[1] + (ty - c[1]) * k; tz = c[2] + (tz - c[2]) * k;
+      } else if (flags & F_EYE) {
+        k = eyeScale;
+      }
+      let lx = L[l] * k; let ly = L[l + 1] * k; let lz = L[l + 2] * k;
+      out[o] = b0 * lx + b3 * ly + b6 * lz;
+      out[o + 1] = b1 * lx + b4 * ly + b7 * lz;
+      out[o + 2] = b2 * lx + b5 * ly + b8 * lz;
+      lx = L[l + 3] * k; ly = L[l + 4] * k; lz = L[l + 5] * k;
+      out[o + 4] = b0 * lx + b3 * ly + b6 * lz;
+      out[o + 5] = b1 * lx + b4 * ly + b7 * lz;
+      out[o + 6] = b2 * lx + b5 * ly + b8 * lz;
+      lx = L[l + 6] * k; ly = L[l + 7] * k; lz = L[l + 8] * k;
+      out[o + 8] = b0 * lx + b3 * ly + b6 * lz;
+      out[o + 9] = b1 * lx + b4 * ly + b7 * lz;
+      out[o + 10] = b2 * lx + b5 * ly + b8 * lz;
+      out[o + 12] = b0 * tx + b3 * ty + b6 * tz + B[b + 9];
+      out[o + 13] = b1 * tx + b4 * ty + b7 * tz + B[b + 10];
+      out[o + 14] = b2 * tx + b5 * ty + b8 * tz + B[b + 11];
+
+      const cs = rig.slot[i];
+      const ca = colours[g];
+      const co = idx * 3;
+      if (g === G_GLOW) {
+        if (flags & F_EYE) {
+          ca[co] = col[cs] * eyeK; ca[co + 1] = col[cs + 1] * eyeK; ca[co + 2] = col[cs + 2] * eyeK;
+        } else {
+          ca[co] = col[cs] * glowK + hot; ca[co + 1] = col[cs + 1] * glowK + hot; ca[co + 2] = col[cs + 2] * glowK + hot;
+        }
+      } else {
+        const r = col[cs]; const gg = col[cs + 1]; const bb = col[cs + 2];
+        ca[co] = r + (flash - r) * z.flash;
+        ca[co + 1] = gg + (flash - gg) * z.flash;
+        ca[co + 2] = bb + (flash - bb) * z.flash;
+      }
+    }
+  }
+
+  function emitBodies(arr) {
+    for (let i = 0; i < arr.length; i++) {
+      const z = arr[i];
+      computePose(z, tuning);
+      buildBones(z);
+      // Eyes are enlarged with distance so they stay visible as pinpricks in the fog.
+      const dx = z.pos.x - camPos.x;
+      const dz = z.pos.z - camPos.z;
+      const far = Math.sqrt(dx * dx + dz * dz) - 10;
+      emitBody(z, far > 0 ? 1 + Math.min(1.6, far * 0.06) : 1);
+    }
+  }
+
+  function emitChunks() {
+    if (activeChunks === 0) return;
+    for (let i = 0; i < CHUNK_CAP; i++) {
+      const c = chunks[i];
+      if (!c.active) continue;
+      const g = c.geom;
+      const idx = counts[g];
+      if (idx >= caps[g]) continue;
+      counts[g] = idx + 1;
+      // Rotation about the spin axis (Rodrigues) applied to the launch basis; shrinks away at the end.
+      const left = c.ttl - c.life;
+      const k = left < 0.5 ? left * 2 : 1;
+      const cs = Math.cos(c.angle);
+      const sn = Math.sin(c.angle);
+      const t = 1 - cs;
+      const ax = c.ax; const ay = c.ay; const az = c.az;
+      const r00 = (t * ax * ax + cs) * k; const r01 = (t * ax * ay - sn * az) * k; const r02 = (t * ax * az + sn * ay) * k;
+      const r10 = (t * ax * ay + sn * az) * k; const r11 = (t * ay * ay + cs) * k; const r12 = (t * ay * az - sn * ax) * k;
+      const r20 = (t * ax * az - sn * ay) * k; const r21 = (t * ay * az + sn * ax) * k; const r22 = (t * az * az + cs) * k;
+      const m = c.m;
+      const out = matrices[g];
+      const o = idx * 16;
+      for (let col = 0; col < 3; col++) {
+        const mx = m[col * 3]; const my = m[col * 3 + 1]; const mz = m[col * 3 + 2];
+        out[o + col * 4] = r00 * mx + r01 * my + r02 * mz;
+        out[o + col * 4 + 1] = r10 * mx + r11 * my + r12 * mz;
+        out[o + col * 4 + 2] = r20 * mx + r21 * my + r22 * mz;
+      }
+      out[o + 12] = c.x - out[o + 4] * c.pivot;
+      out[o + 13] = c.y - out[o + 5] * c.pivot;
+      out[o + 14] = c.z - out[o + 6] * c.pivot;
+      const ca = colours[g];
+      ca[idx * 3] = c.r; ca[idx * 3 + 1] = c.g; ca[idx * 3 + 2] = c.b;
+    }
+  }
+
+  /** Write an axis-aligned-scale instance rotated by `yaw` about Y. */
+  function emitSimple(g, x, y, z, sx, sy, sz, yaw, r, gr, b) {
+    const idx = counts[g];
+    if (idx >= caps[g]) return;
+    counts[g] = idx + 1;
+    const out = matrices[g];
+    const o = idx * 16;
+    const c = Math.cos(yaw);
+    const s = Math.sin(yaw);
+    out[o] = c * sx; out[o + 1] = 0; out[o + 2] = -s * sx;
+    out[o + 4] = 0; out[o + 5] = sy; out[o + 6] = 0;
+    out[o + 8] = s * sz; out[o + 9] = 0; out[o + 10] = c * sz;
+    out[o + 12] = x; out[o + 13] = y; out[o + 14] = z;
+    const ca = colours[g];
+    ca[idx * 3] = r; ca[idx * 3 + 1] = gr; ca[idx * 3 + 2] = b;
+  }
+
+  function emitGlobs() {
+    if (activeGlobs === 0) return;
+    const col = SPITTER.colours[C_GLOW][0];
+    for (let i = 0; i < GLOB_CAP; i++) {
+      const g = globs[i];
+      if (!g.active) continue;
+      const wobble = 1 + 0.18 * Math.sin(g.life * 26);
+      const d = GLOB_RADIUS * 2;
+      emitSimple(G_GLOW, g.x, g.y, g.z, d * wobble, d / wobble, d * wobble, g.life * 9, col[0] * 1.25, col[1] * 1.25, col[2] * 1.25);
+      // Two droplets trail behind along the flight path.
+      emitSimple(G_GLOW, g.x - g.vx * 0.035, g.y - g.vy * 0.035, g.z - g.vz * 0.035, d * 0.6, d * 0.6, d * 0.6, g.life * 7, col[0], col[1], col[2]);
+      emitSimple(G_GLOW, g.x - g.vx * 0.065, g.y - g.vy * 0.065, g.z - g.vz * 0.065, d * 0.36, d * 0.36, d * 0.36, g.life * 5, col[0] * 0.8, col[1] * 0.8, col[2] * 0.8);
+    }
+  }
+
+  function emitMounds() {
+    if (activeMounds === 0) return;
+    for (let i = 0; i < MOUND_CAP; i++) {
+      const m = mounds[i];
+      if (!m.active) continue;
+      // Heaves up quickly as the ground breaks, then settles back once the zombie has left.
+      const k = smoothstep(0, 0.25, m.t) * (1 - smoothstep(m.life - 1.2, m.life, m.t));
+      const w = m.r * 3.1 * k;
+      emitSimple(G_BLOB, m.x, -0.03, m.z, w, m.r * 0.95 * k, w, m.seed, EARTH[0], EARTH[1], EARTH[2]);
+      for (let c = 0; c < 4; c++) {
+        const ang = m.seed + c * 1.7 + 0.4;
+        const dist = m.r * (1.35 + 0.25 * ((c * 7) % 3));
+        const s = (0.17 + 0.05 * ((c * 5) % 3)) * k;
+        const shade = 0.82 + 0.12 * (c % 2);
+        emitSimple(G_BOX, m.x + Math.cos(ang) * dist, s * 0.3, m.z + Math.sin(ang) * dist, s * 1.3, s * 0.8, s, ang * 2.3,
+          EARTH[0] * shade, EARTH[1] * shade, EARTH[2] * shade);
+      }
+    }
+  }
+
+  function render() {
+    counts.fill(0);
+    if (ctx.camera) camPos.copy(ctx.camera.position);
+    emitBodies(list);
+    emitBodies(corpses);
+    emitChunks();
+    emitGlobs();
+    emitMounds();
+    for (let g = 0; g < GEOM_COUNT; g++) {
+      const mesh = meshes[g];
+      const n = counts[g];
+      mesh.count = n;
+      mesh.visible = n > 0;
+      if (n === 0) continue;
+      const im = mesh.instanceMatrix;
+      im.clearUpdateRanges();
+      im.addUpdateRange(0, n * 16);
+      im.needsUpdate = true;
+      const ic = mesh.instanceColor;
+      ic.clearUpdateRanges();
+      ic.addUpdateRange(0, n * 3);
+      ic.needsUpdate = true;
+    }
+  }
+
+  function update(dt) {
+    if (dt > 0) simulate(dt > 0.1 ? 0.1 : dt);
+    render();
+  }
+
+  // ===========================================================================================
+  // Hit testing
+  // ===========================================================================================
+
+  function raycast(origin, dir, maxDist) {
+    const ox = origin.x; const oy = origin.y; const oz = origin.z;
+    const dx = dir.x; const dy = dir.y; const dz = dir.z;
+    let best = maxDist > 0 ? maxDist : Infinity;
+    let found = null;
+    let head = false;
+    for (let i = 0; i < list.length; i++) {
+      const z = list[i];
+      // Cheap reject: distance from the ray to the centre of a sphere bounding body and head.
+      const cx = z.pos.x - ox;
+      const cy = z.pos.y + z.height * 0.5 - oy;
+      const cz = z.pos.z - oz;
+      const along = cx * dx + cy * dy + cz * dz;
+      const R = z.boundR;
+      if (along < -R || along - R > best) continue;
+      if (cx * cx + cy * cy + cz * cz - along * along > R * R) continue;
+
+      const hr = z.def.headRadius;
+      if (z.headY + hr > 0) {              // a head still underground cannot be hit
+        const t = raySphere(ox, oy, oz, dx, dy, dz, z.headX, z.headY, z.headZ, hr, best);
+        if (t >= 0 && t <= best) { best = t; found = z; head = true; }
+      }
+      if (z.bodyTop > 0) {
+        const t = rayCylinderY(ox, oy, oz, dx, dy, dz, z.pos.x, z.pos.z, z.radius, z.pos.y, z.pos.y + z.bodyTop, best);
+        if (t >= 0 && t < best) { best = t; found = z; head = false; }
+      }
+    }
+    if (!found) return null;
+    rayHit.zombie = found;
+    rayHit.dist = best;
+    rayHit.point.set(ox + dx * best, oy + dy * best, oz + dz * best);
+    rayHit.headshot = head;
+    return rayHit;
+  }
+
+  function getHeadPosition(zombie, out) {
+    return out.set(zombie.headX, zombie.headY, zombie.headZ);
+  }
+
+  return api;
+}

@@ -45,9 +45,12 @@ export async function openPage(url, { width = 1280, height = 720, mobile = false
   return { browser, context, page, logs, errors, close: () => browser.close() };
 }
 
-/** Serve the game folder and open index.html. Remember to call close(). */
+/**
+ * Serve the game folder and open index.html. Remember to call close().
+ * ZG_ROOT (or opts.root) points at a private build made with `node tools/build.mjs --out <dir>`.
+ */
 export async function openGame(opts = {}) {
-  const srv = await startServer({ root: ROOT });
+  const srv = await startServer({ root: opts.root || process.env.ZG_ROOT || ROOT });
   const session = await openPage(srv.url + 'index.html' + (opts.query || ''), opts);
   const close = async () => { await session.close(); await srv.close(); };
   return { ...session, server: srv, close };

@@ -92,7 +92,8 @@ function boot() {
     rng: Math.random,
     /** mode: 'menu' | 'playing' | 'paused' | 'gameover'. time: seconds of play in this run. */
     state: { mode: 'menu', time: 0, dying: false },
-    debug: { god: false, timeScale: 1, bot: false, noSpawn: false },
+    /** renderEvery: draw only every Nth frame (tests fast-forward without paying for pixels). */
+    debug: { god: false, timeScale: 1, bot: false, noSpawn: false, renderEvery: 1 },
     score: createScore(CONFIG.score),
     // systems, filled in below
     input: null, world: null, nav: null, director: null, player: null, weapons: null,
@@ -378,6 +379,30 @@ function boot() {
       const d2 = dx * dx + dz * dz;
       if (d2 < bestD2) { bestD2 = d2; target = z; }
     }
+    // Nothing within 14 m: go and collect the nearest loot or supply crate.
+    if (!target || bestD2 > 14 * 14) {
+      const loot = pickups.list;
+      let goal = null;
+      let goalD2 = Infinity;
+      for (let i = 0; i < loot.length; i++) {
+        const p = loot[i];
+        if (p.pos.y > 1.2) continue;             // a crate still falling
+        const dx = p.pos.x - player.pos.x;
+        const dz = p.pos.z - player.pos.z;
+        const d2 = dx * dx + dz * dz;
+        if (d2 < goalD2) { goalD2 = d2; goal = p; }
+      }
+      if (goal) {
+        const wantYaw = Math.atan2(-(goal.pos.x - player.pos.x), -(goal.pos.z - player.pos.z));
+        player.yaw += angleDelta(player.yaw, wantYaw) * Math.min(1, 10 * dt);
+        player.pitch += (0 - player.pitch) * Math.min(1, 10 * dt);
+        st.moveY = 1;
+        st.sprint = goalD2 > 36;
+        // Sidestep now and then so a prop in the way does not hold the bot forever.
+        st.moveX = Math.sin(state.time * 1.7) > 0.6 ? 1 : 0;
+        return;
+      }
+    }
     if (!target) return;
 
     player.getEyePosition(botEye);
@@ -424,7 +449,7 @@ function boot() {
     state.time += dt;
 
     player.update(dt);
-    if (player.alive) weapons.update(dt);
+    weapons.update(dt);            // also while dying: grenades already in flight still go off
 
     navTimer -= dt;
     if (navTimer <= 0) {
@@ -469,47 +494,60 @@ function boot() {
   }
 
   let lastMs = performance.now();
+  let frameCount = 0;
   function frame(nowMs) {
     requestAnimationFrame(frame);
     const rawDt = Math.max(0, (nowMs - lastMs) / 1000);
     lastMs = nowMs;
-    let dt = Math.min(rawDt, MAX_FRAME_DT) * ctx.debug.timeScale;
+    const frameDt = Math.min(rawDt, MAX_FRAME_DT);
+    // debug.timeScale > 1 runs several fixed-size simulation steps per frame (fast-forward for
+    // tests) instead of one oversized step; values below 1 are plain slow motion.
+    const scale = Math.max(0, ctx.debug.timeScale);
+    const steps = scale > 1 ? Math.min(24, Math.ceil(scale)) : 1;
+    const stepDt = (frameDt * scale) / steps;
+    let dt = 0;                   // simulated seconds this frame, shared by world/effects/audio/hud
     resize(false);
     trackPerformance(rawDt);
 
-    input.update(dt);
+    input.update(frameDt);
 
     if (state.mode === 'playing') {
       if (input.state.pausePressed) {
         pause();
       } else {
-        if (ctx.debug.bot) runBot(dt);
-        if (state.dying) {
-          deathTimer -= Math.min(rawDt, MAX_FRAME_DT);
-          dt *= 0.35;
+        for (let s = 0; s < steps && state.mode === 'playing'; s++) {
+          if (s > 0) input.endFrame();          // one-shot presses count once per frame
+          if (ctx.debug.bot) runBot(stepDt);
+          let d = stepDt;
+          if (state.dying) {
+            deathTimer -= frameDt / steps;      // the death pause runs on real time
+            d *= 0.35;
+          }
+          stepPlaying(d);
+          dt += d;
+          if (state.dying && deathTimer <= 0) gameOver();
         }
-        stepPlaying(dt);
-        if (state.dying && deathTimer <= 0) gameOver();
       }
     } else if (state.mode === 'menu') {
+      dt = frameDt;
       stepTitleCamera(dt);
     } else if (state.mode === 'gameover') {
-      const slow = dt * 0.5;
-      player.update(slow);
-      zombies.update(slow);
-      dt = slow;
-    } else {
-      dt = 0; // paused: the world holds still, the HUD/menus keep animating on their own clocks
-    }
+      dt = frameDt * 0.5;
+      player.update(dt);
+      zombies.update(dt);
+    }                             // paused: dt stays 0, menus animate on their own clocks
 
     world.update(dt);
     effects.update(dt);
     audio.update(dt);
     hud.update(dt);
 
-    renderer.clear();
-    renderer.render(scene, camera);
-    if ((state.mode === 'playing' || state.mode === 'paused') && player.alive) weapons.renderViewModel(renderer);
+    frameCount += 1;
+    if (!(ctx.debug.renderEvery > 1) || frameCount % ctx.debug.renderEvery === 0) {
+      renderer.clear();
+      renderer.render(scene, camera);
+      if ((state.mode === 'playing' || state.mode === 'paused') && player.alive) weapons.renderViewModel(renderer);
+    }
 
     input.endFrame();
   }

@@ -1,0 +1,2228 @@
+// Fully synthesised WebAudio sound for 尸潮之夜: every gunshot, groan, sting and the ambient and
+// music beds are built from oscillators and noise at run time — there are no audio files.
+//
+// Signal flow (built lazily by unlock(), which must run inside a user gesture):
+//
+//   one-shot voice ─▶ [distance low-pass] ─▶ voice gain ─▶ [stereo panner] ─▶ bus
+//                                               └─▶ send ─▶ reverb (generated impulse response)
+//   sfx, voices, ambient, reverb return ─▶ muffle (low-pass that closes when badly hurt / dead) ─┐
+//   music, ui ─────────────────────────────────────────────────────────────────────────────────┤
+//   master gain (settings volume / mute) ─▶ limiter (DynamicsCompressor) ─▶ trim ─▶ soft clip ─▶ output
+//
+// One-shot sounds are pure builders `(audioContext, destination, startTime, params) → seconds`
+// collected in the SOUNDS catalogue, so each of them can be rendered through an OfflineAudioContext.
+// The live system adds voice management on top: a cap on simultaneous voices with priorities,
+// per-sound rate limits, distance/pan spatialisation, and explicit stop + disconnect of every node.
+import { clamp, clamp01, damp, lerp, smoothstep } from './mathutil.js';
+
+const MAX_ONE_SHOTS = 24;        // simultaneous one-shot voices (zombie voices included)
+const MAX_ZOMBIE_VOICES = 6;     // of which zombie vocalisations
+const MAX_MUSIC_NOTES = 12;      // scheduled notes of the music bed (counted separately)
+const POOL_SIZE = 48;            // voice records; the slack holds voices that are fading out after a steal
+const START_DELAY = 0.006;       // schedule slightly ahead so attacks are never truncated
+const RELEASE_PAD = 0.06;        // seconds a voice is kept after its builder's reported length
+const MUSIC_LOOKAHEAD = 0.25;    // seconds of music scheduled ahead of the audio clock
+const START_GRACE_FRAMES = 45;   // update() calls a freshly unlocked context gets to start running
+const MIN_AUDIBLE = 0.006;       // spatial gain below which a sound is not worth a voice
+const LOW_HEALTH = 0.3;          // health fraction under which the heartbeat starts
+const HORDE_FULL = 26;           // living zombies at which the music intensity tops out
+const MAX_ERRORS = 5;            // audio shuts itself down after this many unexpected exceptions
+
+const GROUP_SHOT = 0;
+const GROUP_ZOMBIE = 1;
+const GROUP_MUSIC = 2;
+
+const BUS_LEVEL = { sfx: 0.85, voices: 0.8, ambient: 0.5, music: 0.55, ui: 0.7 };
+const REVERB_RETURN = 1;
+const REVERB_SECONDS = 2.4;
+
+const EMPTY = Object.freeze({});
+
+// =========================================================================================
+// Synthesis toolkit
+// =========================================================================================
+
+/** While a voice or a bed is being built, every node made by the helpers below is collected here. */
+let sink = null;
+
+function keep(node) {
+  if (sink !== null) sink.push(node);
+  return node;
+}
+
+function mkGain(ac, value) {
+  const g = ac.createGain();
+  g.gain.value = value;
+  return keep(g);
+}
+
+function mkFilter(ac, type, freq, q) {
+  const f = ac.createBiquadFilter();
+  f.type = type;
+  f.frequency.value = freq;
+  f.Q.value = q;
+  return keep(f);
+}
+
+/** Oscillator running from t0 until t1 (t1 = 0: until its owner stops it). */
+function mkOsc(ac, type, freq, t0, t1) {
+  const o = ac.createOscillator();
+  o.type = type;
+  o.frequency.value = freq;
+  o.start(t0);
+  if (t1 > 0) o.stop(t1);
+  return keep(o);
+}
+
+/** Looping noise from a random point of the shared buffer. kind: 'white' | 'pink' | 'brown'. */
+function mkNoise(ac, kind, t0, t1) {
+  const s = ac.createBufferSource();
+  const buffer = noiseBuffer(ac, kind);
+  s.buffer = buffer;
+  s.loop = true;
+  s.start(t0, Math.random() * (buffer.duration - 0.1));
+  if (t1 > 0) s.stop(t1);
+  return keep(s);
+}
+
+const NOISE_SECONDS = 2.5;
+const noiseSets = new WeakMap();     // BaseAudioContext → { white?, pink?, brown? }
+
+function noiseBuffer(ac, kind) {
+  let set = noiseSets.get(ac);
+  if (!set) { set = {}; noiseSets.set(ac, set); }
+  return set[kind] || (set[kind] = makeNoise(ac, kind));
+}
+
+function makeNoise(ac, kind) {
+  const rate = ac.sampleRate;
+  const len = Math.floor(rate * NOISE_SECONDS);
+  const fade = Math.floor(rate * 0.05);
+  const raw = new Float32Array(len + fade);
+  let b0 = 0;
+  let b1 = 0;
+  let b2 = 0;
+  for (let i = 0; i < raw.length; i++) {
+    const w = Math.random() * 2 - 1;
+    if (kind === 'pink') {
+      // Paul Kellet's economy filter: about −3 dB per octave.
+      b0 = 0.99765 * b0 + w * 0.0990460;
+      b1 = 0.96300 * b1 + w * 0.2965164;
+      b2 = 0.57000 * b2 + w * 1.0526913;
+      raw[i] = (b0 + b1 + b2 + w * 0.1848) * 0.22;
+    } else if (kind === 'brown') {
+      // Leaky integrator: about −6 dB per octave.
+      b0 = (b0 + 0.02 * w) / 1.02;
+      raw[i] = b0 * 3.5;
+    } else {
+      raw[i] = w;
+    }
+  }
+  const buffer = ac.createBuffer(1, len, rate);
+  const out = buffer.getChannelData(0);
+  // Equal-power cross-fade of the overhang into the head: the loop point of the filtered kinds is seamless.
+  for (let i = 0; i < len; i++) {
+    out[i] = i < fade ? raw[i] * Math.sqrt(i / fade) + raw[len + i] * Math.sqrt(1 - i / fade) : raw[i];
+  }
+  return buffer;
+}
+
+/**
+ * Stereo impulse response for the ConvolverNode "reverb": decaying noise that gets darker toward
+ * the tail, after a short pre-delay. No feedback loop anywhere, so it can never run away.
+ * Use it with `convolver.normalize = false`: the raw decaying noise is scaled to unit energy
+ * BEFORE it is filtered, so the reverb has about unity gain in its pass band — a steady sound
+ * comes back as loud as it was sent, a short hit as a much quieter tail — and the filters only
+ * take away (rumble below ~150 Hz, and more and more of the highs as the tail decays).
+ */
+export function makeImpulseResponse(ac, seconds) {
+  const rate = ac.sampleRate;
+  const len = Math.floor(rate * seconds);
+  const pre = Math.floor(rate * 0.012);
+  const span = len - pre;
+  const rumble = Math.min(0.5, (2 * Math.PI * 150) / rate);     // one-pole coefficient for 150 Hz
+  const ir = ac.createBuffer(2, len, rate);
+  for (let ch = 0; ch < 2; ch++) {
+    const data = ir.getChannelData(ch);
+    let energy = 0;
+    for (let i = pre; i < len; i++) {
+      const x = (i - pre) / span;
+      data[i] = (Math.random() * 2 - 1) * (1 - x) * (1 - x) * Math.exp(-3.2 * x);
+      energy += data[i] * data[i];
+    }
+    const scale = 1 / Math.sqrt(energy);
+    let lp = 0;
+    let low = 0;
+    for (let i = pre; i < len; i++) {
+      const x = (i - pre) / span;
+      lp += (0.45 - 0.38 * x) * (data[i] * scale - lp);         // low-pass that closes over time
+      low += rumble * (lp - low);
+      data[i] = lp - low;                                       // minus the lows = high-pass
+    }
+  }
+  return ir;
+}
+
+/** Percussive envelope: silence → `peak` in `attack` s → exponential decay (−60 dB after `decay` s). */
+function perc(param, t0, peak, attack, decay) {
+  param.setValueAtTime(0, t0);
+  param.linearRampToValueAtTime(peak, t0 + attack);
+  param.exponentialRampToValueAtTime(peak * 0.001, t0 + attack + decay);
+  param.linearRampToValueAtTime(0, t0 + attack + decay + 0.01);
+}
+
+/** Swell envelope: linear attack, hold, then a natural (exponential) release of about `release` s. */
+function swell(param, t0, peak, attack, hold, release) {
+  param.setValueAtTime(0, t0);
+  param.linearRampToValueAtTime(peak, t0 + attack);
+  param.setValueAtTime(peak, t0 + attack + hold);
+  param.setTargetAtTime(0, t0 + attack + hold, release / 5);
+}
+
+/** Exponential glide of a (positive) parameter. */
+function glide(param, t0, from, to, seconds) {
+  param.setValueAtTime(from, t0);
+  param.exponentialRampToValueAtTime(to, t0 + seconds);
+}
+
+function spreadBy(amount) {
+  return 1 + (Math.random() * 2 - 1) * amount;
+}
+
+/**
+ * Enveloped noise through one filter. `f1` > 0 sweeps the cutoff from f0 to f1 over the hit.
+ * Returns the seconds after t0 at which the layer is silent.
+ */
+function noiseHit(ac, dest, t0, peak, attack, decay, type, f0, f1, q, kind) {
+  const len = attack + decay + 0.02;
+  const src = mkNoise(ac, kind, t0, t0 + len);
+  const filter = mkFilter(ac, type, f0, q);
+  if (f1 > 0) glide(filter.frequency, t0, f0, f1, attack + decay);
+  const env = mkGain(ac, 0);
+  perc(env.gain, t0, peak, attack, decay);
+  src.connect(filter);
+  filter.connect(env);
+  env.connect(dest);
+  return len;
+}
+
+/** Enveloped oscillator. `f1` > 0 glides the pitch from f0 to f1 within `sweep` seconds. */
+function toneHit(ac, dest, t0, peak, attack, decay, type, f0, f1, sweep) {
+  const len = attack + decay + 0.02;
+  const osc = mkOsc(ac, type, f0, t0, t0 + len);
+  if (f1 > 0) glide(osc.frequency, t0, f0, f1, sweep);
+  const env = mkGain(ac, 0);
+  perc(env.gain, t0, peak, attack, decay);
+  osc.connect(env);
+  env.connect(dest);
+  return len;
+}
+
+/** Small metallic tick: a narrow band of noise plus a very short ping. */
+function click(ac, dest, t0, peak, freq, decay) {
+  noiseHit(ac, dest, t0, peak, 0.0008, decay, 'bandpass', freq, 0, 5, 'white');
+  toneHit(ac, dest, t0, peak * 0.5, 0.0008, decay * 0.7, 'triangle', freq * 0.62, 0, 0);
+}
+
+/** Debris: band-passed noise whose level follows a curve of random spikes that thin out. */
+function rattle(ac, dest, t0, peak, seconds, freq, q, density) {
+  const src = mkNoise(ac, 'white', t0, t0 + seconds + 0.02);
+  const filter = mkFilter(ac, 'bandpass', freq, q);
+  const env = mkGain(ac, 0);
+  const n = Math.max(8, Math.round(seconds * 90));
+  const curve = new Float32Array(n);
+  for (let i = 1; i < n - 1; i++) {
+    const fade = 1 - i / n;
+    if (Math.random() < density) curve[i] = peak * (0.3 + 0.7 * Math.random()) * fade;
+  }
+  env.gain.setValueCurveAtTime(curve, t0, seconds);
+  src.connect(filter);
+  filter.connect(env);
+  env.connect(dest);
+}
+
+/** Soft sustained note (triangle + a quiet octave) for chords. */
+function padNote(ac, dest, t0, freq, peak, attack, hold, release) {
+  const end = t0 + attack + hold + release + 0.05;
+  const env = mkGain(ac, 0);
+  swell(env.gain, t0, peak, attack, hold, release);
+  const body = mkOsc(ac, 'triangle', freq, t0, end);
+  const air = mkOsc(ac, 'sine', freq * 2, t0, end);
+  air.detune.value = 6;
+  const airGain = mkGain(ac, 0.3);
+  body.connect(env);
+  air.connect(airGain);
+  airGain.connect(env);
+  env.connect(dest);
+}
+
+// =========================================================================================
+// Voices (zombies and the player's grunt): detuned saw/pulse sources → moving formant filters
+// =========================================================================================
+
+const FORMANT_LEVELS = [1, 0.7, 0.4];
+
+/**
+ * @typedef {object} VoicePreset
+ * @property {number} f0        base pitch in Hz
+ * @property {number} dur       seconds
+ * @property {number[]} bend    pitch multipliers at the start, at 35 % and at the end
+ * @property {number} jitter    depth of the slow random pitch wobble (fraction of f0)
+ * @property {Array} osc        glottal sources: [waveform, detune in cents, level]
+ * @property {number[]} vib     vibrato [rate Hz, depth in cents]
+ * @property {number[]} from    formant centre frequencies at the start (vowel shape)
+ * @property {number[]} to      … and at the end
+ * @property {number} q         formant sharpness
+ * @property {number[]|null} chest   [level, low-pass Hz] of the unfiltered body under the formants
+ * @property {Array|null} growl      amplitude roughness [rate Hz, depth 0..1, end rate (0 = constant), LFO waveform]
+ * @property {number[]|null} breath  noise layer [level, band-pass Hz, Q]
+ * @property {number} sub       level of a pure sine at f0 that bypasses the formants
+ * @property {number} attack    seconds
+ * @property {number} release   seconds
+ * @property {number} level     output level
+ */
+
+/** Derive the attack snarl and the death rattle of a creature from its idle groan. */
+function voiceSet(base) {
+  const growl = base.growl;
+  return {
+    groan: base,
+    snarl: {
+      ...base,
+      f0: base.f0 * 1.22,
+      dur: Math.max(0.34, base.dur * 0.36),
+      bend: [0.82, 1.38, 0.9],
+      attack: 0.03,
+      release: 0.16,
+      growl: growl ? [growl[0] * 1.25, Math.min(0.95, growl[1] + 0.2), growl[2], growl[3]] : null,
+    },
+    death: {
+      ...base,
+      dur: Math.max(0.45, base.dur * 0.55),
+      bend: [1.18, 1.0, 0.55],
+      from: base.to,                 // the mouth closes as the voice falls
+      to: base.from,
+      attack: 0.03,
+      release: Math.max(0.25, base.dur * 0.3),
+    },
+  };
+}
+
+export const VOICES = {
+  // low, tired moan
+  walker: voiceSet({
+    f0: 92, dur: 1.5, bend: [0.92, 1.08, 0.8], jitter: 0.04,
+    osc: [['sawtooth', -9, 0.6], ['square', 8, 0.22]], vib: [5, 16],
+    from: [400, 850, 2300], to: [640, 1080, 2450], q: 6,
+    chest: [0.14, 240], growl: [22, 0.4, 0, 'sawtooth'], breath: [0.04, 1600, 1], sub: 0,
+    attack: 0.3, release: 0.55, level: 3.4,
+  }),
+  // raspy shriek
+  runner: voiceSet({
+    f0: 300, dur: 0.6, bend: [0.8, 1.45, 1.05], jitter: 0.09,
+    osc: [['sawtooth', -14, 0.5], ['sawtooth', 17, 0.4]], vib: [7.5, 35],
+    from: [650, 1700, 2900], to: [820, 1950, 3300], q: 5,
+    chest: null, growl: [41, 0.6, 0, 'sawtooth'], breath: [0.3, 3400, 0.9], sub: 0,
+    attack: 0.05, release: 0.2, level: 1.95,
+  }),
+  // wet, bubbling gurgle
+  spitter: voiceSet({
+    f0: 135, dur: 0.95, bend: [1.0, 0.9, 1.08], jitter: 0.1,
+    osc: [['sawtooth', 0, 0.5], ['square', 11, 0.35]], vib: [6, 25],
+    from: [450, 800, 2200], to: [330, 1000, 2100], q: 7,
+    chest: [0.3, 300], growl: [13, 0.92, 17, 'sine'], breath: [0.22, 900, 2], sub: 0,
+    attack: 0.08, release: 0.3, level: 3.0,
+  }),
+  // bubbling hiss
+  exploder: voiceSet({
+    f0: 170, dur: 0.8, bend: [1.0, 1.12, 1.0], jitter: 0.12,
+    osc: [['square', -10, 0.3], ['sawtooth', 10, 0.3]], vib: [8, 30],
+    from: [500, 1400, 2800], to: [600, 1700, 3000], q: 5,
+    chest: null, growl: [16, 0.85, 22, 'sine'], breath: [0.5, 4200, 1.2], sub: 0,
+    attack: 0.1, release: 0.3, level: 1.8,
+  }),
+  // deep growl
+  brute: voiceSet({
+    f0: 60, dur: 1.5, bend: [0.95, 1.1, 0.82], jitter: 0.04,
+    osc: [['sawtooth', -12, 0.6], ['sawtooth', 10, 0.5]], vib: [4.5, 14],
+    from: [330, 720, 2000], to: [520, 900, 2200], q: 5,
+    chest: [0.15, 200], growl: [27, 0.6, 0, 'sawtooth'], breath: [0.1, 1100, 1], sub: 0.18,
+    attack: 0.2, release: 0.5, level: 2.6,
+  }),
+  // huge roar with sub-bass
+  boss: voiceSet({
+    f0: 47, dur: 2.5, bend: [0.85, 1.2, 0.75], jitter: 0.05,
+    osc: [['sawtooth', -15, 0.55], ['sawtooth', 13, 0.55], ['square', 4, 0.3]], vib: [4, 20],
+    from: [380, 800, 2100], to: [700, 1150, 2500], q: 4,
+    chest: [0.15, 220], growl: [21, 0.6, 0, 'sawtooth'], breath: [0.3, 1300, 0.7], sub: 0.25,
+    attack: 0.25, release: 0.9, level: 1.9,
+  }),
+};
+
+/** The player's own pained grunt. */
+const HUMAN_GRUNT = {
+  f0: 128, dur: 0.24, bend: [1.12, 1.0, 0.78], jitter: 0.03,
+  osc: [['sawtooth', 0, 0.6], ['square', 5, 0.15]], vib: [5, 8],
+  from: [620, 1050, 2400], to: [480, 950, 2300], q: 5,
+  chest: [0.3, 280], growl: null, breath: [0.1, 2000, 1], sub: 0,
+  attack: 0.015, release: 0.14, level: 2.2,
+};
+
+/**
+ * Render one vocalisation of preset `v`. `pitch` and `stretch` are multipliers for variety.
+ * @returns {number} length in seconds
+ */
+function vocal(ac, dest, t0, v, pitch, stretch) {
+  const hold = Math.max(0, v.dur * stretch - v.attack - v.release);
+  const dur = v.attack + hold + v.release;
+  const end = t0 + dur + 0.05;
+  const f0 = v.f0 * pitch;
+
+  // Pitch contour with a slow random wobble on top: irregular, unlike a plain LFO.
+  const steps = 16;
+  const curve = new Float32Array(steps);
+  let wobble = 0;
+  for (let i = 0; i < steps; i++) {
+    const x = i / (steps - 1);
+    const bend = x < 0.35 ? lerp(v.bend[0], v.bend[1], x / 0.35) : lerp(v.bend[1], v.bend[2], (x - 0.35) / 0.65);
+    wobble = wobble * 0.6 + (Math.random() - 0.5) * v.jitter;
+    curve[i] = f0 * bend * (1 + wobble);
+  }
+
+  const vibrato = mkOsc(ac, 'sine', v.vib[0] * spreadBy(0.15), t0, end);
+  const vibratoDepth = mkGain(ac, v.vib[1]);
+  vibrato.connect(vibratoDepth);
+
+  const env = mkGain(ac, 0);
+  swell(env.gain, t0, v.level, v.attack, hold, v.release);
+  env.connect(dest);
+
+  // Everything voiced passes the roughness stage; `shaped` is 1 when there is no growl.
+  const shaped = mkGain(ac, 1);
+  shaped.connect(env);
+  if (v.growl) {
+    const depth = v.growl[1] * 0.5;
+    shaped.gain.value = 1 - depth;
+    const lfo = mkOsc(ac, v.growl[3], v.growl[0] * spreadBy(0.1), t0, end);
+    if (v.growl[2] > 0) lfo.frequency.linearRampToValueAtTime(v.growl[2], t0 + dur);
+    const lfoDepth = mkGain(ac, depth);
+    lfo.connect(lfoDepth);
+    lfoDepth.connect(shaped.gain);
+  }
+
+  const mix = mkGain(ac, 1);
+  for (let i = 0; i < v.osc.length; i++) {
+    const spec = v.osc[i];
+    const osc = mkOsc(ac, spec[0], f0, t0, end);
+    osc.frequency.setValueCurveAtTime(curve, t0, dur);
+    osc.detune.value = spec[1];
+    vibratoDepth.connect(osc.detune);
+    const level = mkGain(ac, spec[2]);
+    osc.connect(level);
+    level.connect(mix);
+  }
+
+  for (let i = 0; i < v.from.length; i++) {
+    const formant = mkFilter(ac, 'bandpass', v.from[i], v.q);
+    formant.frequency.setValueAtTime(v.from[i], t0);
+    formant.frequency.linearRampToValueAtTime(v.to[i], t0 + dur);
+    const level = mkGain(ac, FORMANT_LEVELS[i]);
+    mix.connect(formant);
+    formant.connect(level);
+    level.connect(shaped);
+  }
+
+  if (v.chest) {
+    const body = mkFilter(ac, 'lowpass', v.chest[1], 0.7);
+    const level = mkGain(ac, v.chest[0]);
+    mix.connect(body);
+    body.connect(level);
+    level.connect(shaped);
+  }
+
+  if (v.breath) {
+    const air = mkNoise(ac, 'white', t0, end);
+    const band = mkFilter(ac, 'bandpass', v.breath[1], v.breath[2]);
+    const level = mkGain(ac, v.breath[0]);
+    air.connect(band);
+    band.connect(level);
+    level.connect(shaped);
+  }
+
+  if (v.sub > 0) {
+    const sub = mkOsc(ac, 'sine', f0, t0, end);
+    sub.frequency.setValueCurveAtTime(curve, t0, dur);
+    const level = mkGain(ac, v.sub / v.level);    // not scaled by the formant make-up gain
+    sub.connect(level);
+    level.connect(env);
+  }
+  return dur + 0.05;
+}
+
+// =========================================================================================
+// One-shot builders: (audioContext, destination, startTime, params) → length in seconds
+// =========================================================================================
+
+// ---- weapons ----------------------------------------------------------------------------
+
+/** Sharp crack with a short low thump. */
+function buildPistol(ac, dest, t0, p) {
+  const k = p.pitch || 1;
+  noiseHit(ac, dest, t0, 1.0, 0.001, 0.07, 'bandpass', 3400 * k, 0, 0.6, 'white');          // crack
+  noiseHit(ac, dest, t0, 0.35, 0.001, 0.13, 'bandpass', 1500 * k, 800 * k, 0.9, 'white');   // bark
+  toneHit(ac, dest, t0, 0.37, 0.002, 0.1, 'sine', 170 * k, 52, 0.07);                       // thump
+  noiseHit(ac, dest, t0 + 0.02, 0.1, 0.01, 0.3, 'lowpass', 1600, 500, 0.5, 'pink');         // tail
+  click(ac, dest, t0 + 0.055, 0.07, 3300 * k, 0.02);                                        // slide cycling
+  return 0.36;
+}
+
+/** Fore-end racked back and forward. */
+function buildPump(ac, dest, t0, p) {
+  const k = p.pitch || 1;
+  click(ac, dest, t0, 0.5, 1150 * k, 0.045);
+  noiseHit(ac, dest, t0 + 0.01, 0.1, 0.05, 0.08, 'bandpass', 2600, 0, 1.2, 'white');        // slide rasp
+  click(ac, dest, t0 + 0.16, 0.6, 1700 * k, 0.05);
+  toneHit(ac, dest, t0 + 0.16, 0.3, 0.001, 0.05, 'triangle', 210, 120, 0.04);               // lock-up thunk
+  return 0.25;
+}
+
+/** Big broadband blast with a longer tail; the pump follows a quarter of a second later. */
+function buildShotgun(ac, dest, t0, p) {
+  const k = p.pitch || 1;
+  noiseHit(ac, dest, t0, 0.6, 0.001, 0.32, 'lowpass', 6000 * k, 700, 0.6, 'white');         // blast
+  noiseHit(ac, dest, t0, 0.33, 0.001, 0.2, 'bandpass', 420 * k, 0, 0.8, 'white');           // chest crunch
+  toneHit(ac, dest, t0, 0.53, 0.002, 0.3, 'sine', 120 * k, 36, 0.16);                       // boom
+  noiseHit(ac, dest, t0 + 0.03, 0.18, 0.02, 0.6, 'lowpass', 1400, 350, 0.5, 'pink');        // rolling tail
+  return 0.25 + buildPump(ac, dest, t0 + 0.25, p) + 0.2;
+}
+
+/** Tight and punchy so single shots stay distinct at full-auto rate. */
+function buildRifle(ac, dest, t0, p) {
+  const k = p.pitch || 1;
+  noiseHit(ac, dest, t0, 0.9, 0.0008, 0.045, 'bandpass', 4600 * k, 0, 0.7, 'white');        // crack
+  noiseHit(ac, dest, t0, 0.28, 0.001, 0.075, 'bandpass', 2400 * k, 1200 * k, 1.1, 'white'); // bark
+  toneHit(ac, dest, t0, 0.32, 0.001, 0.055, 'triangle', 240 * k, 80, 0.035);                // punch
+  noiseHit(ac, dest, t0 + 0.015, 0.07, 0.005, 0.14, 'lowpass', 1800, 700, 0.5, 'pink');     // short tail
+  return 0.19;
+}
+
+function buildDryFire(ac, dest, t0) {
+  click(ac, dest, t0, 0.6, 2600, 0.025);
+  toneHit(ac, dest, t0, 0.3, 0.001, 0.035, 'triangle', 420, 300, 0.03);
+  return 0.07;
+}
+
+function buildMagOut(ac, dest, t0, p) {
+  const k = p.pitch || 1;
+  click(ac, dest, t0, 0.5, 900 * k, 0.035);
+  noiseHit(ac, dest, t0 + 0.01, 0.2, 0.02, 0.07, 'bandpass', 1800 * k, 900 * k, 1.2, 'white');   // mag sliding out
+  return 0.13;
+}
+
+function buildMagIn(ac, dest, t0, p) {
+  const k = p.pitch || 1;
+  toneHit(ac, dest, t0, 0.5, 0.001, 0.05, 'triangle', 190 * k, 110 * k, 0.04);              // seated
+  click(ac, dest, t0 + 0.03, 0.5, 1500 * k, 0.03);
+  click(ac, dest, t0 + 0.048, 0.35, 2400 * k, 0.025);                                       // catch
+  return 0.11;
+}
+
+/** Slide / bolt pulled and released, with a faint spring ring. */
+function buildRack(ac, dest, t0, p) {
+  const k = p.pitch || 1;
+  click(ac, dest, t0, 0.5, 1300 * k, 0.035);
+  noiseHit(ac, dest, t0 + 0.015, 0.14, 0.03, 0.06, 'bandpass', 2400 * k, 0, 1.2, 'white');
+  click(ac, dest, t0 + 0.1, 0.65, 2000 * k, 0.04);
+  toneHit(ac, dest, t0 + 0.1, 0.08, 0.001, 0.14, 'sine', 3100 * k, 0, 0);
+  return 0.27;
+}
+
+/** One shell pushed into the tube. */
+function buildShell(ac, dest, t0, p) {
+  const k = p.pitch || 1;
+  toneHit(ac, dest, t0, 0.45, 0.001, 0.045, 'sine', 260 * k, 160 * k, 0.03);
+  click(ac, dest, t0 + 0.012, 0.4, 1900 * k, 0.03);
+  return 0.08;
+}
+
+function buildSwitch(ac, dest, t0) {
+  noiseHit(ac, dest, t0, 0.3, 0.05, 0.1, 'bandpass', 500, 1900, 0.9, 'white');              // sling / cloth
+  toneHit(ac, dest, t0 + 0.11, 0.3, 0.001, 0.05, 'triangle', 170, 110, 0.04);               // grip
+  click(ac, dest, t0 + 0.12, 0.4, 1400, 0.03);
+  return 0.19;
+}
+
+/** New weapon: a rack and a bright rising fifth. */
+function buildUnlock(ac, dest, t0) {
+  buildRack(ac, dest, t0, EMPTY);
+  toneHit(ac, dest, t0 + 0.14, 0.32, 0.004, 0.2, 'triangle', 392.0, 0, 0);
+  toneHit(ac, dest, t0 + 0.23, 0.32, 0.004, 0.2, 'triangle', 587.33, 0, 0);
+  toneHit(ac, dest, t0 + 0.32, 0.36, 0.004, 0.45, 'triangle', 783.99, 0, 0);
+  toneHit(ac, dest, t0 + 0.32, 0.12, 0.004, 0.4, 'sine', 1567.98, 0, 0);
+  return 0.82;
+}
+
+function buildGrenadeThrow(ac, dest, t0) {
+  click(ac, dest, t0, 0.3, 4200, 0.03);                                                     // spoon flies off
+  toneHit(ac, dest, t0, 0.1, 0.001, 0.12, 'sine', 4300, 4100, 0.1);
+  noiseHit(ac, dest, t0 + 0.02, 0.4, 0.08, 0.2, 'bandpass', 500, 1700, 1.4, 'white');       // arm swing
+  return 0.33;
+}
+
+function buildGrenadeBounce(ac, dest, t0, p) {
+  const k = p.pitch || 1;
+  toneHit(ac, dest, t0, 0.4, 0.0008, 0.07, 'sine', 1850 * k, 0, 0);
+  toneHit(ac, dest, t0, 0.3, 0.0008, 0.05, 'sine', 2760 * k, 0, 0);
+  toneHit(ac, dest, t0, 0.3, 0.001, 0.05, 'triangle', 240 * k, 150, 0.04);
+  noiseHit(ac, dest, t0, 0.3, 0.0008, 0.025, 'bandpass', 3200, 0, 2, 'white');
+  return 0.1;
+}
+
+/** Sub drop + fireball noise + debris. p.size ≈ 0.6..1.3, p.source: 'grenade' | 'barrel' | 'exploder'. */
+function buildExplosion(ac, dest, t0, p) {
+  const size = p.size || 1;
+  const long = 0.7 + 0.5 * size;
+  noiseHit(ac, dest, t0, 0.72, 0.001, 0.04, 'bandpass', 2600, 0, 0.6, 'white');             // initial crack
+  toneHit(ac, dest, t0, 0.45, 0.004, long, 'sine', 95, 27, 0.45 * long);                    // sub drop
+  toneHit(ac, dest, t0, 0.24, 0.004, 0.6 * long, 'triangle', 150, 40, 0.3);                 // body
+  noiseHit(ac, dest, t0, 0.5, 0.004, 0.6 * long, 'lowpass', 5200, 300, 0.6, 'white');       // fireball roar
+  noiseHit(ac, dest, t0 + 0.05, 0.23, 0.05, long, 'lowpass', 700, 120, 0.5, 'brown');       // rumble
+  rattle(ac, dest, t0 + 0.12, 0.22, 0.9 * long, 2100, 0.8, 0.3);                            // debris
+  if (p.source === 'barrel') {                                                              // torn steel drum
+    toneHit(ac, dest, t0, 0.12, 0.001, 0.5, 'sine', 311, 0, 0);
+    toneHit(ac, dest, t0, 0.09, 0.001, 0.38, 'sine', 487, 0, 0);
+    toneHit(ac, dest, t0, 0.07, 0.001, 0.3, 'sine', 742, 0, 0);
+  } else if (p.source === 'exploder') {                                                     // wet burst
+    noiseHit(ac, dest, t0, 0.36, 0.004, 0.2, 'bandpass', 700, 300, 1.5, 'white');
+  }
+  return long + 0.16;
+}
+
+/** Bullet striking the world; p.ricochet adds a short falling whine. */
+function buildImpact(ac, dest, t0, p) {
+  const k = p.pitch || 1;
+  noiseHit(ac, dest, t0, 0.6, 0.0005, 0.035, 'bandpass', 2600 * k, 1200, 1.2, 'white');
+  noiseHit(ac, dest, t0, 0.2, 0.002, 0.09, 'lowpass', 900, 0, 0.6, 'pink');                 // dust
+  if (!p.ricochet) return 0.12;
+  toneHit(ac, dest, t0 + 0.01, 0.12, 0.005, 0.22, 'sine', 3100 * k, 1500 * k, 0.2);
+  return 0.26;
+}
+
+/** Bullet on a steel drum. */
+function buildBarrelHit(ac, dest, t0, p) {
+  const k = p.pitch || 1;
+  toneHit(ac, dest, t0, 0.3, 0.0008, 0.26, 'sine', 287 * k, 0, 0);
+  toneHit(ac, dest, t0, 0.25, 0.0008, 0.2, 'sine', 541 * k, 0, 0);
+  toneHit(ac, dest, t0, 0.2, 0.0008, 0.14, 'sine', 823 * k, 0, 0);
+  toneHit(ac, dest, t0, 0.14, 0.0008, 0.1, 'sine', 1310 * k, 0, 0);
+  noiseHit(ac, dest, t0, 0.4, 0.0005, 0.03, 'bandpass', 2200, 0, 1.5, 'white');
+  return 0.29;
+}
+
+// ---- zombies ----------------------------------------------------------------------------
+
+/** p: { voice: VoicePreset, pitch, len }. */
+function buildVocal(ac, dest, t0, p) {
+  return vocal(ac, dest, t0, p.voice, p.pitch || 1, p.len || 1);
+}
+
+/** Exploder wind-up: a bubbling hiss that rises for p.dur seconds and cuts as it detonates. */
+function buildFuse(ac, dest, t0, p) {
+  const dur = clamp(p.dur || 0.55, 0.25, 3);
+  const end = t0 + dur + 0.08;
+  const bubbling = mkGain(ac, 0.5);
+  const lfo = mkOsc(ac, 'sine', 9, t0, end);
+  glide(lfo.frequency, t0, 9, 36, dur);                      // the bubbling speeds up
+  const depth = mkGain(ac, 0.4);
+  lfo.connect(depth);
+  depth.connect(bubbling.gain);
+
+  const hiss = mkNoise(ac, 'white', t0, end);
+  const hissBand = mkFilter(ac, 'bandpass', 1800, 1.3);
+  glide(hissBand.frequency, t0, 1800, 6200, dur);
+  hiss.connect(hissBand);
+  hissBand.connect(bubbling);
+
+  const whine = mkOsc(ac, 'sawtooth', 170, t0, end);
+  glide(whine.frequency, t0, 170, 560, dur);
+  const whineBand = mkFilter(ac, 'bandpass', 700, 2);
+  glide(whineBand.frequency, t0, 700, 2100, dur);
+  const whineLevel = mkGain(ac, 0.9);
+  whine.connect(whineBand);
+  whineBand.connect(whineLevel);
+  whineLevel.connect(bubbling);
+
+  const env = mkGain(ac, 0);
+  env.gain.setValueAtTime(0.06, t0);
+  env.gain.exponentialRampToValueAtTime(1, t0 + dur);
+  env.gain.linearRampToValueAtTime(0, t0 + dur + 0.04);
+  bubbling.connect(env);
+  env.connect(dest);
+  return dur + 0.08;
+}
+
+/** Boss wind-up: a growl that climbs like a siren for p.dur seconds. p.kind: 'charge' | 'slam'. */
+function buildTelegraph(ac, dest, t0, p) {
+  const dur = clamp(p.dur || 0.9, 0.3, 4);
+  const slam = p.kind === 'slam';
+  const fromHz = slam ? 52 : 64;
+  const toHz = slam ? 118 : 205;                             // the charge climbs higher, more siren-like
+  const end = t0 + dur + 0.1;
+
+  const env = mkGain(ac, 0);
+  env.gain.setValueAtTime(0.08, t0);
+  env.gain.exponentialRampToValueAtTime(1, t0 + dur);
+  env.gain.linearRampToValueAtTime(0, t0 + dur + 0.06);
+  env.connect(dest);
+
+  const rough = mkGain(ac, 0.72);
+  const lfo = mkOsc(ac, 'sawtooth', 24, t0, end);
+  lfo.frequency.linearRampToValueAtTime(40, t0 + dur);
+  const depth = mkGain(ac, 0.28);
+  lfo.connect(depth);
+  depth.connect(rough.gain);
+  rough.connect(env);
+
+  const mix = mkGain(ac, 1);
+  for (let i = 0; i < 2; i++) {
+    const osc = mkOsc(ac, 'sawtooth', fromHz, t0, end);
+    glide(osc.frequency, t0, fromHz, toHz, dur);
+    osc.detune.value = i === 0 ? -12 : 11;
+    osc.connect(mix);
+  }
+  const low = mkFilter(ac, 'bandpass', 350, 3);
+  glide(low.frequency, t0, 350, 900, dur);
+  const high = mkFilter(ac, 'bandpass', 900, 4);
+  glide(high.frequency, t0, 900, 2100, dur);
+  const lowLevel = mkGain(ac, 1.5);
+  const highLevel = mkGain(ac, 1.1);
+  mix.connect(low);
+  mix.connect(high);
+  low.connect(lowLevel);
+  high.connect(highLevel);
+  lowLevel.connect(rough);
+  highLevel.connect(rough);
+
+  const breath = mkNoise(ac, 'pink', t0, end);
+  const breathBand = mkFilter(ac, 'bandpass', 520, 0.8);
+  const breathLevel = mkGain(ac, 0.35);
+  breath.connect(breathBand);
+  breathBand.connect(breathLevel);
+  breathLevel.connect(rough);
+
+  const sub = mkOsc(ac, 'sine', fromHz, t0, end);
+  glide(sub.frequency, t0, fromHz, toHz * 0.5, dur);
+  const subLevel = mkGain(ac, 0.3);
+  sub.connect(subLevel);
+  subLevel.connect(env);
+  return dur + 0.1;
+}
+
+/** Boss ground slam: seismic thud with rubble. */
+function buildSlam(ac, dest, t0) {
+  toneHit(ac, dest, t0, 0.6, 0.004, 1.1, 'sine', 78, 24, 0.5);                              // seismic drop
+  toneHit(ac, dest, t0, 0.38, 0.003, 0.45, 'triangle', 230, 60, 0.25);                      // impact body
+  noiseHit(ac, dest, t0, 0.62, 0.002, 0.4, 'lowpass', 3000, 320, 0.6, 'white');             // ground cracks
+  noiseHit(ac, dest, t0 + 0.04, 0.32, 0.05, 0.9, 'lowpass', 400, 90, 0.5, 'brown');         // rumble
+  rattle(ac, dest, t0 + 0.1, 0.3, 0.9, 1400, 1.2, 0.3);                                     // rubble
+  return 1.25;
+}
+
+/** A zombie clawing its way out of the ground. */
+function buildSpawnDirt(ac, dest, t0) {
+  noiseHit(ac, dest, t0, 0.6, 0.06, 0.4, 'lowpass', 520, 200, 0.6, 'pink');
+  rattle(ac, dest, t0 + 0.03, 0.3, 0.4, 1500, 1, 0.35);                                     // pebbles
+  return 0.5;
+}
+
+/** Bullet into flesh. */
+function buildHit(ac, dest, t0, p) {
+  const k = p.pitch || 1;
+  toneHit(ac, dest, t0, 0.5, 0.002, 0.08, 'sine', 200 * k, 90, 0.05);                       // body thud
+  noiseHit(ac, dest, t0, 0.7, 0.001, 0.07, 'lowpass', 2200 * k, 700, 0.7, 'white');         // slap
+  noiseHit(ac, dest, t0 + 0.01, 0.3, 0.005, 0.09, 'bandpass', 2400, 900, 2, 'white');       // wet
+  return 0.13;
+}
+
+/** Sharper and brighter than a body hit: skull crack plus splatter. */
+function buildHeadshot(ac, dest, t0, p) {
+  const k = p.pitch || 1;
+  noiseHit(ac, dest, t0, 0.8, 0.0005, 0.035, 'bandpass', 4200, 0, 0.8, 'white');            // crack
+  toneHit(ac, dest, t0, 0.34, 0.001, 0.06, 'triangle', 1150 * k, 420, 0.04);                // pop
+  toneHit(ac, dest, t0, 0.27, 0.001, 0.07, 'sine', 210, 90, 0.05);                          // weight
+  noiseHit(ac, dest, t0 + 0.02, 0.24, 0.004, 0.13, 'bandpass', 1700, 600, 1.6, 'white');    // splatter
+  return 0.19;
+}
+
+/** Subtle two-note confirmation; brighter for a headshot kill. */
+function buildKillConfirm(ac, dest, t0, p) {
+  const f = p.headshot ? 1318.5 : 880;
+  toneHit(ac, dest, t0, 0.3, 0.001, 0.05, 'triangle', 240, 150, 0.04);
+  toneHit(ac, dest, t0, 0.5, 0.002, 0.09, 'sine', f, 0, 0);
+  toneHit(ac, dest, t0 + 0.05, 0.42, 0.002, 0.14, 'sine', f * 1.335, 0, 0);
+  return 0.22;
+}
+
+function buildSpit(ac, dest, t0) {
+  noiseHit(ac, dest, t0, 0.5, 0.03, 0.06, 'bandpass', 700, 1100, 2.5, 'white');             // throat
+  noiseHit(ac, dest, t0 + 0.07, 0.8, 0.004, 0.1, 'bandpass', 1300, 3200, 1.4, 'white');     // spit
+  toneHit(ac, dest, t0 + 0.07, 0.3, 0.004, 0.08, 'sine', 420, 180, 0.07);
+  return 0.2;
+}
+
+function buildAcidSplash(ac, dest, t0) {
+  noiseHit(ac, dest, t0, 0.7, 0.002, 0.1, 'lowpass', 2200, 500, 0.7, 'white');              // splat
+  toneHit(ac, dest, t0, 0.3, 0.002, 0.07, 'sine', 260, 120, 0.06);
+  rattle(ac, dest, t0 + 0.04, 0.35, 0.95, 5200, 0.9, 0.6);                                  // sizzle
+  return 1.03;
+}
+
+// ---- player -----------------------------------------------------------------------------
+
+/** Body blow plus a short grunt. p.hard 0..1 scales the impact. */
+function buildHurt(ac, dest, t0, p) {
+  const hard = 0.6 + 0.4 * (p.hard || 0);
+  toneHit(ac, dest, t0, 0.8 * hard, 0.002, 0.14, 'sine', 120, 46, 0.09);
+  noiseHit(ac, dest, t0, 0.5 * hard, 0.001, 0.08, 'lowpass', 900, 300, 0.7, 'white');
+  return 0.02 + vocal(ac, dest, t0 + 0.02, HUMAN_GRUNT, p.pitch || 1, 1);
+}
+
+/** Acid on skin: sizzle and a wince. */
+function buildAcidBurn(ac, dest, t0, p) {
+  rattle(ac, dest, t0, 0.5, 0.4, 4600, 0.9, 0.7);
+  noiseHit(ac, dest, t0, 0.25, 0.01, 0.25, 'highpass', 3500, 0, 0.7, 'white');
+  return Math.max(0.42, 0.04 + vocal(ac, dest, t0 + 0.04, HUMAN_GRUNT, (p.pitch || 1) * 1.15, 0.8));
+}
+
+function buildHeal(ac, dest, t0) {
+  toneHit(ac, dest, t0, 0.4, 0.03, 0.3, 'sine', 523.25, 0, 0);
+  toneHit(ac, dest, t0 + 0.1, 0.4, 0.03, 0.4, 'sine', 783.99, 0, 0);
+  noiseHit(ac, dest, t0, 0.06, 0.12, 0.3, 'bandpass', 3000, 0, 1, 'white');                 // breath of relief
+  return 0.55;
+}
+
+/** The hit that kills: heavy blow and a falling, fading groan. */
+function buildPlayerDeath(ac, dest, t0) {
+  const out = mkGain(ac, 0.8);                               // blow and groan overlap: leave headroom
+  out.connect(dest);
+  toneHit(ac, out, t0, 0.7, 0.004, 0.9, 'sine', 92, 30, 0.6);
+  noiseHit(ac, out, t0, 0.4, 0.002, 0.25, 'lowpass', 1000, 200, 0.7, 'white');
+  return 0.05 + vocal(ac, out, t0 + 0.05, HUMAN_GRUNT, 0.82, 4.2);
+}
+
+/** Lub-dub. p.level 0..1, p.tight 0..1 (1 = beats close together at a racing pulse). */
+function buildHeartbeat(ac, dest, t0, p) {
+  const level = p.level || 1;
+  const gap = lerp(0.17, 0.115, p.tight || 0);
+  // Each beat = a low thump plus an octave knock, so it still reads on small speakers.
+  toneHit(ac, dest, t0, 0.6 * level, 0.008, 0.12, 'triangle', 98, 52, 0.08);
+  toneHit(ac, dest, t0, 0.42 * level, 0.006, 0.08, 'sine', 230, 125, 0.06);
+  toneHit(ac, dest, t0 + gap, 0.42 * level, 0.008, 0.11, 'triangle', 112, 60, 0.07);
+  toneHit(ac, dest, t0 + gap, 0.3 * level, 0.006, 0.07, 'sine', 260, 140, 0.05);
+  return gap + 0.14;
+}
+
+/** Boot on packed dirt. p.sprint makes it heavier. */
+function buildStep(ac, dest, t0, p) {
+  const k = p.pitch || 1;
+  const w = p.sprint ? 1.3 : 1;
+  toneHit(ac, dest, t0, 0.36 * w, 0.003, 0.05 * w, 'sine', 115 * k, 60, 0.04);              // heel
+  noiseHit(ac, dest, t0, 0.58 * w, 0.002, 0.055 * w, 'lowpass', 1200 * k, 400, 0.7, 'pink'); // sole
+  noiseHit(ac, dest, t0 + 0.012, 0.24, 0.004, 0.045, 'bandpass', 2700 * k, 0, 1.2, 'white'); // grit
+  return 0.1;
+}
+
+function buildJump(ac, dest, t0) {
+  toneHit(ac, dest, t0, 0.35, 0.003, 0.05, 'sine', 120, 70, 0.04);                          // push-off
+  noiseHit(ac, dest, t0, 0.3, 0.04, 0.12, 'bandpass', 500, 1300, 1, 'white');               // cloth
+  return 0.19;
+}
+
+/** p.force 0..1 from the landing speed. */
+function buildLand(ac, dest, t0, p) {
+  const f = 0.5 + 0.5 * (p.force || 0);
+  toneHit(ac, dest, t0, 0.6 * f, 0.003, 0.11, 'sine', 115, 50, 0.07);
+  noiseHit(ac, dest, t0, 0.8 * f, 0.002, 0.09, 'lowpass', 1200, 350, 0.7, 'pink');
+  noiseHit(ac, dest, t0 + 0.015, 0.25 * f, 0.004, 0.06, 'bandpass', 2500, 0, 1.2, 'white');
+  return 0.15;
+}
+
+// ---- pickups, power-ups, interface ------------------------------------------------------
+
+const PICKUP_TUNES = {
+  ammo:     { type: 'triangle', level: 0.42, step: 0.07,  notes: [659.26, 987.77] },
+  health:   { type: 'sine',     level: 0.45, step: 0.08,  notes: [523.25, 659.26, 783.99] },
+  grenade:  { type: 'triangle', level: 0.42, step: 0.085, notes: [329.63, 493.88] },
+  double:   { type: 'sawtooth', level: 0.22, step: 0.055, notes: [440.0, 554.37, 659.26, 880.0] },
+  infinite: { type: 'square',   level: 0.18, step: 0.055, notes: [392.0, 523.25, 587.33, 783.99] },
+  crate:    { type: 'triangle', level: 0.42, step: 0.09,  notes: [293.66, 440.0, 587.33, 880.0] },
+};
+
+/** Short ascending blips, a different tune and timbre for each p.kind. */
+function buildPickup(ac, dest, t0, p) {
+  const tune = PICKUP_TUNES[p.kind] || PICKUP_TUNES.ammo;
+  const notes = tune.notes;
+  let t = t0;
+  if (p.kind === 'ammo' || p.kind === 'grenade') {            // rounds / a metal body knocking together
+    click(ac, dest, t0, 0.35, p.kind === 'ammo' ? 2600 : 3800, 0.03);
+    t += 0.03;
+  } else if (p.kind === 'crate') {                            // lid thumped open
+    toneHit(ac, dest, t0, 0.6, 0.003, 0.12, 'triangle', 190, 85, 0.08);
+    noiseHit(ac, dest, t0, 0.3, 0.002, 0.06, 'bandpass', 900, 0, 1.2, 'white');
+    t += 0.05;
+  }
+  const soften = mkFilter(ac, 'lowpass', 3600, 0.5);          // takes the edge off the saw/square tunes
+  soften.connect(dest);
+  const last = notes.length - 1;
+  for (let i = 0; i <= last; i++) {
+    toneHit(ac, soften, t + i * tune.step, tune.level, 0.004, i === last ? 0.32 : 0.13, tune.type, notes[i], 0, 0);
+  }
+  toneHit(ac, dest, t + last * tune.step, 0.12, 0.004, 0.26, 'sine', notes[last] * 2, 0, 0);   // sparkle
+  return t - t0 + last * tune.step + 0.36;
+}
+
+/** Loot dropping to the ground nearby. */
+function buildDrop(ac, dest, t0) {
+  toneHit(ac, dest, t0, 0.5, 0.003, 0.08, 'sine', 700, 1150, 0.06);
+  return 0.11;
+}
+
+/** Supply crate: heavy wooden landing, then two beacon pings. */
+function buildCrateDrop(ac, dest, t0) {
+  toneHit(ac, dest, t0, 0.8, 0.003, 0.3, 'sine', 85, 38, 0.2);
+  noiseHit(ac, dest, t0, 0.5, 0.002, 0.12, 'bandpass', 700, 300, 1, 'white');
+  toneHit(ac, dest, t0 + 0.3, 0.25, 0.005, 0.16, 'sine', 1567.98, 0, 0);
+  toneHit(ac, dest, t0 + 0.52, 0.25, 0.005, 0.26, 'sine', 1567.98, 0, 0);
+  return 0.82;
+}
+
+/** Power-up shimmer: staggered bright partials. p.kind: 'double' | 'infinite'. */
+function buildPowerStart(ac, dest, t0, p) {
+  const base = p.kind === 'infinite' ? 783.99 : 880;
+  const ratios = p.kind === 'infinite' ? POWER_RATIOS_INFINITE : POWER_RATIOS_DOUBLE;
+  for (let i = 0; i < ratios.length; i++) {
+    toneHit(ac, dest, t0 + i * 0.055, 0.2 - i * 0.02, 0.03, 0.5, 'sine', base * ratios[i], 0, 0);
+  }
+  noiseHit(ac, dest, t0, 0.07, 0.25, 0.45, 'highpass', 5000, 0, 0.7, 'white');
+  return 0.86;
+}
+const POWER_RATIOS_DOUBLE = [1, 1.5, 2, 2.5, 3, 4];
+const POWER_RATIOS_INFINITE = [1, 1.335, 2, 2.67, 3, 4];
+
+/** Power-up running out: descending notes that dull as they fall. */
+function buildPowerEnd(ac, dest, t0) {
+  const dull = mkFilter(ac, 'lowpass', 4000, 0.5);
+  glide(dull.frequency, t0, 4000, 500, 0.6);
+  dull.connect(dest);
+  toneHit(ac, dull, t0, 0.4, 0.004, 0.16, 'triangle', 880.0, 0, 0);
+  toneHit(ac, dull, t0 + 0.09, 0.4, 0.004, 0.16, 'triangle', 659.26, 0, 0);
+  toneHit(ac, dull, t0 + 0.18, 0.4, 0.004, 0.18, 'triangle', 523.25, 0, 0);
+  toneHit(ac, dull, t0 + 0.27, 0.45, 0.004, 0.36, 'triangle', 392.0, 0, 0);
+  return 0.66;
+}
+
+/** Ominous low brass-like swell; the boss wave adds a tritone and a second drum hit. */
+function buildWaveStart(ac, dest, t0, p) {
+  const boss = !!p.boss;
+  const root = boss ? 55.0 : 73.42;
+  const len = boss ? 3.4 : 2.6;
+  const end = t0 + len + 0.05;
+  // The filter opens with the swell, the way brass brightens as it gets louder.
+  const brass = mkFilter(ac, 'lowpass', 180, 1.2);
+  brass.frequency.setValueAtTime(180, t0);
+  brass.frequency.linearRampToValueAtTime(boss ? 2000 : 1600, t0 + 0.9);
+  brass.frequency.setTargetAtTime(240, t0 + 1.3, (len - 1.3) / 3);
+  const env = mkGain(ac, 0);
+  swell(env.gain, t0, 0.55, 0.9, 0.4, len - 1.3);
+  brass.connect(env);
+  env.connect(dest);
+  const ratios = boss ? BRASS_RATIOS_BOSS : BRASS_RATIOS;
+  for (let i = 0; i < ratios.length; i++) {
+    const osc = mkOsc(ac, 'sawtooth', root * ratios[i], t0, end);
+    osc.detune.value = (i % 2 === 0 ? -8 : 7) + i;
+    const level = mkGain(ac, 0.5 / (1 + i * 0.35));
+    osc.connect(level);
+    level.connect(brass);
+  }
+  toneHit(ac, dest, t0, 0.6, 0.004, 0.8, 'sine', root * 1.5, root * 0.75, 0.25);            // drum
+  if (boss) toneHit(ac, dest, t0 + 0.55, 0.6, 0.004, 0.9, 'sine', root * 1.5, root * 0.75, 0.25);
+  return len + 0.05;
+}
+const BRASS_RATIOS = [1, 1.002, 1.5, 2];
+const BRASS_RATIOS_BOSS = [1, 1.002, 1.4142, 2, 2.8284];
+
+/** Relief: D minor resolving to D major with a small bell on top. */
+function buildWaveClear(ac, dest, t0) {
+  padNote(ac, dest, t0, 146.83, 0.22, 0.04, 1.3, 1.1);                                      // bass through both chords
+  padNote(ac, dest, t0, 293.66, 0.16, 0.04, 0.3, 0.3);
+  padNote(ac, dest, t0, 349.23, 0.16, 0.04, 0.3, 0.3);
+  padNote(ac, dest, t0, 440.0, 0.16, 0.04, 0.3, 0.3);
+  const t1 = t0 + 0.5;
+  padNote(ac, dest, t1, 293.66, 0.16, 0.05, 0.6, 1.2);
+  padNote(ac, dest, t1, 369.99, 0.17, 0.05, 0.6, 1.2);
+  padNote(ac, dest, t1, 440.0, 0.16, 0.05, 0.6, 1.2);
+  padNote(ac, dest, t1, 587.33, 0.13, 0.05, 0.6, 1.2);
+  toneHit(ac, dest, t1, 0.16, 0.004, 1.3, 'sine', 1174.66, 0, 0);
+  return 2.4;
+}
+
+/** p.final marks the last second before the wave. */
+function buildCountdown(ac, dest, t0, p) {
+  const f = p.final ? 1046.5 : 783.99;
+  toneHit(ac, dest, t0, 0.5, 0.002, p.final ? 0.28 : 0.1, 'sine', f, 0, 0);
+  toneHit(ac, dest, t0, 0.15, 0.002, 0.06, 'triangle', f * 2, 0, 0);
+  return p.final ? 0.31 : 0.13;
+}
+
+/** Descending drone: everything sags an octave while a minor second grinds against the root. */
+function buildGameOver(ac, dest, t0) {
+  const len = 5.2;
+  const end = t0 + len + 0.05;
+  const dark = mkFilter(ac, 'lowpass', 900, 1);
+  glide(dark.frequency, t0, 1000, 180, len);
+  const env = mkGain(ac, 0);
+  swell(env.gain, t0, 0.5, 0.3, 1.4, len - 1.7);
+  dark.connect(env);
+  env.connect(dest);
+  for (let i = 0; i < GAME_OVER_VOICES.length; i += 3) {
+    const osc = mkOsc(ac, 'sawtooth', GAME_OVER_VOICES[i], t0, end);
+    glide(osc.frequency, t0 + 0.4, GAME_OVER_VOICES[i], GAME_OVER_VOICES[i + 1], len - 0.9);
+    const level = mkGain(ac, GAME_OVER_VOICES[i + 2]);
+    osc.connect(level);
+    level.connect(dark);
+  }
+  const sub = mkOsc(ac, 'sine', 73.42, t0, end);
+  glide(sub.frequency, t0 + 0.4, 73.42, 36.71, len - 0.9);
+  const subLevel = mkGain(ac, 0.45);
+  sub.connect(subLevel);
+  subLevel.connect(env);
+  toneHit(ac, dest, t0, 0.8, 0.004, 1.3, 'sine', 82, 30, 0.7);                              // final blow
+  return len + 0.05;
+}
+// [start Hz, end Hz, level] per voice: D3 pair falling an octave, E♭3 falling a little further.
+const GAME_OVER_VOICES = [146.83, 73.42, 0.4, 147.6, 73.0, 0.4, 155.56, 69.3, 0.3];
+
+function buildUiClick(ac, dest, t0) {
+  toneHit(ac, dest, t0, 0.5, 0.001, 0.03, 'sine', 1400, 1100, 0.025);
+  noiseHit(ac, dest, t0, 0.25, 0.0005, 0.012, 'bandpass', 3200, 0, 2, 'white');
+  return 0.06;
+}
+
+// ---- ambient and music events -----------------------------------------------------------
+
+/** Distant rusty metal groaning in the wind. */
+function buildCreak(ac, dest, t0, p) {
+  const f = 210 * (p.pitch || 1);
+  const dur = 1.7;
+  const end = t0 + dur + 0.3;
+  const curve = new Float32Array(12);
+  let drift = 1;
+  for (let i = 0; i < curve.length; i++) {
+    drift += (Math.random() - 0.5) * 0.09;
+    curve[i] = f * drift;
+  }
+  const src = mkOsc(ac, 'sawtooth', f, t0, end);
+  src.frequency.setValueCurveAtTime(curve, t0, dur);
+  // Stick-slip friction: the metal catches and releases a few times a second.
+  const grip = mkGain(ac, 0.55);
+  const lfo = mkOsc(ac, 'sawtooth', 6 + Math.random() * 5, t0, end);
+  const depth = mkGain(ac, 0.45);
+  lfo.connect(depth);
+  depth.connect(grip.gain);
+  const env = mkGain(ac, 0);
+  swell(env.gain, t0, 3, 0.35, 0.5, 0.85);
+  // Two sharp resonances that the drifting harmonics sweep through.
+  const low = mkFilter(ac, 'bandpass', f * 3.1, 16);
+  const high = mkFilter(ac, 'bandpass', f * 5.4, 22);
+  const highLevel = mkGain(ac, 0.6);
+  src.connect(grip);
+  grip.connect(low);
+  grip.connect(high);
+  low.connect(env);
+  high.connect(highLevel);
+  highLevel.connect(env);
+  env.connect(dest);
+  return dur + 0.3;
+}
+
+/** Music: soft low drum of the slow pulse. p: { f, level }. */
+function buildPulse(ac, dest, t0, p) {
+  toneHit(ac, dest, t0, 0.8 * p.level, 0.004, 0.3, 'triangle', p.f * 2.2, p.f, 0.07);
+  toneHit(ac, dest, t0, 0.3 * p.level, 0.003, 0.12, 'sine', p.f * 4.4, p.f * 2, 0.06);       // skin of the drum
+  noiseHit(ac, dest, t0, 0.14 * p.level, 0.001, 0.03, 'lowpass', 900, 0, 0.6, 'pink');
+  return 0.33;
+}
+
+/** Music: muted bass pluck of the ostinato. p: { f, level }. */
+function buildPluck(ac, dest, t0, p) {
+  const end = t0 + 0.26;
+  const tone = mkFilter(ac, 'lowpass', p.f * 9, 3);
+  glide(tone.frequency, t0, p.f * 9, p.f * 1.6, 0.14);
+  const env = mkGain(ac, 0);
+  perc(env.gain, t0, 0.5 * p.level, 0.004, 0.22);
+  const saw = mkOsc(ac, 'sawtooth', p.f, t0, end);
+  const square = mkOsc(ac, 'square', p.f * 2, t0, end);
+  square.detune.value = 9;
+  const squareLevel = mkGain(ac, 0.25);
+  saw.connect(tone);
+  square.connect(squareLevel);
+  squareLevel.connect(tone);
+  tone.connect(env);
+  env.connect(dest);
+  return 0.26;
+}
+
+/** Music: inharmonic FM bell with a long decay. p: { f, level }. */
+function buildBell(ac, dest, t0, p) {
+  const len = 3.4;
+  const end = t0 + len;
+  const carrier = mkOsc(ac, 'sine', p.f, t0, end);
+  const modulator = mkOsc(ac, 'sine', p.f * 3.51, t0, end);
+  const index = mkGain(ac, 0);
+  perc(index.gain, t0, p.f * 2.2, 0.002, 1.4);               // the clang darkens into a pure tone
+  modulator.connect(index);
+  index.connect(carrier.frequency);
+  const env = mkGain(ac, 0);
+  perc(env.gain, t0, 0.5 * p.level, 0.004, len - 0.05);
+  carrier.connect(env);
+  env.connect(dest);
+  toneHit(ac, dest, t0, 0.12 * p.level, 0.004, 1.2, 'sine', p.f * 2.76, 0, 0);
+  return len;
+}
+
+/** Music: short brass-like stab on the root and its tritone. p: { f }. */
+function buildStab(ac, dest, t0, p) {
+  const end = t0 + 0.75;
+  const brass = mkFilter(ac, 'lowpass', 300, 1.5);
+  brass.frequency.setValueAtTime(300, t0);
+  brass.frequency.linearRampToValueAtTime(1800, t0 + 0.07);
+  brass.frequency.setTargetAtTime(350, t0 + 0.15, 0.12);
+  const env = mkGain(ac, 0);
+  swell(env.gain, t0, 0.45, 0.05, 0.12, 0.5);
+  brass.connect(env);
+  env.connect(dest);
+  for (let i = 0; i < 3; i++) {
+    const osc = mkOsc(ac, 'sawtooth', p.f * (i === 2 ? 1.4142 : 1), t0, end);
+    osc.detune.value = i === 0 ? -9 : 8;
+    const level = mkGain(ac, 0.33);
+    osc.connect(level);
+    level.connect(brass);
+  }
+  return 0.75;
+}
+
+// =========================================================================================
+// Catalogue
+// =========================================================================================
+
+/**
+ * @typedef {object} SoundDef
+ * @property {string} id
+ * @property {(ac: BaseAudioContext, dest: AudioNode, t0: number, p: object) => number} build
+ * @property {'sfx'|'voices'|'ambient'|'music'|'ui'} bus
+ * @property {number} gain     mix level
+ * @property {number} prio     when the voice cap is reached, lower numbers are dropped / stolen first
+ * @property {number} gap      minimum seconds between two triggers (rate limit)
+ * @property {number} reverb   send level into the shared reverb
+ * @property {number} near     spatial sounds: full level inside this distance (metres) …
+ * @property {number} far      … inaudible beyond this one (0 = not spatial)
+ * @property {number} floor    spatial gain never falls below this (feedback the player must hear)
+ * @property {number} group    GROUP_SHOT | GROUP_ZOMBIE | GROUP_MUSIC
+ * @property {boolean} keep    survives the stop-everything of a restart (interface clicks)
+ * @property {object[]} demos  representative params; demos[0] is used when none are given
+ */
+
+function sound(build, bus, gain, prio, opts) {
+  return {
+    id: '', index: 0, build, bus, gain, prio,
+    gap: 0, reverb: 0, near: 0, far: 0, floor: 0, group: GROUP_SHOT, keep: false, demos: [EMPTY],
+    ...opts,
+  };
+}
+
+const TYPE_DEMOS = (mode) => Object.keys(VOICES).map((type) => ({ voice: VOICES[type][mode], pitch: 1, len: 1 }));
+
+/** @type {Record<string, SoundDef>} */
+export const SOUNDS = {
+  // weapons
+  pistol:        sound(buildPistol, 'sfx', 0.88, 9, { gap: 0.03, reverb: 0.7 }),
+  shotgun:       sound(buildShotgun, 'sfx', 0.94, 9, { gap: 0.05, reverb: 0.8 }),
+  rifle:         sound(buildRifle, 'sfx', 0.92, 9, { gap: 0.03, reverb: 0.5 }),
+  dryFire:       sound(buildDryFire, 'sfx', 0.5, 6, { gap: 0.05 }),
+  magOut:        sound(buildMagOut, 'sfx', 0.5, 6),
+  magIn:         sound(buildMagIn, 'sfx', 0.55, 6),
+  rack:          sound(buildRack, 'sfx', 0.55, 6),
+  shell:         sound(buildShell, 'sfx', 0.5, 6),
+  pump:          sound(buildPump, 'sfx', 0.6, 6),
+  switchWeapon:  sound(buildSwitch, 'sfx', 0.45, 5, { gap: 0.08 }),
+  unlock:        sound(buildUnlock, 'ui', 0.55, 7, { gap: 0.2 }),
+  grenadeThrow:  sound(buildGrenadeThrow, 'sfx', 0.5, 6, { gap: 0.1 }),
+  grenadeBounce: sound(buildGrenadeBounce, 'sfx', 0.5, 4, { gap: 0.05, near: 2, far: 40 }),
+  explosion:     sound(buildExplosion, 'sfx', 0.94, 10, {
+    gap: 0.06, reverb: 0.9, near: 7, far: 150, floor: 0.1,
+    demos: [{ size: 1, source: 'grenade' }, { size: 0.86, source: 'barrel' }, { size: 0.66, source: 'exploder' }],
+  }),
+  impact:        sound(buildImpact, 'sfx', 0.3, 1, { gap: 0.07, near: 2, far: 45, demos: [{ pitch: 1 }, { pitch: 1, ricochet: true }] }),
+  barrelHit:     sound(buildBarrelHit, 'sfx', 0.5, 3, { gap: 0.06, reverb: 0.3, near: 3, far: 50 }),
+  // zombies
+  groan:         sound(buildVocal, 'voices', 0.7, 2, { gap: 0.25, reverb: 0.1, near: 2.5, far: 55, group: GROUP_ZOMBIE, demos: TYPE_DEMOS('groan') }),
+  snarl:         sound(buildVocal, 'voices', 0.8, 5, { gap: 0.1, reverb: 0.08, near: 3, far: 45, floor: 0.25, group: GROUP_ZOMBIE, demos: TYPE_DEMOS('snarl') }),
+  deathCry:      sound(buildVocal, 'voices', 0.65, 3, { gap: 0.1, reverb: 0.1, near: 3, far: 45, group: GROUP_ZOMBIE, demos: TYPE_DEMOS('death') }),
+  fuse:          sound(buildFuse, 'voices', 0.8, 7, { gap: 0.1, near: 4, far: 50, floor: 0.3, group: GROUP_ZOMBIE, demos: [{ dur: 0.55 }] }),
+  bossRoar:      sound(buildVocal, 'voices', 0.9, 10, { gap: 0.5, reverb: 0.3, near: 10, far: 160, floor: 0.55, group: GROUP_ZOMBIE, demos: [{ voice: VOICES.boss.groan, pitch: 1, len: 1.1 }] }),
+  bossTelegraph: sound(buildTelegraph, 'voices', 0.85, 9, {
+    gap: 0.2, reverb: 0.2, near: 8, far: 120, floor: 0.45, group: GROUP_ZOMBIE,
+    demos: [{ kind: 'charge', dur: 0.9 }, { kind: 'slam', dur: 0.75 }],
+  }),
+  bossSlam:      sound(buildSlam, 'sfx', 0.88, 10, { gap: 0.2, reverb: 0.8, near: 8, far: 140, floor: 0.4 }),
+  spawnDirt:     sound(buildSpawnDirt, 'sfx', 0.4, 1, { gap: 0.12, near: 3, far: 40 }),
+  hit:           sound(buildHit, 'sfx', 0.5, 4, { gap: 0.045, near: 4, far: 60, floor: 0.35 }),
+  headshot:      sound(buildHeadshot, 'sfx', 0.75, 6, { gap: 0.05, reverb: 0.3, near: 4, far: 70, floor: 0.5 }),
+  killConfirm:   sound(buildKillConfirm, 'ui', 0.26, 5, { gap: 0.07, demos: [{ headshot: false }, { headshot: true }] }),
+  spit:          sound(buildSpit, 'sfx', 0.5, 4, { gap: 0.1, near: 4, far: 45 }),
+  acidSplash:    sound(buildAcidSplash, 'sfx', 0.5, 4, { gap: 0.1, near: 3, far: 40 }),
+  // player
+  hurt:          sound(buildHurt, 'ui', 0.6, 8, { gap: 0.12, demos: [{ hard: 0.5, pitch: 1 }] }),
+  acidBurn:      sound(buildAcidBurn, 'ui', 0.5, 7, { gap: 0.15 }),
+  heal:          sound(buildHeal, 'ui', 0.3, 4, { gap: 0.3 }),
+  playerDeath:   sound(buildPlayerDeath, 'ui', 0.94, 10),
+  heartbeat:     sound(buildHeartbeat, 'ui', 0.6, 7, { gap: 0.2, demos: [{ level: 1, tight: 0.5 }] }),
+  step:          sound(buildStep, 'sfx', 0.36, 2, { gap: 0.08, demos: [{ pitch: 1, sprint: false }, { pitch: 1, sprint: true }] }),
+  jump:          sound(buildJump, 'sfx', 0.3, 2, { gap: 0.1 }),
+  land:          sound(buildLand, 'sfx', 0.5, 3, { gap: 0.1, demos: [{ force: 0.6 }] }),
+  // pickups, power-ups, interface
+  pickup:        sound(buildPickup, 'ui', 0.42, 6, { gap: 0.05, demos: Object.keys(PICKUP_TUNES).map((kind) => ({ kind })) }),
+  drop:          sound(buildDrop, 'sfx', 0.25, 1, { gap: 0.1, near: 2, far: 30 }),
+  crateDrop:     sound(buildCrateDrop, 'sfx', 0.5, 5, { reverb: 0.6, near: 10, far: 150, floor: 0.3 }),
+  powerStart:    sound(buildPowerStart, 'ui', 0.42, 6, { gap: 0.2, demos: [{ kind: 'double' }, { kind: 'infinite' }] }),
+  powerEnd:      sound(buildPowerEnd, 'ui', 0.42, 6, { gap: 0.2 }),
+  waveStart:     sound(buildWaveStart, 'music', 0.9, 9, { reverb: 0.25, demos: [{ boss: false }, { boss: true }] }),
+  waveClear:     sound(buildWaveClear, 'music', 0.75, 9, { reverb: 0.3 }),
+  countdown:     sound(buildCountdown, 'ui', 0.38, 7, { demos: [{ final: false }, { final: true }] }),
+  gameOver:      sound(buildGameOver, 'music', 0.9, 10, { reverb: 0.3 }),
+  uiClick:       sound(buildUiClick, 'ui', 0.35, 8, { gap: 0.05, keep: true }),
+  // ambient and music events
+  creak:         sound(buildCreak, 'ambient', 0.3, 1, { reverb: 0.6 }),
+  pulse:         sound(buildPulse, 'music', 0.24, 5, { group: GROUP_MUSIC, demos: [{ f: 73.42, level: 1 }] }),
+  pluck:         sound(buildPluck, 'music', 0.27, 5, { group: GROUP_MUSIC, demos: [{ f: 73.42, level: 1 }] }),
+  bell:          sound(buildBell, 'music', 0.14, 5, { reverb: 0.5, group: GROUP_MUSIC, demos: [{ f: 587.33, level: 1 }] }),
+  stab:          sound(buildStab, 'music', 0.4, 5, { reverb: 0.25, group: GROUP_MUSIC, demos: [{ f: 146.83 }] }),
+};
+
+const SOUND_COUNT = (() => {
+  let n = 0;
+  for (const id in SOUNDS) {
+    SOUNDS[id].id = id;
+    SOUNDS[id].index = n++;
+  }
+  return n;
+})();
+
+const S = SOUNDS;
+
+// =========================================================================================
+// Ambient bed: wind with slow gusts, a distant drone, and the murmur of the horde
+// =========================================================================================
+
+/**
+ * Starts the looping night ambience into `dest`. Everything is modulated by audio-rate LFO
+ * nodes, so nothing needs per-frame attention.
+ * @returns {{ setHorde(level: number): void, stop(): void }}
+ */
+export function createAmbientBed(ac, dest) {
+  const nodes = [];
+  const t = ac.currentTime;
+  let murmurGain = null;
+  let murmurLevel = 0;
+
+  const outer = sink;
+  sink = nodes;
+  try {
+    const lfo = (rate) => mkOsc(ac, 'sine', rate, t, 0);
+    const drive = (source, amount, param) => {
+      const depth = mkGain(ac, amount);
+      source.connect(depth);
+      depth.connect(param);
+    };
+    // Two LFOs at unrelated rates: their sum never quite repeats, which reads as gusts.
+    const gustA = lfo(0.071);
+    const gustB = lfo(0.113);
+    const drift = lfo(0.047);
+
+    // wind body
+    const wind = mkNoise(ac, 'pink', t, 0);
+    const body = mkFilter(ac, 'bandpass', 430, 0.5);
+    const bodyGain = mkGain(ac, 0.16);
+    drive(gustA, 150, body.frequency);
+    drive(gustB, 90, body.frequency);
+    drive(gustA, 0.075, bodyGain.gain);
+    drive(gustB, 0.05, bodyGain.gain);
+    wind.connect(body);
+    body.connect(bodyGain);
+    bodyGain.connect(dest);
+
+    // thin whistle that only shows in the stronger gusts
+    const whistle = mkFilter(ac, 'bandpass', 1150, 9);
+    const whistleGain = mkGain(ac, 0.03);
+    drive(drift, 260, whistle.frequency);
+    drive(gustB, 0.025, whistleGain.gain);
+    wind.connect(whistle);
+    whistle.connect(whistleGain);
+    whistleGain.connect(dest);
+
+    // low rumble of the open night
+    const rumble = mkNoise(ac, 'brown', t, 0);
+    const rumbleLow = mkFilter(ac, 'lowpass', 130, 0.5);
+    const rumbleGain = mkGain(ac, 0.1);
+    rumble.connect(rumbleLow);
+    rumbleLow.connect(rumbleGain);
+    rumbleGain.connect(dest);
+
+    // distant drone: two sines a fraction of a hertz apart beat slowly against each other
+    const droneGain = mkGain(ac, 0.02);
+    mkOsc(ac, 'sine', 55, t, 0).connect(droneGain);
+    mkOsc(ac, 'sine', 55.6, t, 0).connect(droneGain);
+    mkOsc(ac, 'triangle', 82.6, t, 0).connect(droneGain);
+    drive(drift, 0.008, droneGain.gain);
+    droneGain.connect(dest);
+
+    // horde murmur: noise through two wandering vowel formants, raised with the size of the horde
+    murmurGain = mkGain(ac, 0);
+    const formantA = mkFilter(ac, 'bandpass', 270, 5);
+    const formantB = mkFilter(ac, 'bandpass', 640, 6);
+    drive(gustB, 45, formantA.frequency);
+    drive(drift, 120, formantB.frequency);
+    const formantBGain = mkGain(ac, 0.6);
+    rumble.connect(formantA);
+    rumble.connect(formantB);
+    formantA.connect(murmurGain);
+    formantB.connect(formantBGain);
+    formantBGain.connect(murmurGain);
+    murmurGain.connect(dest);
+  } finally {
+    sink = outer;
+  }
+
+  return {
+    /** level 0..1: how much of the arena is filled with zombies. */
+    setHorde(level) {
+      if (Math.abs(level - murmurLevel) < 0.03) return;
+      murmurLevel = level;
+      murmurGain.gain.setTargetAtTime(level * 0.9, ac.currentTime, 0.6);
+    },
+    stop() {
+      stopNodes(nodes);
+    },
+  };
+}
+
+function stopNodes(nodes) {
+  for (let i = 0; i < nodes.length; i++) {
+    const node = nodes[i];
+    if (node.stop) {
+      try { node.stop(); } catch { /* already stopped */ }
+    }
+    node.disconnect();
+  }
+  nodes.length = 0;
+}
+
+// =========================================================================================
+// Music bed: generative low tension in D (phrygian colour), three tiers that cross-fade
+// =========================================================================================
+
+const D2 = 73.42;
+const WAVE_NOTES = [D2, D2, 87.31, D2, D2, 77.78, D2, 65.41];             // off-beat plucks, one per beat
+const BOSS_NOTES = [D2, D2, 87.31, D2, 103.83, D2, 98.0, 77.78];          // eighth-note ostinato (tritone on 5)
+const BELL_NOTES = [587.33, 698.46, 880.0, 622.25, 830.61, 554.37, 1174.66, 466.16];
+const PULSE_ACCENTS = [1, 0.55, 0.8, 0.55];
+
+/**
+ * beat: seconds per scheduler step (an eighth note). drone/pad/cluster: layer levels.
+ * cutoff + open × intensity: the drone's low-pass. bells: [min, max] seconds between bell tones.
+ */
+const TIERS = {
+  calm: { beat: 0.5,          drone: 0.42, cutoff: 260, open: 0,   pad: 0.75, cluster: 0,    bells: [7, 15] },
+  wave: { beat: 60 / 76 / 2,  drone: 0.52, cutoff: 320, open: 500, pad: 0.26, cluster: 0.75, bells: [5, 11] },
+  boss: { beat: 60 / 132 / 2, drone: 0.68, cutoff: 750, open: 300, pad: 0,    cluster: 0.75, bells: [0, 0] },
+  over: { beat: 0.5,          drone: 0.52, cutoff: 180, open: 0,   pad: 0.19, cluster: 0,    bells: [9, 17] },
+};
+
+/**
+ * Starts the music layers into `dest`.
+ * @param {(def: SoundDef, t0: number, params: object) => void} [playNote]  how scheduled notes are
+ *   played; the live system passes its voice manager, the default renders straight into `dest`.
+ * @returns {{ setTier(name: string, instant?: boolean): void, setIntensity(x: number): void,
+ *             advance(horizon: number): void, stop(): void }}
+ */
+export function createMusicBed(ac, dest, playNote) {
+  const nodes = [];
+  const t = ac.currentTime;
+  const emit = playNote || ((def, t0, params) => {
+    const level = ac.createGain();
+    level.gain.value = def.gain;
+    level.connect(dest);
+    def.build(ac, level, t0, params);
+  });
+  let droneGain = null;
+  let droneTone = null;
+  let padGain = null;
+  let clusterGain = null;
+
+  const outer = sink;
+  sink = nodes;
+  try {
+    const voice = (type, freq, detune, level, target) => {
+      const osc = mkOsc(ac, type, freq, t, 0);
+      osc.detune.value = detune;
+      const gain = mkGain(ac, level);
+      osc.connect(gain);
+      gain.connect(target);
+      return gain;
+    };
+    const lfo = (rate, amount, param) => {
+      const depth = mkGain(ac, amount);
+      mkOsc(ac, 'sine', rate, t, 0).connect(depth);
+      depth.connect(param);
+    };
+
+    // drone: detuned saws on D2 with an octave, a fifth and a sub, behind a slowly breathing low-pass
+    droneTone = mkFilter(ac, 'lowpass', 190, 0.9);
+    droneGain = mkGain(ac, 0);
+    droneTone.connect(droneGain);
+    droneGain.connect(dest);
+    voice('sawtooth', D2, -6, 0.1, droneTone);
+    voice('sawtooth', D2, 7, 0.1, droneTone);
+    voice('sawtooth', D2 * 2, -4, 0.035, droneTone);
+    voice('triangle', D2 * 1.5, 2, 0.06, droneTone);
+    voice('sine', D2 / 2, 0, 0.05, droneTone);
+    lfo(0.06, 45, droneTone.frequency);
+
+    // pad: D minor add 9, each note with its own slow tremolo so the chord shimmers
+    const padTone = mkFilter(ac, 'lowpass', 1300, 0.5);
+    padGain = mkGain(ac, 0);
+    padTone.connect(padGain);
+    padGain.connect(dest);
+    lfo(0.11, 0.012, voice('sine', 293.66, 0, 0.02, padTone).gain);
+    lfo(0.16, 0.01, voice('sine', 349.23, 4, 0.017, padTone).gain);
+    lfo(0.21, 0.01, voice('triangle', 440.0, -3, 0.015, padTone).gain);
+    lfo(0.09, 0.007, voice('sine', 659.25, 5, 0.01, padTone).gain);
+
+    // tension cluster: A4 against B♭4 and E♭5, band-passed, with a nervous tremolo
+    const clusterTone = mkFilter(ac, 'bandpass', 1500, 0.9);
+    const tremolo = mkGain(ac, 0.65);
+    clusterGain = mkGain(ac, 0);
+    clusterTone.connect(tremolo);
+    tremolo.connect(clusterGain);
+    clusterGain.connect(dest);
+    lfo(5.3, 0.35, tremolo.gain);
+    voice('sawtooth', 440.0, -5, 0.035, clusterTone);
+    voice('sawtooth', 466.16, 6, 0.035, clusterTone);
+    voice('sawtooth', 622.25, 0, 0.025, clusterTone);
+  } finally {
+    sink = outer;
+  }
+
+  let tier = '';
+  let intensity = 0;
+  let applied = -1;                    // intensity last written to the graph
+  let step = 0;
+  let nextStep = t + 0.1;
+  let nextBell = t + 3 + Math.random() * 5;
+  const note = { f: 0, level: 0 };     // scratch params: builders read them synchronously
+
+  function fade(param, value, seconds) {
+    const now = ac.currentTime;
+    if (seconds > 0) param.setTargetAtTime(value, now, seconds);
+    else param.setValueAtTime(value, now);
+  }
+
+  function apply(seconds) {
+    const T = TIERS[tier];
+    const i = tier === 'boss' ? Math.max(intensity, 0.85) : intensity;
+    applied = intensity;
+    fade(droneGain.gain, T.drone, seconds);
+    fade(droneTone.frequency, T.cutoff + T.open * i, seconds);
+    fade(padGain.gain, T.pad, seconds);
+    fade(clusterGain.gain, T.cluster * smoothstep(0.4, 1, i), seconds);
+  }
+
+  function play(def, time, f, level) {
+    note.f = f;
+    note.level = level;
+    emit(def, time, note);
+  }
+
+  function scheduleStep(time) {
+    const i = intensity;
+    if (tier === 'wave') {
+      if ((step & 1) === 0) {
+        play(S.pulse, time, D2, PULSE_ACCENTS[(step >> 1) & 3] * (0.6 + 0.4 * i));
+      } else if (i > 0.3) {
+        play(S.pluck, time, WAVE_NOTES[(step >> 1) & 7], 0.35 + 0.65 * clamp01((i - 0.3) / 0.5));
+      }
+    } else if (tier === 'boss') {
+      play(S.pluck, time, BOSS_NOTES[step & 7], (step & 3) === 0 ? 1 : 0.7);
+      if ((step & 1) === 0) play(S.pulse, time, D2, (step & 7) === 0 ? 1 : 0.8);
+      if ((step & 31) === 0) play(S.stab, time, D2 * 2, 1);
+    }
+    const bells = TIERS[tier].bells;
+    if (time >= nextBell && bells[1] > 0) {
+      const f = BELL_NOTES[Math.floor(Math.random() * BELL_NOTES.length)];
+      play(S.bell, time, tier === 'over' ? f / 2 : f, 0.6 + 0.4 * Math.random());
+      nextBell = time + lerp(bells[0], bells[1], Math.random());
+    }
+  }
+
+  return {
+    /** name: 'calm' | 'wave' | 'boss' | 'over'. `instant` skips the cross-fade. */
+    setTier(name, instant) {
+      if (name === tier || !TIERS[name]) return;
+      tier = name;
+      step = 0;                        // patterns restart on their downbeat
+      apply(instant ? 0 : 1.1);
+    },
+    /** 0..1, how hard the current wave presses. Cheap to call every frame. */
+    setIntensity(x) {
+      intensity = x;
+      if (tier && Math.abs(x - applied) > 0.04) apply(0.6);
+    },
+    /** Schedule notes up to `horizon` (audio-clock seconds). */
+    advance(horizon) {
+      if (!tier) return;
+      const now = ac.currentTime;
+      if (nextStep < now) nextStep = now + 0.03;     // fell behind (pause, hidden tab): skip, never burst
+      const beat = TIERS[tier].beat;
+      for (let n = 0; nextStep < horizon && n < 512; n++) {
+        scheduleStep(nextStep);
+        nextStep += beat;
+        step++;
+      }
+    },
+    stop() {
+      stopNodes(nodes);
+    },
+  };
+}
+
+// =========================================================================================
+// Master chain
+// =========================================================================================
+
+const LIMITER_THRESHOLD_DB = -9;
+const LIMITER_RATIO = 14;
+/** Gain after the compressor (which adds its own make-up gain); also see softClipCurve(). */
+const LIMITER_TRIM = 1;
+
+let clipCurve = null;
+
+/**
+ * Transfer curve for the final WaveShaper. The stage before it halves the signal so that
+ * inputs up to ±2 fit the shaper's ±1 domain: linear up to 0.75, then a smooth knee that
+ * approaches (and never exceeds) full scale.
+ */
+function softClipCurve() {
+  if (clipCurve) return clipCurve;
+  const n = 2049;
+  clipCurve = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    const y = ((i / (n - 1)) * 2 - 1) * 2;
+    const a = Math.abs(y);
+    clipCurve[i] = a <= 0.75 ? y : Math.sign(y) * (0.75 + 0.25 * Math.tanh((a - 0.75) / 0.25));
+  }
+  return clipCurve;
+}
+
+/**
+ * master gain → limiter → trim → soft clip → dest.
+ * @returns {{ master: GainNode, limiter: DynamicsCompressorNode }}
+ */
+export function createMasterChain(ac, dest) {
+  const master = ac.createGain();
+  const limiter = ac.createDynamicsCompressor();
+  limiter.threshold.value = LIMITER_THRESHOLD_DB;
+  limiter.knee.value = 6;
+  limiter.ratio.value = LIMITER_RATIO;
+  limiter.attack.value = 0.002;
+  limiter.release.value = 0.13;
+  const trim = ac.createGain();
+  trim.gain.value = LIMITER_TRIM * 0.5;
+  const clip = ac.createWaveShaper();
+  clip.curve = softClipCurve();
+  master.connect(limiter);
+  limiter.connect(trim);
+  trim.connect(clip);
+  clip.connect(dest);
+  return { master, limiter };
+}
+
+// =========================================================================================
+// The audio system
+// =========================================================================================
+
+/** Reload click timelines: fractions of the reload time at which each cue sounds. */
+const RELOAD_CUES = {
+  pistol:  { pitch: 1.2,  at: [0.1, 0.55, 0.84],             cue: ['magOut', 'magIn', 'rack'] },
+  shotgun: { pitch: 0.9,  at: [0.08, 0.27, 0.46, 0.65, 0.85], cue: ['shell', 'shell', 'shell', 'shell', 'pump'] },
+  rifle:   { pitch: 0.85, at: [0.1, 0.52, 0.82],             cue: ['magOut', 'magIn', 'rack'] },
+};
+
+/**
+ * @param {object} ctx  shared game context (see main.js). Reads ctx.events, ctx.camera, ctx.settings,
+ *   ctx.state, ctx.config and — lazily, every frame — ctx.player and ctx.zombies.
+ */
+export function createAudio(ctx) {
+  const events = ctx.events;
+
+  /** @type {AudioContext|null} */
+  let ac = null;
+  let failed = false;            // audio unavailable or shut down: every method is a no-op
+  let errors = 0;
+  let grace = 0;                 // update() calls left for a just-unlocked context to start running
+  let hasPanner = false;
+
+  let master = null;
+  let muffle = null;
+  let reverbIn = null;
+  let ambient = null;
+  let music = null;
+  const buses = { sfx: null, voices: null, ambient: null, music: null, ui: null };
+  /** Gains that fade out while the game is paused: { node, level, rise } (rise = fade-in time constant at boot). */
+  const faders = [];
+
+  // ---- voices ---------------------------------------------------------------------------
+  const voices = [];
+  for (let i = 0; i < POOL_SIZE; i++) {
+    voices.push({ busy: false, dying: false, end: 0, prio: 0, group: 0, keep: false, out: null, nodes: [] });
+  }
+  const live = [0, 0, 0];                               // sounding voices per group (fading ones excluded)
+  const lastAt = new Float64Array(SOUND_COUNT).fill(-1e9);
+  const stats = { voices: 0, nodes: 0, peakVoices: 0, played: 0, dropped: 0, stolen: 0, live };
+  const place = { gain: 1, pan: 0, cutoff: 0, wet: 0 }; // scratch result of locate()
+
+  // ---- game state mirrored from events ----------------------------------------------------
+  let paused = false;
+  let over = false;              // the player died: music sinks to the drone
+  let waveActive = false;
+  let bossWave = false;
+  let hordeLevel = 0;            // smoothed 0..1
+  let beatTimer = 0;
+  let stepSide = 1;
+  let creakTimer = 6 + Math.random() * 10;
+  let muffleAt = 20000;
+  let reloadCues = null;
+  let reloadIndex = 0;
+  let reloadTime = 0;
+  let reloadDur = 0;
+  const beatParams = { level: 1, tight: 0 };            // scratch params for timer-driven sounds
+  const cueParams = { pitch: 1 };
+  const creakParams = { pitch: 1, pan: 0 };
+
+  // ---- failure handling -------------------------------------------------------------------
+
+  function shutdown() {
+    failed = true;
+    const context = ac;
+    ac = null;
+    if (!context) return;
+    try {
+      if (ambient) ambient.stop();
+      if (music) music.stop();
+      for (let i = 0; i < voices.length; i++) if (voices[i].busy) release(voices[i]);
+      const closing = context.close();
+      if (closing && closing.catch) closing.catch(() => {});
+    } catch { /* nothing left to clean up */ }
+  }
+
+  /** An unexpected exception: warn once, and give up on audio if they keep coming. */
+  function report(err) {
+    errors++;
+    if (errors === 1) console.warn('[audio] sound error (audio keeps running)', err);
+    if (errors >= MAX_ERRORS) {
+      console.warn('[audio] too many errors, sound disabled');
+      shutdown();
+    }
+  }
+
+  // ---- graph ------------------------------------------------------------------------------
+
+  function masterLevel() {
+    const s = ctx.settings;
+    if (s && s.muted) return 0;
+    const v = s && typeof s.volume === 'number' ? clamp01(s.volume) : 0.8;
+    return Math.pow(v, 1.5);       // perceptually even slider
+  }
+
+  function boot() {
+    const Ctor = typeof window !== 'undefined' ? (window.AudioContext || window.webkitAudioContext) : null;
+    if (!Ctor) { failed = true; return; }
+    try {
+      ac = new Ctor({ latencyHint: 'interactive' });
+    } catch {
+      ac = new Ctor();
+    }
+    const t = ac.currentTime;
+    hasPanner = typeof ac.createStereoPanner === 'function';
+
+    master = createMasterChain(ac, ac.destination).master;
+    master.gain.value = masterLevel();
+
+    muffle = ac.createBiquadFilter();
+    muffle.type = 'lowpass';
+    muffle.frequency.value = muffleAt;
+    muffle.Q.value = 0.3;
+    muffle.connect(master);
+
+    for (const name in buses) {
+      const bus = ac.createGain();
+      bus.connect(name === 'music' || name === 'ui' ? master : muffle);
+      buses[name] = bus;
+      if (name === 'ui') {
+        bus.gain.value = BUS_LEVEL.ui;
+        continue;
+      }
+      // The beds fade in gently; the rest is simply there.
+      bus.gain.value = 0;
+      faders.push({ node: bus, level: BUS_LEVEL[name], rise: name === 'ambient' || name === 'music' ? 0.9 : 0.03 });
+    }
+
+    reverbIn = ac.createGain();
+    const reverb = ac.createConvolver();
+    reverb.normalize = false;                          // the impulse response is already scaled
+    reverb.buffer = makeImpulseResponse(ac, REVERB_SECONDS);
+    const reverbOut = ac.createGain();
+    reverbOut.gain.value = 0;
+    reverbIn.connect(reverb);
+    reverb.connect(reverbOut);
+    reverbOut.connect(muffle);
+    faders.push({ node: reverbOut, level: REVERB_RETURN, rise: 0.03 });
+
+    ambient = createAmbientBed(ac, buses.ambient);
+    music = createMusicBed(ac, buses.music, playNote);
+    music.setTier(currentTier(false), true);
+    if (!paused) {
+      for (let i = 0; i < faders.length; i++) faders[i].node.gain.setTargetAtTime(faders[i].level, t, faders[i].rise);
+    }
+  }
+
+  /**
+   * Create / resume the AudioContext. Must be called inside a user gesture; safe to call again.
+   * Never throws: without WebAudio the whole system stays silent.
+   */
+  function unlock() {
+    if (failed) return;
+    try {
+      if (!ac) boot();
+      if (ac && ac.state !== 'running') {
+        grace = START_GRACE_FRAMES;
+        const resuming = ac.resume();
+        if (resuming && resuming.catch) resuming.catch(() => {});
+      }
+    } catch (err) {
+      console.warn('[audio] WebAudio unavailable, continuing without sound', err);
+      shutdown();
+    }
+  }
+
+  /** Sounds may be queued while running, or for a moment after unlock() while the context spins up. */
+  function canPlay() {
+    return ac !== null && (ac.state === 'running' || grace > 0);
+  }
+
+  // ---- voice management -------------------------------------------------------------------
+
+  function release(v) {
+    stats.nodes -= v.nodes.length;
+    stopNodes(v.nodes);
+    if (!v.dying) live[v.group]--;
+    v.busy = false;
+    v.dying = false;
+    v.out = null;
+    stats.voices--;
+  }
+
+  /** Fade a voice out quickly; it no longer counts against the caps. */
+  function silence(v, now) {
+    if (v.dying) return;
+    v.dying = true;
+    live[v.group]--;
+    if (v.out) v.out.gain.setTargetAtTime(0, now, 0.012);
+    if (v.end > now + 0.08) v.end = now + 0.08;
+  }
+
+  function sweep(now) {
+    for (let i = 0; i < POOL_SIZE; i++) {
+      const v = voices[i];
+      if (v.busy && now >= v.end) release(v);
+    }
+  }
+
+  /** Free everything at once (the context never ran, so nothing of it was ever heard). */
+  function flush() {
+    for (let i = 0; i < POOL_SIZE; i++) if (voices[i].busy) release(voices[i]);
+  }
+
+  function stopVoices() {
+    if (!ac) return;
+    const now = ac.currentTime;
+    for (let i = 0; i < POOL_SIZE; i++) {
+      const v = voices[i];
+      if (v.busy && !v.keep) silence(v, now);
+    }
+  }
+
+  /**
+   * Make room by silencing the least important sounding voice (of `group`, or of any one-shot
+   * group when group < 0) — but only if it matters less than the newcomer.
+   */
+  function steal(group, prio, now) {
+    let victim = null;
+    for (let i = 0; i < POOL_SIZE; i++) {
+      const v = voices[i];
+      if (!v.busy || v.dying || v.group === GROUP_MUSIC) continue;
+      if (group >= 0 && v.group !== group) continue;
+      if (victim === null || v.prio < victim.prio || (v.prio === victim.prio && v.end < victim.end)) victim = v;
+    }
+    if (victim === null || victim.prio >= prio) return false;
+    silence(victim, now);
+    stats.stolen++;
+    return true;
+  }
+
+  function claim(def, prio, now) {
+    sweep(now);
+    if (def.group === GROUP_MUSIC) {
+      if (live[GROUP_MUSIC] >= MAX_MUSIC_NOTES) return null;
+    } else {
+      if (def.group === GROUP_ZOMBIE && live[GROUP_ZOMBIE] >= MAX_ZOMBIE_VOICES && !steal(GROUP_ZOMBIE, prio, now)) return null;
+      if (live[GROUP_SHOT] + live[GROUP_ZOMBIE] >= MAX_ONE_SHOTS && !steal(-1, prio, now)) return null;
+    }
+    for (let i = 0; i < POOL_SIZE; i++) {
+      const v = voices[i];
+      if (v.busy) continue;
+      v.busy = true;
+      v.prio = prio;
+      v.group = def.group;
+      v.keep = def.keep;
+      live[def.group]++;
+      stats.voices++;
+      if (stats.voices > stats.peakVoices) stats.peakVoices = stats.voices;
+      return v;
+    }
+    return null;
+  }
+
+  /**
+   * Where a world position sits relative to the listener (ctx.camera): writes gain, stereo pan,
+   * low-pass cutoff (0 = none) and wetness into `place`. Returns false when it is out of earshot.
+   */
+  function locate(pos, def) {
+    place.gain = 1;
+    place.pan = 0;
+    place.cutoff = 0;
+    place.wet = 0;
+    const cam = ctx.camera;
+    if (!cam || !pos) return true;
+    const dx = pos.x - cam.position.x;
+    const dy = pos.y - cam.position.y;
+    const dz = pos.z - cam.position.z;
+    const dist = Math.sqrt(dx * dx + dy * dy + dz * dz);
+    if (!(dist >= 0)) return true;                     // NaN somewhere: play it centred rather than not at all
+
+    // Level: full inside `near`, then a steep inverse-like curve that reaches zero at `far`.
+    const x = clamp01((dist - def.near) / (def.far - def.near));
+    let gain = ((1 - x) * (1 - x)) / (1 + 3 * x);
+    if (gain < def.floor) gain = def.floor;
+    if (gain < MIN_AUDIBLE) return false;
+
+    // Direction in the listener's horizontal frame. Yaw 0 looks down −Z, positive yaw turns left.
+    const yaw = cam.rotation.y;
+    const sin = Math.sin(yaw);
+    const cos = Math.cos(yaw);
+    const flat = Math.sqrt(dx * dx + dz * dz);
+    let side = 0;
+    let front = 1;
+    if (flat > 1e-4) {
+      side = (dx * cos - dz * sin) / flat;             // +1 = fully to the right
+      front = (-dx * sin - dz * cos) / flat;           // +1 = straight ahead
+    }
+    const behind = front < 0 ? -front : 0;
+    place.pan = clamp(side * (flat / (flat + 1.5)) * 0.9, -1, 1);   // sources at the listener's feet stay centred
+    place.gain = gain * (1 - 0.18 * behind);
+    // Air absorbs the highs of far sounds; sounds behind the head are a little duller too.
+    const cutoff = 18000 * Math.exp(-dist / 24) * (1 - 0.45 * behind);
+    place.cutoff = cutoff < 12000 ? Math.max(cutoff, 700) : 0;
+    place.wet = x;
+    return true;
+  }
+
+  /**
+   * Start a catalogue sound at audio-clock time `t0`.
+   * @param {SoundDef} def
+   * @param {object|null} params  builder params; `params.pan` (−1..1) offsets the stereo position
+   * @param {{x:number,y:number,z:number}|null} pos  world position for spatial sounds
+   */
+  function launch(def, params, pos, t0) {
+    const now = ac.currentTime;
+    if (now - lastAt[def.index] < def.gap) return;
+    const p = params || def.demos[0];
+    let level = def.gain;
+    let pan = p.pan || 0;
+    let cutoff = 0;
+    let send = def.reverb;
+    let prio = def.prio;
+    if (def.far > 0 && pos) {
+      if (!locate(pos, def)) return;
+      level *= place.gain;
+      pan = clamp(pan + place.pan, -1, 1);
+      cutoff = place.cutoff;
+      send += place.wet * (def.group === GROUP_ZOMBIE ? 0.35 : 0.15);   // distant = more of the space
+      prio += place.gain;                                              // nearer sounds win a contested voice
+    }
+    const v = claim(def, prio, now);
+    if (v === null) { stats.dropped++; return; }
+    lastAt[def.index] = now;
+    stats.played++;
+
+    sink = v.nodes;
+    try {
+      const out = mkGain(ac, level);
+      v.out = out;
+      v.end = t0 + 1;                                  // provisional, in case the builder throws
+      let tail = out;
+      if (pan !== 0 && hasPanner) {
+        tail = keep(ac.createStereoPanner());
+        tail.pan.value = pan;
+        out.connect(tail);
+      }
+      tail.connect(buses[def.bus]);
+      if (send > 0.01) {
+        const sendGain = mkGain(ac, send);
+        out.connect(sendGain);
+        sendGain.connect(reverbIn);
+      }
+      let head = out;
+      if (cutoff > 0) {
+        head = mkFilter(ac, 'lowpass', cutoff, 0.5);
+        head.connect(out);
+      }
+      v.end = t0 + def.build(ac, head, t0, p) + RELEASE_PAD;
+    } finally {
+      sink = null;
+      stats.nodes += v.nodes.length;
+    }
+  }
+
+  function play(def, params, pos, delay) {
+    if (!canPlay()) return;
+    launch(def, params, pos || null, ac.currentTime + START_DELAY + (delay || 0));
+  }
+
+  /** Note player handed to the music bed: notes go through the voice manager like everything else. */
+  function playNote(def, t0, params) {
+    if (canPlay()) launch(def, params, null, t0);
+  }
+
+  // ---- mix state --------------------------------------------------------------------------
+
+  function setPaused(flag) {
+    paused = flag;
+    if (!ac) return;
+    const t = ac.currentTime;
+    for (let i = 0; i < faders.length; i++) {
+      const f = faders[i];
+      f.node.gain.setTargetAtTime(flag ? 0 : f.level, t, flag ? 0.07 : 0.15);
+    }
+  }
+
+  function setMuffle(cutoff) {
+    if (Math.abs(cutoff - muffleAt) < muffleAt * 0.04) return;
+    muffleAt = cutoff;
+    muffle.frequency.setTargetAtTime(cutoff, ac.currentTime, 0.3);
+  }
+
+  function currentTier(bossAlive) {
+    if (over) return 'over';
+    if (!waveActive) return 'calm';
+    return bossAlive ? 'boss' : 'wave';
+  }
+
+  function cancelReload() {
+    reloadCues = null;
+  }
+
+  /** Back to the state of a fresh run / the title screen. Safe at any moment. */
+  function reset() {
+    over = false;
+    waveActive = false;
+    bossWave = false;
+    hordeLevel = 0;
+    beatTimer = 0;
+    cancelReload();
+    stopVoices();
+    setPaused(false);
+  }
+
+  // ---- per-frame --------------------------------------------------------------------------
+
+  function tick(dt) {
+    if (ac.state !== 'running') {
+      // The context did not start (autoplay blocked, tab interrupted). Once the grace period is
+      // over, drop what was queued so it cannot all sound at once when the context finally runs.
+      if (grace > 0 && --grace === 0) flush();
+      return;
+    }
+    grace = 0;
+    const now = ac.currentTime;
+    sweep(now);
+
+    const state = ctx.state;
+    const playing = !!state && state.mode === 'playing';
+    const player = ctx.player;
+    const horde = ctx.zombies;
+
+    // Horde size → music intensity and the distant murmur of the ambience.
+    let count = 0;
+    let bossAlive = false;
+    if (horde) {
+      count = typeof horde.count === 'number' ? horde.count : (horde.list ? horde.list.length : 0);
+      bossAlive = !!horde.boss;
+    }
+    const pressure = waveActive && !over ? clamp01(count / HORDE_FULL + (bossWave ? 0.2 : 0)) : 0;
+    hordeLevel = damp(hordeLevel, pressure, 0.8, dt);
+    music.setTier(currentTier(bossAlive), false);
+    music.setIntensity(hordeLevel);
+    ambient.setHorde(hordeLevel);
+    if (!paused) music.advance(now + MUSIC_LOOKAHEAD);
+
+    // Heartbeat below 30 % health: faster and louder the closer to death.
+    const alive = !player || player.alive !== false;
+    let danger = 0;
+    if (player && alive && playing && player.maxHealth > 0) {
+      const frac = player.health / player.maxHealth;
+      if (frac < LOW_HEALTH) danger = clamp01(1 - frac / LOW_HEALTH);
+    }
+    if (danger > 0) {
+      beatTimer -= dt;
+      if (beatTimer <= 0) {
+        beatTimer = lerp(0.9, 0.42, danger);
+        beatParams.level = 0.55 + 0.45 * danger;
+        beatParams.tight = danger;
+        play(S.heartbeat, beatParams, null, 0);
+      }
+    } else {
+      beatTimer = 0;
+    }
+
+    // The world goes dull when the player is dead, and slightly so when badly hurt.
+    if (over || (playing && !alive)) setMuffle(650);
+    else setMuffle(danger > 0 ? 20000 * Math.pow(0.25, danger) : 20000);
+
+    // Reload clicks follow game time, so pausing or switching weapons mid-reload behaves.
+    if (reloadCues !== null) {
+      reloadTime += dt;
+      while (reloadCues !== null && reloadTime >= reloadCues.at[reloadIndex] * reloadDur) playReloadCue();
+    }
+
+    // Distant metallic creaks at long random intervals.
+    creakTimer -= dt;
+    if (creakTimer <= 0) {
+      creakTimer = 14 + Math.random() * 24;
+      creakParams.pitch = 0.7 + Math.random() * 0.8;
+      creakParams.pan = Math.random() * 1.6 - 0.8;
+      play(S.creak, creakParams, null, 0);
+    }
+  }
+
+  function playReloadCue() {
+    cueParams.pitch = reloadCues.pitch * spreadBy(0.04);
+    play(S[reloadCues.cue[reloadIndex]], cueParams, null, 0);
+    reloadIndex++;
+    if (reloadIndex >= reloadCues.at.length) reloadCues = null;
+  }
+
+  /**
+   * Once per frame, in every game mode. dt may be 0 (paused): timers that follow game time hold
+   * still, while finished voices are still collected.
+   */
+  function update(dt) {
+    if (failed || ac === null) return;
+    try {
+      tick(dt > 0 ? dt : 0);
+    } catch (err) {
+      report(err);
+    }
+  }
+
+  // ---- events -----------------------------------------------------------------------------
+
+  function on(name, handler) {
+    events.on(name, (payload) => {
+      if (failed) return;
+      try {
+        handler(payload || EMPTY);
+      } catch (err) {
+        report(err);
+      }
+    });
+  }
+
+  function uiClick() {
+    unlock();                      // menu events are emitted inside the click: a valid gesture
+    play(S.uiClick, null, null, 0);
+  }
+
+  function zombieType(p) {
+    const type = p.type || (p.zombie && p.zombie.type);
+    return VOICES[type] ? type : 'walker';
+  }
+
+  function zombiePos(p) {
+    return p.position || (p.zombie && p.zombie.pos) || null;
+  }
+
+  // interface and run state
+  on('ui:start', uiClick);
+  on('ui:restart', uiClick);
+  on('ui:resume', uiClick);
+  on('ui:setting', uiClick);
+  on('ui:quit', () => {
+    unlock();
+    reset();
+    play(S.uiClick, null, null, 0);
+  });
+  on('game:start', reset);
+  on('game:pause', () => setPaused(true));
+  on('game:resume', () => setPaused(false));
+  on('game:over', () => {
+    over = true;
+    cancelReload();
+    play(S.gameOver, null, null, 0);
+  });
+  on('settings:change', (p) => {
+    if (ac && (p.key === 'volume' || p.key === 'muted')) master.gain.setTargetAtTime(masterLevel(), ac.currentTime, 0.03);
+  });
+
+  // waves
+  on('wave:start', (p) => {
+    waveActive = true;
+    bossWave = !!p.isBoss;
+    play(S.waveStart, { boss: bossWave }, null, 0);
+  });
+  on('wave:clear', () => {
+    waveActive = false;
+    bossWave = false;
+    play(S.waveClear, null, null, 0.25);
+  });
+  on('wave:countdown', (p) => play(S.countdown, { final: p.seconds <= 1 }, null, 0));
+
+  // weapons
+  on('weapon:fire', (p) => {
+    const id = p.weaponId;
+    if (id === 'shotgun') play(S.shotgun, { pitch: spreadBy(0.03), pan: 0.06 }, null, 0);
+    else if (id === 'rifle') play(S.rifle, { pitch: spreadBy(0.05), pan: 0.06 }, null, 0);
+    else play(S.pistol, { pitch: spreadBy(0.04), pan: 0.06 }, null, 0);
+  });
+  on('weapon:trace', (p) => {
+    if (p.kind === 'world' && p.to) play(S.impact, { pitch: spreadBy(0.25), ricochet: Math.random() < 0.12 }, p.to, 0);
+  });
+  on('weapon:dryfire', () => play(S.dryFire, null, null, 0));
+  on('weapon:reload', (p) => {
+    reloadCues = RELOAD_CUES[p.weaponId] || RELOAD_CUES.pistol;
+    reloadIndex = 0;
+    reloadTime = 0;
+    reloadDur = p.duration > 0 ? p.duration : 1.5;
+  });
+  on('weapon:reloaded', () => {
+    // Frame timing can leave the closing cue unplayed: make sure the reload ends on it.
+    if (reloadCues !== null) {
+      reloadIndex = reloadCues.at.length - 1;
+      playReloadCue();
+    }
+  });
+  on('weapon:switch', () => {
+    cancelReload();
+    play(S.switchWeapon, null, null, 0);
+  });
+  on('weapon:unlock', () => play(S.unlock, null, null, 0.12));
+  on('grenade:throw', () => play(S.grenadeThrow, null, null, 0));
+  on('grenade:bounce', (p) => play(S.grenadeBounce, { pitch: spreadBy(0.12) }, p.position, 0));
+  on('explosion', (p) => {
+    const size = clamp((p.radius || 6) / 7, 0.6, 1.3);
+    play(S.explosion, { size, source: p.source }, p.position, 0);
+  });
+  on('barrel:hit', (p) => play(S.barrelHit, { pitch: spreadBy(0.1) }, p.position, 0));
+
+  // zombies
+  on('zombie:spawn', (p) => play(S.spawnDirt, null, zombiePos(p), 0));
+  on('zombie:groan', (p) => {
+    const type = zombieType(p);
+    play(S.groan, { voice: VOICES[type].groan, pitch: spreadBy(0.12), len: type === 'boss' ? 0.6 : spreadBy(0.2) }, zombiePos(p), 0);
+  });
+  on('zombie:attack', (p) => {
+    const type = zombieType(p);
+    if (type === 'exploder') {
+      const def = p.zombie && p.zombie.def;
+      play(S.fuse, { dur: def && def.attackWindup > 0 ? def.attackWindup : 0.55 }, zombiePos(p), 0);
+    } else {
+      play(S.snarl, { voice: VOICES[type].snarl, pitch: spreadBy(0.1), len: 1 }, zombiePos(p), 0);
+    }
+  });
+  on('zombie:hit', (p) => {
+    if (p.source === 'explosion') return;              // the blast itself is the sound
+    const pos = p.point || zombiePos(p);
+    if (p.headshot) play(S.headshot, { pitch: spreadBy(0.1) }, pos, 0);
+    else play(S.hit, { pitch: spreadBy(0.12) }, pos, 0);
+  });
+  on('zombie:killed', (p) => {
+    play(S.killConfirm, { headshot: !!p.headshot }, null, 0.03);
+    const type = zombieType(p);
+    if (type === 'boss') {
+      play(S.bossRoar, { voice: VOICES.boss.death, pitch: 0.92, len: 1.3 }, zombiePos(p), 0);
+    } else if (type !== 'exploder' && p.source !== 'explosion') {
+      play(S.deathCry, { voice: VOICES[type].death, pitch: spreadBy(0.12), len: spreadBy(0.15) }, zombiePos(p), 0);
+    }
+  });
+  on('zombie:spit', (p) => play(S.spit, null, p.position, 0));
+  on('acid:splash', (p) => play(S.acidSplash, null, p.position, 0));
+  on('boss:spawn', (p) => play(S.bossRoar, { voice: VOICES.boss.groan, pitch: 1, len: 1.1 }, zombiePos(p), 0));
+  on('boss:telegraph', (p) => play(S.bossTelegraph, { kind: p.kind, dur: p.duration }, zombiePos(p), 0));
+  on('boss:slam', (p) => play(S.bossSlam, null, p.position, 0));
+
+  // player
+  on('player:hurt', (p) => {
+    if (p.kind === 'acid') play(S.acidBurn, { pitch: spreadBy(0.06) }, null, 0);
+    else play(S.hurt, { hard: clamp01((p.amount || 0) / 35), pitch: spreadBy(0.06) }, null, 0);
+  });
+  on('player:heal', () => play(S.heal, null, null, 0));
+  on('player:died', () => {
+    over = true;
+    cancelReload();
+    play(S.playerDeath, null, null, 0);
+  });
+  on('player:step', (p) => {
+    stepSide = -stepSide;                              // left foot, right foot
+    play(S.step, { pitch: spreadBy(0.08) * (1 + 0.03 * stepSide), sprint: !!p.sprinting, pan: 0.12 * stepSide }, null, 0);
+  });
+  on('player:jump', () => play(S.jump, null, null, 0));
+  on('player:land', (p) => play(S.land, { force: clamp01(((p.speed || 0) - 2) / 8) }, null, 0));
+
+  // pickups and power-ups
+  on('pickup:spawn', (p) => play(p.kind === 'crate' ? S.crateDrop : S.drop, null, p.position, 0));
+  on('pickup:collect', (p) => play(S.pickup, { kind: p.kind }, null, 0));
+  on('powerup:start', (p) => play(S.powerStart, { kind: p.kind }, null, 0.1));
+  on('powerup:end', () => play(S.powerEnd, null, null, 0));
+
+  return {
+    unlock,
+    update,
+    reset,
+    /** The AudioContext once unlocked, else null (tests, debugging). */
+    get context() { return ac; },
+    /**
+     * Live counters: `voices` / `nodes` in use (voices fading out after a steal included), `live` =
+     * sounding voices per group [one-shots, zombie voices, music notes], totals played / dropped / stolen.
+     */
+    stats,
+  };
+}

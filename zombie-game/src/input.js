@@ -1,0 +1,822 @@
+// Unified gameplay input: keyboard + mouse (pointer lock, with a no-lock fallback look mode) and
+// multi-touch controls built into #touch-root. DOM listeners only record what happened; update()
+// folds the records into `state` once per frame and endFrame() clears the per-frame part.
+import * as THREE from 'three';
+import { clamp } from './mathutil.js';
+
+// ---- mouse / keyboard -------------------------------------------------------------------------
+const MOUSE_RAD_PER_PX = 0.0022;   // at sensitivity 1
+const MAX_MOUSE_STEP = 400;        // px; bigger single-event deltas are spikes, not hand movement
+const LOCK_SETTLE_MS = 80;         // mouse deltas right after locking can carry the cursor's jump: dropped
+const EDGE_ZONE = 0.12;            // fallback look: outer fraction of the canvas that keeps turning
+const EDGE_TURN_RATE = 2.4;        // rad/s with the cursor at the very edge
+const WHEEL_NOTCH = 40;            // accumulated wheel pixels that make one weapon step
+const WHEEL_COOLDOWN_MS = 120;     // inertial trackpads: at most one step per this long
+const RELOCK_COOLDOWN_MS = 1300;   // browsers refuse a new pointer lock for about a second after losing one
+const RETRY_BACKOFF_MS = 800;      // pause between click-to-lock retries after a refusal
+const MAX_LOCK_FAILURES = 4;       // consecutive refusals after which click-to-lock retries stop (sandboxed frame)
+
+// ---- touch ------------------------------------------------------------------------------------
+const TOUCH_RAD_PER_PX = 0.005;    // at sensitivity 1, slow drags
+const TOUCH_ACCEL_FROM = 250;      // px/s; slower drags stay 1:1 for precise aim
+const TOUCH_ACCEL_SPAN = 1500;     // px/s over which the boost ramps in
+const TOUCH_ACCEL_GAIN = 0.6;      // extra look speed of a full flick
+const STICK_DEADZONE = 0.14;
+const STICK_SPRINT = 0.9;          // deflection past which the stick sprints
+const STICK_TRAVEL = 0.8;          // knob travel in button units
+const STICK_BASE_RADIUS = 1.1;     // base radius in button units (matches the stylesheet)
+const AUTO_FIRE_RANGE = 60;
+const AUTO_FIRE_HOLD = 0.12;       // seconds the trigger stays down after the target slips off the crosshair
+
+/** Keys that are held (movement, sprint). Two keys can drive the same direction. */
+const HELD_CODES = [
+  'KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowLeft', 'ArrowDown', 'ArrowRight', 'ShiftLeft', 'ShiftRight',
+];
+/** Keys that trigger once per press. */
+const ACTION_CODES = [
+  'Space', 'KeyR', 'KeyG', 'KeyQ', 'KeyP', 'Escape', 'Digit1', 'Digit2', 'Digit3', 'Numpad1', 'Numpad2', 'Numpad3',
+];
+/** `event.key` → code, for the rare keyboard event without `event.code`. */
+const KEY_TO_CODE = {
+  w: 'KeyW', a: 'KeyA', s: 'KeyS', d: 'KeyD', r: 'KeyR', g: 'KeyG', q: 'KeyQ', p: 'KeyP',
+  ' ': 'Space', spacebar: 'Space', escape: 'Escape', esc: 'Escape', shift: 'ShiftLeft',
+  arrowup: 'ArrowUp', arrowleft: 'ArrowLeft', arrowdown: 'ArrowDown', arrowright: 'ArrowRight',
+  up: 'ArrowUp', left: 'ArrowLeft', down: 'ArrowDown', right: 'ArrowRight',
+  1: 'Digit1', 2: 'Digit2', 3: 'Digit3',
+};
+
+const STYLE_ID = 'touch-controls-style';
+const FALLBACK_HINT = '鼠标未锁定 · 移动鼠标转动视角，光标停在画面左右边缘可持续转向';
+
+// The palette repeats the HUD's (slate plates, bone ink, sodium amber, dried blood) on purpose,
+// but nothing here depends on the page's own stylesheet.
+const STYLE = `
+#touch-root{position:absolute;inset:0;z-index:10;pointer-events:none}
+.tc-layer{position:absolute;inset:0;overflow:hidden;pointer-events:none;touch-action:none;
+  -webkit-user-select:none;user-select:none;-webkit-touch-callout:none;-webkit-tap-highlight-color:transparent;
+  --tc-u:58px;--tc-sl:env(safe-area-inset-left,0px);--tc-sr:env(safe-area-inset-right,0px);
+  --tc-st:env(safe-area-inset-top,0px);--tc-sb:env(safe-area-inset-bottom,0px);
+  --tc-ink:236,228,208;--tc-plate:27,39,48;--tc-amber:241,164,58;--tc-blood:169,36,27}
+.tc-layer[hidden]{display:none}
+.tc-zone{position:absolute;top:0;bottom:0;pointer-events:auto;touch-action:none}
+.tc-move{left:0;width:45%}
+.tc-look{right:0;width:55%}
+.tc-stick{position:absolute;left:calc(var(--tc-sl) + var(--tc-u)*.5);bottom:calc(var(--tc-sb) + var(--tc-u)*.55);
+  width:calc(var(--tc-u)*2.2);height:calc(var(--tc-u)*2.2);box-sizing:border-box;border-radius:50%;
+  border:1.5px solid rgba(var(--tc-ink),.5);
+  background:radial-gradient(circle,rgba(var(--tc-plate),.12) 0,rgba(var(--tc-plate),.12) 48%,rgba(var(--tc-plate),.46) 100%);
+  opacity:.5;transition:opacity .16s ease}
+.tc-stick.is-active{opacity:1}
+.tc-knob{position:absolute;left:50%;top:50%;width:calc(var(--tc-u)*.94);height:calc(var(--tc-u)*.94);
+  margin:calc(var(--tc-u)*-.47) 0 0 calc(var(--tc-u)*-.47);box-sizing:border-box;border-radius:50%;
+  border:1.5px solid rgba(var(--tc-ink),.85);background:rgba(var(--tc-ink),.22);
+  box-shadow:0 2px 10px rgba(0,0,0,.4);will-change:transform}
+.tc-stick.is-sprint{border-color:rgb(var(--tc-amber))}
+.tc-stick.is-sprint .tc-knob{border-color:rgb(var(--tc-amber));background:rgba(var(--tc-amber),.42)}
+.tc-btn{position:absolute;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:1px;
+  width:var(--tc-u);height:var(--tc-u);box-sizing:border-box;border-radius:50%;pointer-events:auto;touch-action:none;
+  color:rgb(var(--tc-ink));background:rgba(var(--tc-plate),.56);border:1.5px solid rgba(var(--tc-ink),.6);
+  box-shadow:0 2px 10px rgba(0,0,0,.4);font:700 10px/1 inherit;letter-spacing:.12em;
+  transition:transform .07s ease,background-color .07s ease,border-color .07s ease}
+.tc-btn svg{display:block;width:40%;height:40%;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.tc-btn span{margin-right:-.12em;text-shadow:0 1px 2px rgba(0,0,0,.8)}
+.tc-btn.is-down{transform:scale(.93);background:rgba(var(--tc-amber),.5);border-color:rgb(var(--tc-amber))}
+.tc-fire{right:calc(var(--tc-sr) + var(--tc-u)*.5);bottom:calc(var(--tc-sb) + var(--tc-u)*.5);
+  width:calc(var(--tc-u)*1.62);height:calc(var(--tc-u)*1.62);gap:3px;font-size:12px;
+  background:rgba(var(--tc-blood),.56);border:2px solid rgba(var(--tc-ink),.78)}
+.tc-fire svg{width:38%;height:38%}
+.tc-fire.is-down{background:rgba(var(--tc-blood),.9);border-color:rgb(var(--tc-ink))}
+.tc-jump{right:calc(var(--tc-sr) + var(--tc-u)*2.33);bottom:calc(var(--tc-sb) + var(--tc-u)*.32)}
+.tc-reload{right:calc(var(--tc-sr) + var(--tc-u)*2.27);bottom:calc(var(--tc-sb) + var(--tc-u)*1.46)}
+.tc-grenade{right:calc(var(--tc-sr) + var(--tc-u)*1.46);bottom:calc(var(--tc-sb) + var(--tc-u)*2.27)}
+.tc-swap{right:calc(var(--tc-sr) + var(--tc-u)*.32);bottom:calc(var(--tc-sb) + var(--tc-u)*2.33)}
+.tc-pause{top:calc(var(--tc-st) + var(--tc-pause-top,4px));right:calc(var(--tc-sr) + var(--tc-pause-right,4px));
+  width:56px;height:56px;background:none;border:0;box-shadow:none}
+.tc-pause i{display:flex;align-items:center;justify-content:center;width:40px;height:40px;box-sizing:border-box;
+  border-radius:6px;background:rgba(var(--tc-plate),.62);border:1.5px solid rgba(var(--tc-ink),.5)}
+.tc-pause svg{width:20px;height:20px;stroke-width:3}
+.tc-pause.is-down{transform:none;background:none}
+.tc-pause.is-down i{background:rgba(var(--tc-amber),.5);border-color:rgb(var(--tc-amber))}
+.tc-hint{position:absolute;left:24px;top:36%;max-width:min(320px,60%);padding:7px 14px 7px 11px;
+  background:rgba(27,39,48,.88);border-left:3px solid #f1a43a;color:#ece4d0;
+  font:500 13px/1.55 inherit;letter-spacing:.06em;pointer-events:none;opacity:0;
+  animation:tc-hint 9s ease both}
+@keyframes tc-hint{0%{opacity:0;transform:translateX(-8px)}5%{opacity:1;transform:none}90%{opacity:1}100%{opacity:0}}
+`;
+
+const ICONS = {
+  fire: '<circle cx="12" cy="12" r="6"/><path d="M12 2.5v5M12 16.5v5M2.5 12h5M16.5 12h5"/>',
+  jump: '<path d="M5 12.5l7-7 7 7M5 19.5l7-7 7 7"/>',
+  reload: '<path d="M19.5 12a7.5 7.5 0 1 1-2.2-5.3"/><path d="M19.8 3.8v4.6h-4.6"/>',
+  grenade: '<circle cx="11.5" cy="14.5" r="6.2"/><path d="M9 8.3V5.4h5v2.9M14 5.4h3.4l2 3.4"/>',
+  swap: '<path d="M4 8.5h15l-3.6-3.6M20 15.5H5l3.6 3.6"/>',
+  pause: '<path d="M8.5 5v14M15.5 5v14"/>',
+};
+
+function injectStyle() {
+  if (document.getElementById(STYLE_ID)) return;
+  const style = document.createElement('style');
+  style.id = STYLE_ID;
+  style.textContent = STYLE;
+  document.head.appendChild(style);
+}
+
+/** #touch-root from the page, or a stand-in next to the canvas when the page has none. */
+function findRoot(canvas) {
+  let root = document.getElementById('touch-root');
+  if (!root) {
+    root = document.createElement('div');
+    root.id = 'touch-root';
+    ((canvas && canvas.parentNode) || document.body).appendChild(root);
+  }
+  return root;
+}
+
+function codeOf(e) {
+  return e.code || KEY_TO_CODE[String(e.key).toLowerCase()] || '';
+}
+
+/**
+ * Builds the on-screen controls inside `root` (hidden until setVisible(true)).
+ * Held values live on the returned pad; one-shot presses and look deltas go into `raw`.
+ * One dispatcher on the layer routes every touch by identifier, and each handler is idempotent
+ * per touch, because browsers repeat a moving touch in the events of every touched target.
+ */
+function createTouchControls(root, raw) {
+  const pad = { moveX: 0, moveY: 0, sprint: false, fire: false, setVisible, layout, releaseAll };
+
+  const layer = document.createElement('div');
+  layer.className = 'tc-layer';
+  layer.hidden = true;
+
+  function addPart(className, role, parent) {
+    const el = document.createElement('div');
+    el.className = className;
+    if (role) el.dataset.tc = role;
+    (parent || layer).appendChild(el);
+    return el;
+  }
+  function addButton(role, label) {
+    const el = addPart(`tc-btn tc-${role}`, role);
+    el.setAttribute('role', 'button');
+    el.setAttribute('aria-label', label);
+    const icon = `<svg viewBox="0 0 24 24" aria-hidden="true">${ICONS[role]}</svg>`;
+    el.innerHTML = role === 'pause' ? `<i>${icon}</i>` : `${icon}<span>${label}</span>`;
+    return el;
+  }
+
+  addPart('tc-zone tc-move', 'move');
+  addPart('tc-zone tc-look', 'look');
+  const stick = addPart('tc-stick', '');
+  const knob = addPart('tc-knob', '', stick);
+  const fireButton = addButton('fire', '开火');
+  /** Tap buttons: `id` is the touch currently holding the button down (for the pressed look). */
+  const taps = [
+    { role: 'jump', el: addButton('jump', '跳跃'), id: null },
+    { role: 'reload', el: addButton('reload', '换弹'), id: null },
+    { role: 'grenade', el: addButton('grenade', '手雷'), id: null },
+    { role: 'swap', el: addButton('swap', '切枪'), id: null },
+    { role: 'pause', el: addButton('pause', '暂停'), id: null },
+  ];
+  root.appendChild(layer);
+
+  let unit = 58;          // px, mirrors --tc-u
+  let layerLeft = 0;
+  let layerTop = 0;
+  let stickId = null;
+  let originX = 0;        // stick centre, layer-local px
+  let originY = 0;
+  const lookDrag = { id: null, x: 0, y: 0, t: 0 };
+  const fireDrag = { id: null, x: 0, y: 0, t: 0 };
+
+  /** Re-measure after a resize/rotation: button unit and the layer's offset in the viewport. */
+  function layout() {
+    const rect = root.getBoundingClientRect();
+    layerLeft = rect.left;
+    layerTop = rect.top;
+    const short = Math.min(rect.width || window.innerWidth, rect.height || window.innerHeight);
+    unit = clamp(Math.round(short * 0.15), 56, 72);
+    layer.style.setProperty('--tc-u', `${unit}px`);
+  }
+
+  function placeStick() {
+    const r = unit * STICK_BASE_RADIUS;
+    stick.style.left = `${originX - r}px`;
+    stick.style.top = `${originY - r}px`;
+  }
+
+  function stickStart(t) {
+    stickId = t.identifier;
+    originX = t.clientX - layerLeft;
+    originY = t.clientY - layerTop;
+    stick.style.bottom = 'auto';
+    stick.classList.add('is-active');
+    placeStick();
+    stickMove(t);
+  }
+
+  function stickMove(t) {
+    const travel = unit * STICK_TRAVEL;
+    let dx = t.clientX - layerLeft - originX;
+    let dy = t.clientY - layerTop - originY;
+    let d = Math.hypot(dx, dy);
+    if (d > travel) {
+      // The base trails the thumb, so reversing direction never needs a long way back.
+      const k = travel / d;
+      originX += dx * (1 - k);
+      originY += dy * (1 - k);
+      dx *= k;
+      dy *= k;
+      d = travel;
+      placeStick();
+    }
+    knob.style.transform = `translate(${dx.toFixed(1)}px,${dy.toFixed(1)}px)`;
+    const deflection = d / travel;
+    const live = deflection <= STICK_DEADZONE ? 0 : (deflection - STICK_DEADZONE) / (1 - STICK_DEADZONE);
+    pad.moveX = d > 0 ? (dx / d) * live : 0;
+    pad.moveY = d > 0 ? (-dy / d) * live : 0;
+    const sprint = deflection >= STICK_SPRINT;
+    if (sprint !== pad.sprint) {
+      pad.sprint = sprint;
+      stick.classList.toggle('is-sprint', sprint);
+    }
+  }
+
+  function stickEnd() {
+    stickId = null;
+    pad.moveX = 0;
+    pad.moveY = 0;
+    pad.sprint = false;
+    stick.classList.remove('is-active', 'is-sprint');
+    stick.style.left = '';
+    stick.style.top = '';
+    stick.style.bottom = '';
+    knob.style.transform = '';
+  }
+
+  function dragStart(drag, t, stamp) {
+    drag.id = t.identifier;
+    drag.x = t.clientX;
+    drag.y = t.clientY;
+    drag.t = stamp;
+  }
+
+  /** Look drag: 1:1 when slow, up to TOUCH_ACCEL_GAIN faster for flicks. */
+  function dragMove(drag, t, stamp) {
+    const dx = t.clientX - drag.x;
+    const dy = t.clientY - drag.y;
+    if (dx === 0 && dy === 0) return;
+    const speed = Math.hypot(dx, dy) * 1000 / Math.max(4, stamp - drag.t);
+    const boost = clamp((speed - TOUCH_ACCEL_FROM) / TOUCH_ACCEL_SPAN, 0, 1);
+    const gain = TOUCH_RAD_PER_PX * (1 + TOUCH_ACCEL_GAIN * boost);
+    raw.lookX += dx * gain;
+    raw.lookY += dy * gain;
+    drag.x = t.clientX;
+    drag.y = t.clientY;
+    drag.t = stamp;
+  }
+
+  function fireEnd() {
+    fireDrag.id = null;
+    pad.fire = false;
+    fireButton.classList.remove('is-down');
+  }
+
+  function roleOf(target) {
+    const el = target && target.closest ? target.closest('[data-tc]') : null;
+    return el ? el.dataset.tc : '';
+  }
+
+  function onStart(e) {
+    e.preventDefault();
+    for (let i = 0; i < e.changedTouches.length; i++) {
+      const t = e.changedTouches[i];
+      const role = roleOf(t.target);
+      if (role === 'move') {
+        if (stickId === null) stickStart(t);
+      } else if (role === 'look') {
+        if (lookDrag.id === null) dragStart(lookDrag, t, e.timeStamp);
+      } else if (role === 'fire') {
+        if (fireDrag.id !== null) continue;
+        dragStart(fireDrag, t, e.timeStamp);
+        pad.fire = true;
+        fireButton.classList.add('is-down');
+      } else {
+        for (let k = 0; k < taps.length; k++) {
+          const tap = taps[k];
+          if (tap.role !== role || tap.id === t.identifier) continue;
+          tap.id = t.identifier;
+          tap.el.classList.add('is-down');
+          if (role === 'swap') raw.switchDelta = 1;
+          else raw[role] = true;
+        }
+      }
+    }
+  }
+
+  function onMove(e) {
+    e.preventDefault();
+    for (let i = 0; i < e.changedTouches.length; i++) {
+      const t = e.changedTouches[i];
+      if (t.identifier === stickId) stickMove(t);
+      else if (t.identifier === lookDrag.id) dragMove(lookDrag, t, e.timeStamp);
+      else if (t.identifier === fireDrag.id) dragMove(fireDrag, t, e.timeStamp);
+    }
+  }
+
+  function onEnd(e) {
+    e.preventDefault();
+    for (let i = 0; i < e.changedTouches.length; i++) {
+      const id = e.changedTouches[i].identifier;
+      if (id === stickId) stickEnd();
+      else if (id === lookDrag.id) lookDrag.id = null;
+      else if (id === fireDrag.id) fireEnd();
+      else releaseTap(id);
+    }
+  }
+
+  function releaseTap(id) {
+    for (let k = 0; k < taps.length; k++) {
+      if (taps[k].id !== id) continue;
+      taps[k].id = null;
+      taps[k].el.classList.remove('is-down');
+    }
+  }
+
+  /** Forget every touch (they may still be on the glass; their later events are ignored). */
+  function releaseAll() {
+    if (stickId !== null) stickEnd();
+    lookDrag.id = null;
+    fireEnd();
+    for (let k = 0; k < taps.length; k++) {
+      taps[k].id = null;
+      taps[k].el.classList.remove('is-down');
+    }
+  }
+
+  function setVisible(on) {
+    releaseAll();
+    if (on) layout();
+    layer.hidden = !on;
+  }
+
+  // passive:false + preventDefault: the page never scrolls, zooms or synthesises mouse clicks.
+  const opts = { passive: false };
+  layer.addEventListener('touchstart', onStart, opts);
+  layer.addEventListener('touchmove', onMove, opts);
+  layer.addEventListener('touchend', onEnd, opts);
+  layer.addEventListener('touchcancel', onEnd, opts);
+
+  layout();
+  return pad;
+}
+
+/**
+ * @param {object} ctx shared game context (see main.js)
+ */
+export function createInput(ctx) {
+  const events = ctx.events;
+  const canvas = ctx.canvas || (ctx.renderer && ctx.renderer.domElement) || null;
+  const isTouch = !!ctx.isTouch;
+  const canLock = !isTouch && !!canvas && typeof canvas.requestPointerLock === 'function';
+
+  /** Valid from update() until endFrame(). Other systems (the test bot) may overwrite fields. */
+  const state = {
+    moveX: 0, moveY: 0,
+    lookX: 0, lookY: 0,
+    fire: false, ads: false, sprint: false,
+    jumpPressed: false, reloadPressed: false, grenadePressed: false, pausePressed: false,
+    switchTo: null, switchDelta: 0,
+  };
+
+  /** What the DOM reported since the last update(): look in radians (before sensitivity), one-shots. */
+  const raw = {
+    lookX: 0, lookY: 0,
+    jump: false, reload: false, grenade: false, pause: false,
+    switchTo: null, switchDelta: 0,
+  };
+
+  const keys = {};
+  for (let i = 0; i < HELD_CODES.length; i++) keys[HELD_CODES[i]] = false;
+
+  let enabled = false;
+  let pauseArmed = false;       // false from setEnabled(true) until the first update(): no pause on the resume frame
+  let mouseFire = false;
+  let mouseAds = false;
+  let wheelAcc = 0;
+  let wheelStepMs = -Infinity;
+
+  let locked = false;
+  let wantLock = false;         // main asked for the lock and has not handed the cursor back to a menu
+  let lockPending = false;
+  let exitPending = false;      // we released the lock ourselves; its pointerlockchange has not arrived yet
+  let lockRefused = false;      // the last request failed: look falls back to the free cursor
+  let lockFailures = 0;
+  let lastUnlockMs = -Infinity;
+  let lastRefusalMs = -Infinity;
+  let lockedAtMs = -Infinity;
+
+  let cursorInside = false;     // fallback look: the cursor moved over the canvas since input was enabled
+  let cursorNX = 0.5;           // its horizontal position on the canvas, 0..1
+  let rectLeft = 0;
+  let rectWidth = 1;
+  let hintShown = false;
+
+  let autoFireHold = 0;
+  const eye = new THREE.Vector3();
+  const aim = new THREE.Vector3();
+
+  injectStyle();
+  const root = findRoot(canvas);
+  const pad = isTouch ? createTouchControls(root, raw) : null;
+
+  // ---- shared helpers -------------------------------------------------------------------------
+
+  function neutralise() {
+    state.moveX = 0; state.moveY = 0;
+    state.lookX = 0; state.lookY = 0;
+    state.fire = false; state.ads = false; state.sprint = false;
+    clearFrameFlags();
+  }
+
+  function clearFrameFlags() {
+    state.jumpPressed = false; state.reloadPressed = false;
+    state.grenadePressed = false; state.pausePressed = false;
+    state.switchTo = null; state.switchDelta = 0;
+  }
+
+  function clearRaw() {
+    raw.lookX = 0; raw.lookY = 0;
+    raw.jump = false; raw.reload = false; raw.grenade = false; raw.pause = false;
+    raw.switchTo = null; raw.switchDelta = 0;
+  }
+
+  /** Let go of everything that is held, so nothing stays stuck across a pause or a focus loss. */
+  function releaseHeld() {
+    for (let i = 0; i < HELD_CODES.length; i++) keys[HELD_CODES[i]] = false;
+    mouseFire = false;
+    mouseAds = false;
+    cursorInside = false;
+    autoFireHold = 0;
+    wheelAcc = 0;
+    clearRaw();
+  }
+
+  function measureCanvas() {
+    if (!canvas) return;
+    const rect = canvas.getBoundingClientRect();
+    rectLeft = rect.left;
+    rectWidth = rect.width || 1;
+  }
+
+  /** Playing with a free cursor (no lock, and none on its way): the cursor itself steers the view. */
+  function usingFallbackLook() {
+    return enabled && !isTouch && !locked && !lockPending;
+  }
+
+  function updateCursor() {
+    if (canvas && !isTouch) canvas.style.cursor = usingFallbackLook() ? 'crosshair' : '';
+  }
+
+  function showFallbackHint() {
+    hintShown = true;
+    const hint = document.createElement('div');
+    hint.className = 'tc-hint';
+    hint.textContent = FALLBACK_HINT;
+    hint.addEventListener('animationend', () => hint.remove());
+    root.appendChild(hint);
+  }
+
+  // ---- keyboard -------------------------------------------------------------------------------
+
+  function pressAction(code) {
+    switch (code) {
+      case 'Space': raw.jump = true; break;
+      case 'KeyR': raw.reload = true; break;
+      case 'KeyG': raw.grenade = true; break;
+      case 'KeyQ': raw.switchDelta = -1; break;
+      case 'Digit1': case 'Numpad1': raw.switchTo = 0; break;
+      case 'Digit2': case 'Numpad2': raw.switchTo = 1; break;
+      case 'Digit3': case 'Numpad3': raw.switchTo = 2; break;
+      // The key press that resumed the game (Esc on the pause menu) must not pause it again.
+      case 'Escape': case 'KeyP': if (pauseArmed) raw.pause = true; break;
+      default: break;
+    }
+  }
+
+  function onKeyDown(e) {
+    if (!enabled || e.ctrlKey || e.metaKey || e.altKey) return;
+    const code = codeOf(e);
+    const held = code in keys;
+    if (!held && ACTION_CODES.indexOf(code) < 0) return;
+    // Stop Space/arrows from scrolling the page; Esc stays with the browser (it releases the lock).
+    if (code !== 'Escape') e.preventDefault();
+    if (held) keys[code] = true;        // auto-repeat may re-press a key that was released by a pause
+    else if (!e.repeat) pressAction(code);
+  }
+
+  function onKeyUp(e) {
+    const code = codeOf(e);
+    if (code in keys) keys[code] = false;
+  }
+
+  // ---- mouse ----------------------------------------------------------------------------------
+
+  function addMouseLook(dx, dy) {
+    raw.lookX += clamp(dx, -MAX_MOUSE_STEP, MAX_MOUSE_STEP) * MOUSE_RAD_PER_PX;
+    raw.lookY += clamp(dy, -MAX_MOUSE_STEP, MAX_MOUSE_STEP) * MOUSE_RAD_PER_PX;
+  }
+
+  function onMouseMove(e) {
+    if (!enabled) return;
+    const dx = e.movementX || 0;
+    const dy = e.movementY || 0;
+    if (locked) {
+      if (e.timeStamp - lockedAtMs >= LOCK_SETTLE_MS) addMouseLook(dx, dy);
+      return;
+    }
+    if (e.target !== canvas) return;
+    // Fallback look: moving the free cursor over the canvas turns the view; update() keeps
+    // turning while it rests in an edge zone.
+    if (!cursorInside) {
+      cursorInside = true;      // the first delta after entering is a jump from wherever the cursor was
+      measureCanvas();
+    } else {
+      addMouseLook(dx, dy);
+    }
+    cursorNX = clamp((e.clientX - rectLeft) / rectWidth, 0, 1);
+  }
+
+  function onMouseLeave() {
+    cursorInside = false;
+  }
+
+  function onMouseDown(e) {
+    if (!enabled) return;
+    if (!locked) retryLock();           // quietly, inside this user gesture
+    if (e.button === 0) mouseFire = true;
+    else if (e.button === 2) mouseAds = true;
+    else if (e.button === 1) {
+      raw.grenade = true;
+      e.preventDefault();               // no middle-click auto-scroll
+    }
+  }
+
+  function onMouseUp(e) {
+    if (e.button === 0) mouseFire = false;
+    else if (e.button === 2) mouseAds = false;
+  }
+
+  function onWheel(e) {
+    if (!enabled) return;
+    e.preventDefault();
+    if (e.ctrlKey) return;              // pinch-zoom gesture on trackpads
+    const scale = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? 100 : 1;
+    wheelAcc += e.deltaY * scale;
+    if (Math.abs(wheelAcc) < WHEEL_NOTCH) return;
+    const dir = wheelAcc > 0 ? 1 : -1;
+    wheelAcc = 0;
+    if (e.timeStamp - wheelStepMs < WHEEL_COOLDOWN_MS) return;
+    wheelStepMs = e.timeStamp;
+    raw.switchDelta = dir;
+  }
+
+  function onContextMenu(e) {
+    e.preventDefault();
+  }
+
+  // ---- pointer lock ---------------------------------------------------------------------------
+  // `locked` is the game's view of the lock. It follows the browser, except that a release the
+  // game asked for itself counts at once: the browser's late pointerlockchange for it
+  // (`exitPending`) is swallowed, so starting again right after a menu never looks like the
+  // player pressing Esc.
+
+  function hasLock() {
+    return !!canvas && document.pointerLockElement === canvas;
+  }
+
+  function startLockRequest() {
+    lockPending = true;
+    try {
+      const result = canvas.requestPointerLock();
+      if (result && typeof result.then === 'function') result.then(onLockSettled, onLockRefused);
+    } catch {
+      onLockRefused();
+    }
+  }
+
+  /** The request's promise resolved; pointerlockchange normally got here first. */
+  function onLockSettled() {
+    if (!lockPending) return;
+    if (hasLock()) onLockChange();
+    else onLockRefused();
+  }
+
+  /** Never had the lock, so no lockchange is emitted (main would pause on `locked: false`). */
+  function onLockRefused() {
+    if (!lockPending) return;
+    lockPending = false;
+    lockRefused = true;
+    lockFailures += 1;
+    lastRefusalMs = performance.now();
+    updateCursor();
+  }
+
+  /** A click on the canvas while playing unlocked: try again once the browser's cool-down has passed. */
+  function retryLock() {
+    if (!canLock || !wantLock || lockPending || exitPending || lockFailures >= MAX_LOCK_FAILURES) return;
+    const now = performance.now();
+    if (now - lastUnlockMs < RELOCK_COOLDOWN_MS || now - lastRefusalMs < RETRY_BACKOFF_MS) return;
+    startLockRequest();
+  }
+
+  function setLocked(on) {
+    locked = on;
+    if (on) {
+      lockRefused = false;
+      lockFailures = 0;
+      lockedAtMs = performance.now();
+      cursorInside = false;
+    } else {
+      lastUnlockMs = performance.now();
+      mouseFire = false;                // their mouseup may never arrive
+      mouseAds = false;
+    }
+    updateCursor();
+    events.emit('input:lockchange', { locked: on });
+  }
+
+  function releaseLock() {
+    exitPending = true;
+    document.exitPointerLock();
+  }
+
+  function onLockChange() {
+    if (hasLock()) {
+      lockPending = false;
+      if (!wantLock) releaseLock();     // granted late, after a menu took the cursor back
+      else if (!locked) setLocked(true);
+      return;
+    }
+    if (exitPending) {
+      // Our own release has landed. If the game asked for the lock again meanwhile, get it back.
+      exitPending = false;
+      if (wantLock && !lockPending) startLockRequest();
+      return;
+    }
+    if (locked) setLocked(false);       // the player (Esc) or the browser took it
+  }
+
+  /** Call inside a click handler. Desktop only; a refusal leaves the game playable without a lock. */
+  function requestLock() {
+    if (isTouch) return;
+    wantLock = true;
+    if (locked || lockPending || exitPending) return;
+    if (!canLock) { lockRefused = true; return; }
+    startLockRequest();
+  }
+
+  /** Hand the cursor back (menus). The game counts as unlocked from this call on. */
+  function exitLock() {
+    wantLock = false;
+    if (!hasLock()) return;
+    if (locked) setLocked(false);
+    releaseLock();
+  }
+
+  // ---- per-frame ------------------------------------------------------------------------------
+
+  /** Touch auto-fire: is a zombie under the crosshair, with nothing solid in front of it? */
+  function crosshairOnZombie() {
+    const player = ctx.player;
+    const zombies = ctx.zombies;
+    if (!player || !player.alive || !zombies || typeof zombies.raycast !== 'function') return false;
+    player.getEyePosition(eye);
+    player.getAimDirection(aim);
+    const weapon = ctx.weapons && ctx.weapons.current;
+    const range = weapon && weapon.def && weapon.def.range > 0 ? Math.min(AUTO_FIRE_RANGE, weapon.def.range) : AUTO_FIRE_RANGE;
+    const hit = zombies.raycast(eye, aim, range);
+    if (!hit) return false;
+    const dist = hit.dist;
+    const world = ctx.world;
+    const wall = world && typeof world.raycast === 'function' ? world.raycast(eye, aim, dist) : null;
+    return !wall || wall.dist >= dist;
+  }
+
+  /** Start of frame: fold everything recorded since the last frame into `state`. */
+  function update(dt) {
+    if (!enabled) {
+      neutralise();
+      return;
+    }
+
+    let mx = (keys.KeyD || keys.ArrowRight ? 1 : 0) - (keys.KeyA || keys.ArrowLeft ? 1 : 0);
+    let my = (keys.KeyW || keys.ArrowUp ? 1 : 0) - (keys.KeyS || keys.ArrowDown ? 1 : 0);
+    let sprint = keys.ShiftLeft || keys.ShiftRight;
+    let fire = mouseFire;
+
+    if (pad) {
+      mx += pad.moveX;
+      my += pad.moveY;
+      sprint = sprint || pad.sprint;
+      if (ctx.settings.autoFire !== false && crosshairOnZombie()) autoFireHold = AUTO_FIRE_HOLD;
+      else if (autoFireHold > 0) autoFireHold -= dt;
+      fire = fire || pad.fire || autoFireHold > 0;
+    } else if (!locked) {
+      if (!hintShown && !lockPending) showFallbackHint();
+      if (cursorInside) {
+        // Resting the cursor in an edge zone keeps turning, faster toward the very edge.
+        const edge = cursorNX < EDGE_ZONE ? cursorNX / EDGE_ZONE - 1
+          : cursorNX > 1 - EDGE_ZONE ? (cursorNX - 1) / EDGE_ZONE + 1 : 0;
+        raw.lookX += edge * Math.abs(edge) * EDGE_TURN_RATE * dt;
+      }
+    }
+
+    const len = Math.hypot(mx, my);
+    if (len > 1) { mx /= len; my /= len; }
+    state.moveX = mx;
+    state.moveY = my;
+    state.sprint = sprint;
+    state.fire = fire;
+    state.ads = mouseAds;
+
+    const sensitivity = +ctx.settings.sensitivity;
+    const sens = sensitivity > 0 ? sensitivity : 1;
+    state.lookX = raw.lookX * sens;
+    state.lookY = raw.lookY * sens * (ctx.settings.invertY ? -1 : 1);
+
+    state.jumpPressed = raw.jump;
+    state.reloadPressed = raw.reload;
+    state.grenadePressed = raw.grenade;
+    state.pausePressed = raw.pause;
+    state.switchTo = raw.switchTo;
+    state.switchDelta = raw.switchDelta;
+
+    clearRaw();
+    pauseArmed = true;
+  }
+
+  /** End of frame: look deltas and one-frame flags do not carry over. */
+  function endFrame() {
+    state.lookX = 0;
+    state.lookY = 0;
+    clearFrameFlags();
+  }
+
+  /** Gameplay input on/off (main calls this on every mode change). */
+  function setEnabled(on) {
+    on = !!on;
+    if (on === enabled) return;
+    enabled = on;
+    releaseHeld();
+    neutralise();
+    pauseArmed = false;
+    if (pad) pad.setVisible(on);
+    if (on) measureCanvas();
+    updateCursor();
+  }
+
+  // ---- wiring ---------------------------------------------------------------------------------
+
+  /** The page lost focus: key-ups and touch-ends may never arrive, so nothing may stay held. */
+  function onFocusLost() {
+    releaseHeld();
+    if (pad) pad.releaseAll();
+  }
+
+  window.addEventListener('keydown', onKeyDown);
+  window.addEventListener('keyup', onKeyUp);
+  window.addEventListener('blur', onFocusLost);
+  document.addEventListener('visibilitychange', () => { if (document.hidden) onFocusLost(); });
+
+  if (!isTouch && canvas) {
+    document.addEventListener('mousemove', onMouseMove);
+    window.addEventListener('mouseup', onMouseUp);
+    canvas.addEventListener('mousedown', onMouseDown);
+    canvas.addEventListener('mouseleave', onMouseLeave);
+    canvas.addEventListener('wheel', onWheel, { passive: false });
+    canvas.addEventListener('contextmenu', onContextMenu);
+    document.addEventListener('pointerlockchange', onLockChange);
+    document.addEventListener('pointerlockerror', onLockRefused);
+  }
+
+  function onResize() {
+    measureCanvas();
+    if (pad) pad.layout();
+  }
+  events.on('resize', onResize);
+  window.addEventListener('resize', onResize);
+
+  return {
+    state,
+    update,
+    endFrame,
+    setEnabled,
+    requestLock,
+    exitLock,
+    /** True while the pointer is locked to the canvas. */
+    get locked() { return locked; },
+    /** 'pointerlock' | 'fallback' | 'touch' — how the view is turned right now. */
+    get mode() { return isTouch ? 'touch' : (!canLock || lockRefused) ? 'fallback' : 'pointerlock'; },
+  };
+}

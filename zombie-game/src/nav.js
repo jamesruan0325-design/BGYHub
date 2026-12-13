@@ -1,0 +1,511 @@
+// Grid flow field: leads any number of zombies to one moving target around the static
+// obstacles. Pure logic (no three.js, no DOM) so it runs and is unit-tested in Node.
+//
+// The walkable rectangle is cut into square cells. A cell is blocked when its centre lies
+// inside a solid collider grown by the agent radius. updateTarget() runs Dijkstra outward
+// from the target cell (integer step costs, 8 neighbours, no diagonal step past a blocked
+// orthogonal cell), so every cell knows its path distance and agents only walk "downhill".
+//
+// Internally the grid carries a one-cell blocked border: a cell index is
+// (row + 1) * stride + (col + 1), and neighbour look-ups never need a bounds check.
+
+const COST_ORTHO = 10;
+const COST_DIAG = 14;
+const UNREACHED = 0x3fffffff;
+
+// Dial's bucket queue: every queued distance lies within one diagonal step of the level being
+// settled, so a ring of buckets indexed by (distance & mask) keeps the frontier sorted.
+const BUCKET_COUNT = 16;            // power of two, larger than COST_DIAG
+const BUCKET_MASK = BUCKET_COUNT - 1;
+
+const BLOCK_EPS = 1e-6;             // a centre exactly on the grown edge of a box stays walkable
+const LOOKAHEAD_CELLS = 8;          // how far sampleDir looks down the field for a straighter heading
+
+// pickSpawn tuning.
+const SPAWN_PROBES = 32;            // random probes before falling back to a full scan
+const BAND_RELAX_MIN = 0.75;        // relaxed band = [minDist * 0.75, maxDist * 1.5]
+const BAND_RELAX_MAX = 1.5;
+const BAND_FLOOR = 0.5;             // last resort: anything at least minDist * 0.5 away
+
+// Classes used by the full scan of pickSpawn, in order of preference.
+const PICK_BAND_HIDDEN = 1;
+const PICK_WIDE_HIDDEN = 2;
+const PICK_BAND_VISIBLE = 3;
+const PICK_WIDE_VISIBLE = 4;
+const PICK_FAR = 5;
+const PICK_WIDE_UNTESTED = 6;       // transient: inside the relaxed band, visibility not tested yet
+const PICK_ORDER = [PICK_BAND_HIDDEN, PICK_WIDE_HIDDEN, PICK_BAND_VISIBLE, PICK_WIDE_VISIBLE, PICK_FAR];
+
+/**
+ * @param {object} opts
+ * @param {{minX:number,maxX:number,minZ:number,maxZ:number}} opts.bounds  walkable rectangle
+ * @param {Array<object>} opts.colliders  collider records; only `solid` (and not inactive) boxes block
+ * @param {number} [opts.cellSize]     metres per cell
+ * @param {number} [opts.agentRadius]  obstacles are grown by this much
+ */
+export function createNav({ bounds, colliders, cellSize = 1, agentRadius = 0.5 }) {
+  const size = cellSize > 0 ? cellSize : 1;
+  const inv = 1 / size;
+  const originX = bounds.minX;
+  const originZ = bounds.minZ;
+  const cols = Math.max(1, Math.ceil((bounds.maxX - bounds.minX) * inv - 1e-9));
+  const rows = Math.max(1, Math.ceil((bounds.maxZ - bounds.minZ) * inv - 1e-9));
+  const stride = cols + 2;
+  const cellCount = stride * (rows + 2);
+  // Largest in-grid coordinate (in cell units) a clamped position may take.
+  const maxGX = cols - 1e-9;
+  const maxGZ = rows - 1e-9;
+
+  const blocked = new Uint8Array(cellCount).fill(1);
+  const dist = new Int32Array(cellCount).fill(UNREACHED);
+  const queueNext = new Int32Array(cellCount);
+  const queuePrev = new Int32Array(cellCount);
+  const bucketHead = new Int32Array(BUCKET_COUNT);
+  const pickClass = new Uint8Array(cellCount);
+  const pickCounts = new Int32Array(PICK_WIDE_UNTESTED + 1);
+
+  // Neighbour tables: 0-3 orthogonal (E, W, S, N), 4-7 diagonal. For a diagonal, SIDE_A/SIDE_B
+  // are the two orthogonal cells it squeezes between; both must be open (no corner cutting).
+  const D = Math.SQRT1_2;
+  const OFFSET = new Int32Array([1, -1, stride, -stride, stride + 1, stride - 1, -stride + 1, -stride - 1]);
+  const SIDE_A = new Int32Array([0, 0, 0, 0, 1, -1, 1, -1]);
+  const SIDE_B = new Int32Array([0, 0, 0, 0, stride, stride, -stride, -stride]);
+  const STEP_COST = new Int32Array([COST_ORTHO, COST_ORTHO, COST_ORTHO, COST_ORTHO, COST_DIAG, COST_DIAG, COST_DIAG, COST_DIAG]);
+  const DIR_X = new Float64Array([1, -1, 0, 0, D, -D, D, -D]);
+  const DIR_Z = new Float64Array([0, 0, 1, -1, D, D, -D, -D]);
+
+  // ---- build the grid ---------------------------------------------------------------------
+  for (let r = 0; r < rows; r++) {
+    for (let c = 0; c < cols; c++) blocked[(r + 1) * stride + c + 1] = 0;
+  }
+  for (let k = 0; k < colliders.length; k++) {
+    const box = colliders[k];
+    if (!box || !box.solid || box.active === false) continue;
+    const loX = box.minX - agentRadius + BLOCK_EPS;
+    const hiX = box.maxX + agentRadius - BLOCK_EPS;
+    const loZ = box.minZ - agentRadius + BLOCK_EPS;
+    const hiZ = box.maxZ + agentRadius - BLOCK_EPS;
+    const c0 = Math.max(0, Math.floor((loX - originX) * inv) - 1);
+    const c1 = Math.min(cols - 1, Math.ceil((hiX - originX) * inv));
+    const r0 = Math.max(0, Math.floor((loZ - originZ) * inv) - 1);
+    const r1 = Math.min(rows - 1, Math.ceil((hiZ - originZ) * inv));
+    for (let r = r0; r <= r1; r++) {
+      const cz = originZ + (r + 0.5) * size;
+      if (cz <= loZ || cz >= hiZ) continue;
+      for (let c = c0; c <= c1; c++) {
+        const cx = originX + (c + 0.5) * size;
+        if (cx > loX && cx < hiX) blocked[(r + 1) * stride + c + 1] = 1;
+      }
+    }
+  }
+
+  let walkableCount = 0;
+  for (let i = 0; i < cellCount; i++) if (!blocked[i]) walkableCount++;
+  const walkable = new Int32Array(walkableCount);
+  for (let i = 0, n = 0; i < cellCount; i++) if (!blocked[i]) walkable[n++] = i;
+
+  // ---- target state -----------------------------------------------------------------------
+  let hasTarget = false;
+  let targetX = 0;        // the point asked for
+  let targetZ = 0;
+  let goal = -1;          // cell the field leads to (-1: none)
+  let goalX = 0;          // point agents with a clear line walk straight at: the target itself,
+  let goalZ = 0;          // or the centre of the goal cell when the target is not on open ground
+  let queued = 0;         // cells currently in the bucket queue
+
+  // ---- small helpers ----------------------------------------------------------------------
+  function inBounds(x, z) {
+    return x >= bounds.minX && x <= bounds.maxX && z >= bounds.minZ && z <= bounds.maxZ;
+  }
+
+  /** Index of the cell containing (x, z), clamped into the grid (NaN lands in a corner cell). */
+  function cellAt(x, z) {
+    let c = Math.floor((x - originX) * inv);
+    let r = Math.floor((z - originZ) * inv);
+    c = c >= 0 ? (c < cols ? c : cols - 1) : 0;
+    r = r >= 0 ? (r < rows ? r : rows - 1) : 0;
+    return (r + 1) * stride + c + 1;
+  }
+
+  function centreX(i) { return originX + ((i % stride) - 0.5) * size; }
+  function centreZ(i) { return originZ + (((i / stride) | 0) - 0.5) * size; }
+
+  /** Unit vector from (x, z) toward (tx, tz); zero when the two points coincide. */
+  function aim(x, z, tx, tz, out) {
+    const dx = tx - x;
+    const dz = tz - z;
+    const len = Math.sqrt(dx * dx + dz * dz);
+    if (len > 1e-6) { out.x = dx / len; out.z = dz / len; } else { out.x = 0; out.z = 0; }
+  }
+
+  /**
+   * Nearest open cell to a point, searching outward ring by ring (measured to cell centres;
+   * ties go to the cell closer to the target). With `reachableOnly` the cell must also have a
+   * path to the current target. Returns -1 when there is none.
+   */
+  function nearestOpen(x, z, reachableOnly) {
+    const gx = (x - originX) * inv;
+    const gz = (z - originZ) * inv;
+    const start = cellAt(x, z);
+    const c0 = (start % stride) - 1;
+    const r0 = ((start / stride) | 0) - 1;
+    const maxRing = Math.max(cols, rows);
+    let best = -1;
+    let bestD2 = Infinity;
+    for (let ring = 0; ring <= maxRing; ring++) {
+      // Every cell of this ring is at least (ring - 0.5) cells away: stop once that cannot win.
+      if (best >= 0 && (ring - 0.5) * (ring - 0.5) > bestD2) break;
+      const rLo = r0 - ring;
+      const rHi = r0 + ring;
+      const cLo = c0 - ring;
+      const cHi = c0 + ring;
+      for (let r = rLo; r <= rHi; r++) {
+        if (r < 0 || r >= rows) continue;
+        // Top and bottom rows of the ring are walked fully, the rows between only at both ends.
+        const hop = r === rLo || r === rHi || ring === 0 ? 1 : 2 * ring;
+        for (let c = cLo; c <= cHi; c += hop) {
+          if (c < 0 || c >= cols) continue;
+          const i = (r + 1) * stride + c + 1;
+          if (blocked[i] || (reachableOnly && dist[i] === UNREACHED)) continue;
+          const dx = c + 0.5 - gx;
+          const dz = r + 0.5 - gz;
+          const d2 = dx * dx + dz * dz;
+          if (d2 < bestD2 - 1e-9 || (d2 <= bestD2 + 1e-9 && dist[i] < dist[best])) {
+            best = i;
+            bestD2 = d2;
+          }
+        }
+      }
+    }
+    return best;
+  }
+
+  /**
+   * Grid march (Amanatides–Woo) along the segment. False as soon as it touches a blocked
+   * cell, or a cell whose field distance is not below `limit` (the start cell is exempt from
+   * that second test; pass Infinity for a plain line-of-sight check). A segment that passes
+   * exactly through a grid corner needs both cells beside the corner open, the same rule the
+   * field uses for diagonal steps.
+   */
+  function lineClear(x0, z0, x1, z1, limit) {
+    let ax = (x0 - originX) * inv;
+    let az = (z0 - originZ) * inv;
+    let bx = (x1 - originX) * inv;
+    let bz = (z1 - originZ) * inv;
+    ax = ax > 0 ? (ax < maxGX ? ax : maxGX) : 0;
+    az = az > 0 ? (az < maxGZ ? az : maxGZ) : 0;
+    bx = bx > 0 ? (bx < maxGX ? bx : maxGX) : 0;
+    bz = bz > 0 ? (bz < maxGZ ? bz : maxGZ) : 0;
+
+    const c = ax | 0;
+    const r = az | 0;
+    const c1 = bx | 0;
+    const r1 = bz | 0;
+    let i = (r + 1) * stride + c + 1;
+    if (blocked[i]) return false;
+
+    let nx = c1 > c ? c1 - c : c - c1;      // grid lines still to cross on each axis
+    let nz = r1 > r ? r1 - r : r - r1;
+    if (nx === 0 && nz === 0) return true;
+
+    const stepX = c1 > c ? 1 : -1;
+    const stepZ = r1 > r ? stride : -stride;
+    // Fractions (0..1) of the segment: per cell crossed, and up to the first grid line.
+    const perX = nx > 0 ? Math.abs(1 / (bx - ax)) : Infinity;
+    const perZ = nz > 0 ? Math.abs(1 / (bz - az)) : Infinity;
+    let tX = nx > 0 ? (c1 > c ? c + 1 - ax : ax - c) * perX : Infinity;
+    let tZ = nz > 0 ? (r1 > r ? r + 1 - az : az - r) * perZ : Infinity;
+
+    while (nx > 0 || nz > 0) {
+      if (nz === 0 || (nx > 0 && tX < tZ)) {
+        i += stepX; tX += perX; nx--;
+      } else if (nx === 0 || tZ < tX) {
+        i += stepZ; tZ += perZ; nz--;
+      } else {
+        if (blocked[i + stepX] || blocked[i + stepZ]) return false;
+        i += stepX + stepZ; tX += perX; tZ += perZ; nx--; nz--;
+      }
+      if (blocked[i] || dist[i] >= limit) return false;
+    }
+    return true;
+  }
+
+  // ---- flow field -------------------------------------------------------------------------
+  /** Lower the distance of cell j to nd and (re)queue it. The caller checked nd < dist[j]. */
+  function relax(j, nd) {
+    const old = dist[j];
+    if (old !== UNREACHED) {
+      // Already queued with a worse distance: unlink it from that bucket.
+      const p = queuePrev[j];
+      const n = queueNext[j];
+      if (p >= 0) queueNext[p] = n; else bucketHead[old & BUCKET_MASK] = n;
+      if (n >= 0) queuePrev[n] = p;
+    } else {
+      queued++;
+    }
+    dist[j] = nd;
+    const b = nd & BUCKET_MASK;
+    const head = bucketHead[b];
+    queueNext[j] = head;
+    queuePrev[j] = -1;
+    if (head >= 0) queuePrev[head] = j;
+    bucketHead[b] = j;
+  }
+
+  function buildField(from) {
+    dist.fill(UNREACHED);
+    bucketHead.fill(-1);
+    queued = 0;
+    relax(from, 0);
+    let level = 0;
+    while (queued > 0) {
+      const b = level & BUCKET_MASK;
+      const i = bucketHead[b];
+      if (i < 0) { level++; continue; }
+      const next = queueNext[i];
+      bucketHead[b] = next;
+      if (next >= 0) queuePrev[next] = -1;
+      queued--;
+      for (let k = 0; k < 8; k++) {
+        const j = i + OFFSET[k];
+        if (blocked[j]) continue;
+        if (k >= 4 && (blocked[i + SIDE_A[k]] || blocked[i + SIDE_B[k]])) continue;
+        const nd = level + STEP_COST[k];
+        if (nd < dist[j]) relax(j, nd);
+      }
+    }
+  }
+
+  /**
+   * The neighbour of cell i that continues a shortest path to the goal. Among equally cheap
+   * neighbours the one best aligned with the straight direction to the goal wins, so on open
+   * ground the descent hugs the direct line instead of running diagonally first.
+   * Returns -1 when no neighbour is closer to the goal than i itself.
+   */
+  function downhill(i) {
+    const gx = goalX - centreX(i);
+    const gz = goalZ - centreZ(i);
+    let best = -1;
+    let bestCost = UNREACHED;
+    let bestAlign = -Infinity;
+    for (let k = 0; k < 8; k++) {
+      const j = i + OFFSET[k];
+      if (blocked[j]) continue;
+      if (k >= 4 && (blocked[i + SIDE_A[k]] || blocked[i + SIDE_B[k]])) continue;
+      const cost = dist[j] + STEP_COST[k];
+      if (cost > bestCost) continue;
+      const align = DIR_X[k] * gx + DIR_Z[k] * gz;
+      if (cost < bestCost || align > bestAlign) {
+        best = j;
+        bestCost = cost;
+        bestAlign = align;
+      }
+    }
+    return best >= 0 && dist[best] < dist[i] ? best : -1;
+  }
+
+  // ---- public API -------------------------------------------------------------------------
+  function isWalkable(x, z) {
+    return inBounds(x, z) && !blocked[cellAt(x, z)];
+  }
+
+  /**
+   * Recompute the field toward (x, z). A point that is not on open ground (inside the grown
+   * margin of an obstacle, or outside the bounds) is served by the nearest open cell.
+   * Allocation-free; a target that stays in its cell costs nothing.
+   */
+  function updateTarget(x, z) {
+    hasTarget = true;
+    targetX = x;
+    targetZ = z;
+    let cell = cellAt(x, z);
+    if (inBounds(x, z) && !blocked[cell]) {
+      goalX = x;
+      goalZ = z;
+    } else {
+      if (blocked[cell]) cell = nearestOpen(x, z, false);
+      if (cell < 0) {             // the grid has no open cell at all
+        if (goal >= 0) dist.fill(UNREACHED);
+        goal = -1;
+        return;
+      }
+      goalX = centreX(cell);
+      goalZ = centreZ(cell);
+    }
+    if (cell === goal) return;
+    goal = cell;
+    buildField(cell);
+  }
+
+  /**
+   * Writes the unit direction to walk from (x, z) into out.x / out.z. Returns false when the
+   * target cannot be reached from there (out then holds the straight direction to the target,
+   * or zero when no target was ever set). The direction is zero only when standing on the target.
+   */
+  function sampleDir(x, z, out) {
+    if (goal < 0) {
+      if (hasTarget) aim(x, z, targetX, targetZ, out); else { out.x = 0; out.z = 0; }
+      return false;
+    }
+    const cell = cellAt(x, z);
+
+    if (blocked[cell]) {
+      // Inside an obstacle's margin (agents are thinner than the margin, or got shoved):
+      // leave through the nearest cell that has a path. Right beside the goal cell head for
+      // the target itself, which may be standing in the margin too.
+      const exit = nearestOpen(x, z, true);
+      if (exit < 0) { aim(x, z, targetX, targetZ, out); return false; }
+      if (exit === goal) aim(x, z, targetX, targetZ, out);
+      else aim(x, z, centreX(exit), centreZ(exit), out);
+      return true;
+    }
+    if (dist[cell] === UNREACHED) { aim(x, z, targetX, targetZ, out); return false; }
+    if (cell === goal) { aim(x, z, targetX, targetZ, out); return true; }
+
+    // Open ground all the way: walk straight instead of along the 8-direction grid path.
+    if (lineClear(x, z, goalX, goalZ, Infinity)) { aim(x, z, goalX, goalZ, out); return true; }
+
+    // Otherwise follow the field downhill, steering at the farthest of the next few cells
+    // that can be walked to in a straight line. Requiring every cell on that line to be
+    // closer to the goal than the current one keeps agents strictly descending (no loops).
+    const here = dist[cell];
+    let waypoint = downhill(cell);
+    if (waypoint < 0) { aim(x, z, goalX, goalZ, out); return true; }
+    let probe = waypoint;
+    for (let k = 1; k < LOOKAHEAD_CELLS && probe !== goal; k++) {
+      probe = downhill(probe);
+      if (probe < 0 || !lineClear(x, z, centreX(probe), centreZ(probe), here)) break;
+      waypoint = probe;
+    }
+    aim(x, z, centreX(waypoint), centreZ(waypoint), out);
+    return true;
+  }
+
+  /** Path distance in metres from (x, z) to the target along the grid (Infinity if unreachable). */
+  function distanceTo(x, z) {
+    if (goal < 0) return Infinity;
+    const cell = cellAt(x, z);
+    if (!blocked[cell]) return dist[cell] === UNREACHED ? Infinity : (dist[cell] / COST_ORTHO) * size;
+    const exit = nearestOpen(x, z, true);
+    if (exit < 0) return Infinity;
+    const dx = centreX(exit) - x;
+    const dz = centreZ(exit) - z;
+    return Math.sqrt(dx * dx + dz * dz) + (dist[exit] / COST_ORTHO) * size;
+  }
+
+  /** True when the straight segment crosses no blocked cell (both end cells included). */
+  function hasLineOfSight(x0, z0, x1, z1) {
+    return lineClear(x0, z0, x1, z1, Infinity);
+  }
+
+  function randomIndex(rng, count) {
+    const k = Math.floor(rng() * count);
+    return k >= 0 ? (k < count ? k : count - 1) : 0;
+  }
+
+  /** k-th (0-based) walkable cell of the given pickSpawn class. */
+  function nthOfClass(cls, k) {
+    for (let n = 0; n < walkableCount; n++) {
+      const i = walkable[n];
+      if (pickClass[i] === cls && k-- === 0) return i;
+    }
+    return -1;
+  }
+
+  /**
+   * A random open cell centre that has a path to the target and lies within
+   * [minDist, maxDist] of (px, pz), preferring cells the player cannot see. When the band
+   * holds no hidden cell the search widens in this order: hidden cells of a relaxed band,
+   * visible cells of the band, visible cells of the relaxed band, any cell at least half of
+   * minDist away, and finally the farthest reachable cell. Null only when nothing is reachable.
+   */
+  function pickSpawn(px, pz, opts) {
+    const rng = (opts && opts.rng) || Math.random;
+    const minDist = opts && opts.minDist > 0 ? opts.minDist : 0;
+    const maxDist = opts && opts.maxDist >= minDist ? opts.maxDist : Infinity;
+    if (walkableCount === 0) return null;
+    if (goal < 0) updateTarget(px, pz);     // no field yet: judge reachability toward the player
+    if (goal < 0) return null;
+
+    // A player hugging a wall stands inside the blocked margin, where every sight line ends in
+    // a blocked cell; judge visibility from the nearest open cell instead.
+    let eyeX = px;
+    let eyeZ = pz;
+    if (!isWalkable(px, pz)) {
+      const eye = nearestOpen(px, pz, false);
+      eyeX = centreX(eye);
+      eyeZ = centreZ(eye);
+    }
+
+    const min2 = minDist * minDist;
+    const max2 = maxDist * maxDist;
+
+    // Fast path: a handful of random probes almost always finds a hidden cell in the band.
+    for (let t = 0; t < SPAWN_PROBES; t++) {
+      const i = walkable[randomIndex(rng, walkableCount)];
+      if (dist[i] === UNREACHED) continue;
+      const cx = centreX(i);
+      const cz = centreZ(i);
+      const d2 = (cx - px) * (cx - px) + (cz - pz) * (cz - pz);
+      if (d2 < min2 || d2 > max2) continue;
+      if (!lineClear(cx, cz, eyeX, eyeZ, Infinity)) return { x: cx, z: cz };
+    }
+
+    // Full scan: classify every reachable cell, then draw uniformly from the best class.
+    const wideMin2 = min2 * BAND_RELAX_MIN * BAND_RELAX_MIN;
+    const wideMax2 = max2 * BAND_RELAX_MAX * BAND_RELAX_MAX;
+    const floor2 = min2 * BAND_FLOOR * BAND_FLOOR;
+    pickCounts.fill(0);
+    let farthest = -1;
+    let farthestD2 = -1;
+    for (let n = 0; n < walkableCount; n++) {
+      const i = walkable[n];
+      let cls = 0;
+      if (dist[i] !== UNREACHED) {
+        const cx = centreX(i);
+        const cz = centreZ(i);
+        const d2 = (cx - px) * (cx - px) + (cz - pz) * (cz - pz);
+        if (d2 > farthestD2) { farthestD2 = d2; farthest = i; }
+        if (d2 >= min2 && d2 <= max2) cls = lineClear(cx, cz, eyeX, eyeZ, Infinity) ? PICK_BAND_VISIBLE : PICK_BAND_HIDDEN;
+        else if (d2 >= wideMin2 && d2 <= wideMax2) cls = PICK_WIDE_UNTESTED;
+        else if (d2 >= floor2) cls = PICK_FAR;
+      }
+      pickClass[i] = cls;
+      pickCounts[cls]++;
+    }
+    // Sight lines of the relaxed band are only marched when the band itself had nothing hidden.
+    if (pickCounts[PICK_BAND_HIDDEN] === 0 && pickCounts[PICK_WIDE_UNTESTED] > 0) {
+      for (let n = 0; n < walkableCount; n++) {
+        const i = walkable[n];
+        if (pickClass[i] !== PICK_WIDE_UNTESTED) continue;
+        const cls = lineClear(centreX(i), centreZ(i), eyeX, eyeZ, Infinity) ? PICK_WIDE_VISIBLE : PICK_WIDE_HIDDEN;
+        pickClass[i] = cls;
+        pickCounts[cls]++;
+      }
+    }
+
+    let chosen = farthest;
+    for (let k = 0; k < PICK_ORDER.length; k++) {
+      const cls = PICK_ORDER[k];
+      if (pickCounts[cls] > 0) {
+        chosen = nthOfClass(cls, randomIndex(rng, pickCounts[cls]));
+        break;
+      }
+    }
+    return chosen >= 0 ? { x: centreX(chosen), z: centreZ(chosen) } : null;
+  }
+
+  /** Centre of a random open cell (the middle of the bounds if the whole grid is blocked). */
+  function randomWalkable(rng) {
+    if (walkableCount === 0) {
+      return { x: (bounds.minX + bounds.maxX) * 0.5, z: (bounds.minZ + bounds.maxZ) * 0.5 };
+    }
+    const i = walkable[randomIndex(rng || Math.random, walkableCount)];
+    return { x: centreX(i), z: centreZ(i) };
+  }
+
+  return {
+    cols, rows, cellSize: size, originX, originZ,
+    isWalkable, updateTarget, sampleDir, distanceTo, hasLineOfSight, pickSpawn, randomWalkable,
+  };
+}

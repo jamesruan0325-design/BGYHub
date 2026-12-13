@@ -1,0 +1,835 @@
+// Unit tests for the navigation grid / flow field (src/nav.js). Run: node --test test/
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createNav } from '../src/nav.js';
+import { mulberry32, rayAABB } from '../src/mathutil.js';
+
+// ---- helpers ------------------------------------------------------------------------------
+
+function box(minX, maxX, minZ, maxZ, extra = {}) {
+  return { minX, maxX, minY: 0, maxY: 3, minZ, maxZ, solid: true, bullets: true, active: true, ...extra };
+}
+
+/**
+ * Nav from an ASCII map: one character per 1 m cell, '#' = blocked (a box covering exactly
+ * that cell, agent radius 0). Cell (col, row) has its centre at (col + 0.5, row + 0.5).
+ * Any other character is open ground; letters can be looked up with `at(char)`.
+ */
+function asciiNav(lines) {
+  const rows = lines.length;
+  const cols = lines[0].length;
+  const colliders = [];
+  const marks = {};
+  const blocked = [];
+  for (let r = 0; r < rows; r++) {
+    assert.equal(lines[r].length, cols, 'ragged test map');
+    blocked.push([]);
+    for (let c = 0; c < cols; c++) {
+      const ch = lines[r][c];
+      blocked[r].push(ch === '#');
+      if (ch === '#') colliders.push(box(c, c + 1, r, r + 1));
+      else if (ch !== '.') marks[ch] = { x: c + 0.5, z: r + 0.5, c, r };
+    }
+  }
+  const nav = createNav({ bounds: { minX: 0, maxX: cols, minZ: 0, maxZ: rows }, colliders, cellSize: 1, agentRadius: 0 });
+  return { nav, cols, rows, blocked, at: (ch) => marks[ch] };
+}
+
+/** Straightforward O(n²) Dijkstra with the rules of the contract; returns metres per cell. */
+function referenceDistances(blocked, targetC, targetR) {
+  const rows = blocked.length;
+  const cols = blocked[0].length;
+  const dist = blocked.map((row) => row.map(() => Infinity));
+  const done = blocked.map((row) => row.map(() => false));
+  const open = (c, r) => c >= 0 && r >= 0 && c < cols && r < rows && !blocked[r][c];
+  dist[targetR][targetC] = 0;
+  for (;;) {
+    let bc = -1;
+    let br = -1;
+    let best = Infinity;
+    for (let r = 0; r < rows; r++) {
+      for (let c = 0; c < cols; c++) if (!done[r][c] && dist[r][c] < best) { best = dist[r][c]; bc = c; br = r; }
+    }
+    if (bc < 0) break;
+    done[br][bc] = true;
+    for (let dr = -1; dr <= 1; dr++) {
+      for (let dc = -1; dc <= 1; dc++) {
+        if (!dc && !dr) continue;
+        const c = bc + dc;
+        const r = br + dr;
+        if (!open(c, r)) continue;
+        if (dc && dr && !(open(bc + dc, br) && open(bc, br + dr))) continue;   // no corner cutting
+        const nd = best + (dc && dr ? 14 : 10);
+        if (nd < dist[r][c]) dist[r][c] = nd;
+      }
+    }
+  }
+  return dist.map((row) => row.map((d) => d / 10));
+}
+
+function randomAsciiMap(rng, cols, rows, density) {
+  const lines = [];
+  for (let r = 0; r < rows; r++) {
+    let line = '';
+    for (let c = 0; c < cols; c++) line += rng() < density ? '#' : '.';
+    lines.push(line);
+  }
+  return lines;
+}
+
+/** A random point (not just a cell centre) on open ground. */
+function randomOpenPoint(nav, rng, minX, maxX, minZ, maxZ) {
+  for (;;) {
+    const x = minX + rng() * (maxX - minX);
+    const z = minZ + rng() * (maxZ - minZ);
+    if (nav.isWalkable(x, z)) return { x, z };
+  }
+}
+
+const STEP = 0.2;
+
+/**
+ * Walk an agent along sampleDir in 0.2 m steps until it is within `arrive` of (tx, tz), or
+ * until `arrived(x, z)` says so. Asserts on every step that sampleDir succeeds with a unit
+ * vector and that the agent never stands in a blocked cell. Returns the distance walked.
+ */
+function walkToTarget(nav, start, tx, tz, { arrive = 0.25, arrived = null, label = '' } = {}) {
+  const out = { x: 0, z: 0 };
+  let x = start.x;
+  let z = start.z;
+  const route = nav.distanceTo(x, z);
+  assert.ok(Number.isFinite(route), `${label} start ${x},${z} has no path`);
+  const maxSteps = Math.ceil((route * 1.25 + 4) / STEP);
+  let walked = 0;
+  for (let s = 0; s <= maxSteps; s++) {
+    if (arrived ? arrived(x, z) : Math.hypot(tx - x, tz - z) <= arrive) return walked;
+    assert.equal(nav.sampleDir(x, z, out), true, `${label} sampleDir failed at ${x},${z}`);
+    assert.ok(Math.abs(Math.hypot(out.x, out.z) - 1) < 1e-9, `${label} direction is not unit length at ${x},${z}`);
+    x += out.x * STEP;
+    z += out.z * STEP;
+    walked += STEP;
+    assert.ok(nav.isWalkable(x, z), `${label} agent from ${start.x},${start.z} entered a blocked cell at ${x},${z}`);
+  }
+  assert.fail(`${label} agent from ${start.x},${start.z} did not arrive within ${maxSteps} steps (route ${route} m), stuck at ${x},${z}`);
+  return walked;
+}
+
+// A 40 x 40 m yard: a U-shaped trap (open to the north) plus boxes, some off the grid.
+function trapYard() {
+  const colliders = [
+    box(14, 15, 10, 22), box(25, 26, 10, 22), box(14, 26, 21, 22),      // the U
+    box(5, 8, 5, 9), box(30, 34, 6, 8), box(6, 10, 28, 31), box(28, 31, 26, 33),
+    box(18, 22, 34, 36), box(2, 4, 18, 20),
+    box(9.3, 11.7, 14.2, 17.9), box(31.5, 36.2, 15.4, 18.1), box(17.4, 18.3, 3.2, 6.6),
+    // perimeter walls just outside the bounds, like the real arena
+    box(-1, 0, -1, 41), box(40, 41, -1, 41), box(-1, 41, -1, 0), box(-1, 41, 40, 41),
+  ];
+  const nav = createNav({ bounds: { minX: 0, maxX: 40, minZ: 0, maxZ: 40 }, colliders, cellSize: 1, agentRadius: 0.5 });
+  return { nav, colliders };
+}
+
+// ---- grid construction --------------------------------------------------------------------
+
+test('nav: exposes the grid geometry', () => {
+  const nav = createNav({ bounds: { minX: -45, maxX: 45, minZ: -45, maxZ: 45 }, colliders: [], cellSize: 1, agentRadius: 0.5 });
+  assert.equal(nav.cols, 90);
+  assert.equal(nav.rows, 90);
+  assert.equal(nav.cellSize, 1);
+  assert.equal(nav.originX, -45);
+  assert.equal(nav.originZ, -45);
+
+  const coarse = createNav({ bounds: { minX: 0, maxX: 30, minZ: -10, maxZ: 10 }, colliders: [], cellSize: 2, agentRadius: 0.5 });
+  assert.equal(coarse.cols, 15);
+  assert.equal(coarse.rows, 10);
+  assert.equal(coarse.cellSize, 2);
+});
+
+test('nav: a cell is blocked when its centre lies inside a solid box grown by agentRadius', () => {
+  const bounds = { minX: 0, maxX: 20, minZ: 0, maxZ: 20 };
+  const colliders = [box(10, 12, 10, 12)];
+
+  const half = createNav({ bounds, colliders, cellSize: 1, agentRadius: 0.5 });
+  assert.equal(half.isWalkable(10.5, 10.5), false);
+  assert.equal(half.isWalkable(11.5, 11.5), false);
+  // Centres exactly on the grown edge (9.5 and 12.5) stay open: an agent of that radius fits.
+  assert.equal(half.isWalkable(9.5, 10.5), true);
+  assert.equal(half.isWalkable(12.5, 11.5), true);
+  assert.equal(half.isWalkable(10.5, 9.5), true);
+  assert.equal(half.isWalkable(11.5, 12.5), true);
+
+  const wide = createNav({ bounds, colliders, cellSize: 1, agentRadius: 0.6 });
+  assert.equal(wide.isWalkable(9.5, 10.5), false);
+  assert.equal(wide.isWalkable(12.5, 11.5), false);
+  assert.equal(wide.isWalkable(9.5, 9.5), false, 'the grown box is a box: its corner cell is blocked too');
+  assert.equal(wide.isWalkable(8.5, 10.5), true);
+  assert.equal(wide.isWalkable(13.5, 13.5), true);
+  // Walkability is per cell: any point of a blocked cell is blocked, even outside the box itself.
+  assert.equal(wide.isWalkable(9.01, 10.99), false);
+  assert.equal(wide.isWalkable(8.99, 10.99), true);
+
+  const none = createNav({ bounds, colliders, cellSize: 1, agentRadius: 0 });
+  assert.equal(none.isWalkable(10.5, 10.5), false);
+  assert.equal(none.isWalkable(9.5, 10.5), true);
+});
+
+test('nav: non-solid and inactive colliders do not block', () => {
+  const bounds = { minX: 0, maxX: 10, minZ: 0, maxZ: 10 };
+  const nav = createNav({
+    bounds,
+    colliders: [box(2, 4, 2, 4, { solid: false }), box(6, 8, 6, 8, { active: false }), box(2, 4, 6, 8)],
+    cellSize: 1,
+    agentRadius: 0.5,
+  });
+  assert.equal(nav.isWalkable(2.5, 2.5), true, 'solid:false is ignored');
+  assert.equal(nav.isWalkable(6.5, 6.5), true, 'active:false is ignored');
+  assert.equal(nav.isWalkable(2.5, 6.5), false);
+});
+
+test('nav: colliders added after construction are ignored (barrels)', () => {
+  const colliders = [];
+  const nav = createNav({ bounds: { minX: 0, maxX: 10, minZ: 0, maxZ: 10 }, colliders, cellSize: 1, agentRadius: 0.5 });
+  colliders.push(box(4, 6, 4, 6));
+  nav.updateTarget(1.5, 1.5);
+  assert.equal(nav.isWalkable(4.5, 4.5), true);
+  assert.ok(Number.isFinite(nav.distanceTo(4.5, 4.5)));
+});
+
+test('nav: nothing outside the bounds is walkable', () => {
+  const nav = createNav({ bounds: { minX: -5, maxX: 5, minZ: -5, maxZ: 5 }, colliders: [], cellSize: 1, agentRadius: 0.5 });
+  assert.equal(nav.isWalkable(0, 0), true);
+  assert.equal(nav.isWalkable(-4.99, 4.99), true);
+  assert.equal(nav.isWalkable(5.01, 0), false);
+  assert.equal(nav.isWalkable(0, -5.01), false);
+  assert.equal(nav.isWalkable(NaN, 0), false);
+  assert.equal(nav.isWalkable(Infinity, 0), false);
+});
+
+// ---- flow field ---------------------------------------------------------------------------
+
+test('nav: before any target everything is unreachable and nothing throws', () => {
+  const { nav } = asciiNav(['....', '....']);
+  const out = { x: 9, z: 9 };
+  assert.equal(nav.distanceTo(0.5, 0.5), Infinity);
+  assert.equal(nav.sampleDir(0.5, 0.5, out), false);
+  assert.deepEqual(out, { x: 0, z: 0 });
+  assert.equal(nav.hasLineOfSight(0.5, 0.5, 3.5, 1.5), true);
+});
+
+test('nav: on open ground distanceTo is the octile distance to the target cell', () => {
+  const lines = [];
+  for (let r = 0; r < 12; r++) lines.push('.'.repeat(12));
+  const { nav } = asciiNav(lines);
+  nav.updateTarget(2.3, 3.8);       // cell (2, 3)
+  for (let r = 0; r < 12; r++) {
+    for (let c = 0; c < 12; c++) {
+      const dc = Math.abs(c - 2);
+      const dr = Math.abs(r - 3);
+      const expected = (14 * Math.min(dc, dr) + 10 * Math.abs(dc - dr)) / 10;
+      assert.ok(Math.abs(nav.distanceTo(c + 0.5, r + 0.5) - expected) < 1e-9, `cell ${c},${r}`);
+    }
+  }
+  assert.equal(nav.distanceTo(2.9, 3.1), 0, 'anywhere in the target cell is distance 0');
+});
+
+test('nav: distances scale with the cell size', () => {
+  const nav = createNav({ bounds: { minX: 0, maxX: 20, minZ: 0, maxZ: 20 }, colliders: [], cellSize: 2, agentRadius: 0.5 });
+  nav.updateTarget(1, 1);           // cell (0, 0)
+  assert.ok(Math.abs(nav.distanceTo(7, 1) - 6) < 1e-9);        // 3 cells east
+  assert.ok(Math.abs(nav.distanceTo(5, 5) - 2.8 * 2) < 1e-9);  // 2 diagonal cells
+});
+
+test('nav: the field routes around a wall (hand-checked distances)', () => {
+  const { nav, at } = asciiNav([
+    '..........',
+    '....#.....',
+    '.T..#..A..',
+    '....#.....',
+    '..........',
+  ]);
+  const t = at('T');
+  nav.updateTarget(t.x, t.z);
+  // A(7,2) → (6,1) → (5,0) → (4,0) → (3,0) → (2,1) → T(1,2): four diagonal + two straight steps.
+  // (The diagonal (4,0) → (3,1) would cut the wall's corner and is not allowed.)
+  assert.ok(Math.abs(nav.distanceTo(at('A').x, at('A').z) - 7.6) < 1e-9);
+  assert.ok(Math.abs(nav.distanceTo(5.5, 2.5) - 6.8) < 1e-9);   // right behind the wall: (5,1), (5,0), then as above
+  assert.ok(Math.abs(nav.distanceTo(3.5, 2.5) - 2.0) < 1e-9);   // same side as the target
+  assert.equal(nav.distanceTo(4.5, 2.5) > 0, true);             // inside the wall: served by a neighbour
+});
+
+test('nav: diagonal steps never cut a corner', () => {
+  // One of the two side cells blocked: the diagonal A → T is forbidden, the detour costs 2.0.
+  const one = asciiNav(['T#', '.A']);
+  one.nav.updateTarget(0.5, 0.5);
+  assert.ok(Math.abs(one.nav.distanceTo(1.5, 1.5) - 2.0) < 1e-9);
+  const out = { x: 0, z: 0 };
+  // From the far corner of A's cell there is no clear straight line: the first move is due west.
+  assert.equal(one.nav.sampleDir(1.9, 1.9, out), true);
+  assert.ok(out.x < 0 && Math.abs(out.z) < 0.5, `expected a westward step, got ${out.x},${out.z}`);
+
+  // Both side cells blocked: the two open cells only touch at a corner and are not connected.
+  const both = asciiNav(['T#', '#A']);
+  both.nav.updateTarget(0.5, 0.5);
+  assert.equal(both.nav.distanceTo(1.5, 1.5), Infinity);
+  assert.equal(both.nav.sampleDir(1.5, 1.5, out), false);
+});
+
+test('nav: the field matches a reference Dijkstra on random maps', () => {
+  const rng = mulberry32(2024);
+  for (let m = 0; m < 6; m++) {
+    const lines = randomAsciiMap(rng, 28, 22, 0.28);
+    const { nav, blocked, cols, rows } = asciiNav(lines);
+    let tc;
+    let tr;
+    do { tc = Math.floor(rng() * cols); tr = Math.floor(rng() * rows); } while (blocked[tr][tc]);
+    nav.updateTarget(tc + 0.5, tr + 0.5);
+    const ref = referenceDistances(blocked, tc, tr);
+    let reachable = 0;
+    for (let r = 0; r < rows; r++) {
+      for (let c = 0; c < cols; c++) {
+        if (blocked[r][c]) continue;
+        const got = nav.distanceTo(c + 0.5, r + 0.5);
+        if (ref[r][c] === Infinity) assert.equal(got, Infinity, `map ${m} cell ${c},${r} should be unreachable`);
+        else { reachable++; assert.ok(Math.abs(got - ref[r][c]) < 1e-9, `map ${m} cell ${c},${r}: ${got} vs ${ref[r][c]}`); }
+      }
+    }
+    assert.ok(reachable > 20, 'test map should have a sizeable reachable area');
+  }
+});
+
+test('nav: retargeting rebuilds the field; moving inside the same cell keeps it', () => {
+  const { nav } = asciiNav(['......', '......', '......']);
+  nav.updateTarget(0.5, 0.5);
+  assert.ok(Math.abs(nav.distanceTo(5.5, 0.5) - 5) < 1e-9);
+  nav.updateTarget(5.5, 0.5);
+  assert.equal(nav.distanceTo(5.5, 0.5), 0);
+  assert.ok(Math.abs(nav.distanceTo(0.5, 0.5) - 5) < 1e-9);
+  // Same cell, different point: agents inside the cell walk to the new point.
+  nav.updateTarget(5.9, 0.9);
+  const out = { x: 0, z: 0 };
+  assert.equal(nav.sampleDir(5.1, 0.1, out), true);
+  assert.ok(Math.abs(out.x - Math.SQRT1_2) < 1e-9 && Math.abs(out.z - Math.SQRT1_2) < 1e-9);
+});
+
+// ---- sampleDir ----------------------------------------------------------------------------
+
+test('nav: with a clear line agents walk straight at the target (no grid zig-zag)', () => {
+  const { nav } = trapYard();
+  const tx = 20.3;
+  const tz = 30.6;
+  nav.updateTarget(tx, tz);
+  const out = { x: 0, z: 0 };
+  const rng = mulberry32(5);
+  let checked = 0;
+  for (let i = 0; i < 400; i++) {
+    const p = randomOpenPoint(nav, rng, 0, 40, 0, 40);
+    if (!nav.hasLineOfSight(p.x, p.z, tx, tz)) continue;
+    const len = Math.hypot(tx - p.x, tz - p.z);
+    if (len < 1e-3) continue;
+    assert.equal(nav.sampleDir(p.x, p.z, out), true);
+    assert.ok(Math.abs(out.x - (tx - p.x) / len) < 1e-9 && Math.abs(out.z - (tz - p.z) / len) < 1e-9, `from ${p.x},${p.z}`);
+    checked++;
+  }
+  assert.ok(checked > 50, `only ${checked} starts had a clear line`);
+});
+
+test('nav: standing on the target gives a zero direction and still reports success', () => {
+  const { nav } = asciiNav(['....', '....']);
+  nav.updateTarget(1.25, 0.75);
+  const out = { x: 5, z: 5 };
+  assert.equal(nav.sampleDir(1.25, 0.75, out), true);
+  assert.deepEqual(out, { x: 0, z: 0 });
+});
+
+test('nav: agents from everywhere reach a target behind a U-shaped trap without touching blocked cells', () => {
+  const { nav } = trapYard();
+  const tx = 20.3;
+  const tz = 30.6;     // south of the U; the U opens to the north
+  nav.updateTarget(tx, tz);
+  const rng = mulberry32(99);
+  const starts = [
+    { x: 20, z: 15 }, { x: 16.2, z: 20.1 }, { x: 23.8, z: 19.9 }, { x: 20, z: 20.4 },   // deep inside the trap
+    { x: 0.6, z: 0.6 }, { x: 39.4, z: 0.6 }, { x: 0.6, z: 39.4 }, { x: 39.4, z: 39.4 },
+  ];
+  for (let i = 0; i < 400; i++) starts.push(randomOpenPoint(nav, rng, 0, 40, 0, 40));
+  let worstDetour = 0;
+  for (const s of starts) {
+    const route = nav.distanceTo(s.x, s.z);
+    const walked = walkToTarget(nav, s, tx, tz, { label: 'trap' });
+    worstDetour = Math.max(worstDetour, walked - route);
+  }
+  // Smoothed paths should never be noticeably longer than the grid route they follow.
+  assert.ok(worstDetour < 2.5, `worst detour over the grid route: ${worstDetour} m`);
+  // The trap really is one: from inside it the route is far longer than the straight line.
+  assert.ok(nav.distanceTo(20, 20.4) > 3 * Math.hypot(tx - 20, tz - 20.4));
+});
+
+test('nav: agents find their way into the U when the target hides inside it', () => {
+  const { nav } = trapYard();
+  const tx = 19.7;
+  const tz = 19.4;
+  nav.updateTarget(tx, tz);
+  const rng = mulberry32(123);
+  for (let i = 0; i < 300; i++) walkToTarget(nav, randomOpenPoint(nav, rng, 0, 40, 0, 40), tx, tz, { label: 'into-U' });
+});
+
+test('nav: agents solve random mazes from every reachable cell', () => {
+  const rng = mulberry32(31337);
+  let walkedAgents = 0;
+  for (let m = 0; m < 12; m++) {
+    const { nav, blocked, cols, rows } = asciiNav(randomAsciiMap(rng, 30, 30, 0.3));
+    let tc;
+    let tr;
+    do { tc = Math.floor(rng() * cols); tr = Math.floor(rng() * rows); } while (blocked[tr][tc]);
+    const tx = tc + 0.2 + rng() * 0.6;
+    const tz = tr + 0.2 + rng() * 0.6;
+    nav.updateTarget(tx, tz);
+    for (let r = 0; r < rows; r++) {
+      for (let c = 0; c < cols; c++) {
+        if (blocked[r][c]) continue;
+        const start = { x: c + 0.05 + rng() * 0.9, z: r + 0.05 + rng() * 0.9 };
+        if (nav.distanceTo(start.x, start.z) === Infinity) continue;
+        walkToTarget(nav, start, tx, tz, { label: `maze ${m}` });
+        walkedAgents++;
+      }
+    }
+  }
+  assert.ok(walkedAgents > 2000, `only ${walkedAgents} agents walked`);
+});
+
+test('nav: chasing a moving target never puts an agent into a blocked cell', () => {
+  const { nav } = trapYard();
+  const rng = mulberry32(8);
+  // The target runs laps around the U (on open ground) at 4 m/s; agents walk 5 m/s.
+  const lap = [{ x: 12.5, z: 8.5 }, { x: 27.5, z: 8.5 }, { x: 27.5, z: 24.5 }, { x: 12.5, z: 24.5 }];
+  const agents = [];
+  for (let i = 0; i < 40; i++) agents.push({ ...randomOpenPoint(nav, rng, 0, 40, 0, 40), caught: false });
+  const out = { x: 0, z: 0 };
+  let tx = lap[0].x;
+  let tz = lap[0].z;
+  let leg = 1;
+  const dt = 0.04;
+  for (let frame = 0; frame < 2500; frame++) {
+    const goal = lap[leg];
+    const d = Math.hypot(goal.x - tx, goal.z - tz);
+    const move = 4 * dt;
+    if (d <= move) { tx = goal.x; tz = goal.z; leg = (leg + 1) % lap.length; } else { tx += ((goal.x - tx) / d) * move; tz += ((goal.z - tz) / d) * move; }
+    assert.ok(nav.isWalkable(tx, tz), 'test bug: the lap must stay on open ground');
+    if (frame % 5 === 0) nav.updateTarget(tx, tz);     // every 0.2 s, like the game
+    for (const a of agents) {
+      if (Math.hypot(tx - a.x, tz - a.z) < 0.6) { a.caught = true; continue; }
+      assert.equal(nav.sampleDir(a.x, a.z, out), true);
+      a.x += out.x * 5 * dt;
+      a.z += out.z * 5 * dt;
+      assert.ok(nav.isWalkable(a.x, a.z), `agent entered a blocked cell at ${a.x},${a.z} (frame ${frame})`);
+    }
+  }
+  assert.ok(agents.every((a) => a.caught), 'every agent should have caught up with the target at least once');
+});
+
+test('nav: from a blocked cell agents steer to the nearest open cell, then carry on', () => {
+  const bounds = { minX: 0, maxX: 20, minZ: 0, maxZ: 20 };
+  const nav = createNav({ bounds, colliders: [box(10, 12, 10, 12)], cellSize: 1, agentRadius: 0.6 });
+  nav.updateTarget(17.5, 11.5);
+  // (9.7, 11.2) is outside the box but inside its grown margin: cell (9, 11) is blocked.
+  assert.equal(nav.isWalkable(9.7, 11.2), false);
+  const out = { x: 0, z: 0 };
+  assert.equal(nav.sampleDir(9.7, 11.2, out), true);
+  const ex = 8.5 - 9.7;      // nearest open cell centre is (8.5, 11.5)
+  const ez = 11.5 - 11.2;
+  const el = Math.hypot(ex, ez);
+  assert.ok(Math.abs(out.x - ex / el) < 1e-9 && Math.abs(out.z - ez / el) < 1e-9, `got ${out.x},${out.z}`);
+  assert.ok(Number.isFinite(nav.distanceTo(9.7, 11.2)));
+  assert.ok(nav.distanceTo(9.7, 11.2) > nav.distanceTo(8.5, 11.5));
+
+  // Follow it: the agent leaves the margin within a few steps and never comes back.
+  let x = 9.7;
+  let z = 11.2;
+  let left = -1;
+  for (let s = 0; s < 400 && Math.hypot(17.5 - x, 11.5 - z) > 0.25; s++) {
+    assert.equal(nav.sampleDir(x, z, out), true);
+    x += out.x * STEP;
+    z += out.z * STEP;
+    if (nav.isWalkable(x, z)) { if (left < 0) left = s; } else assert.ok(left < 0, 're-entered the margin');
+  }
+  assert.ok(left >= 0 && left <= 6, `took ${left} steps to leave the margin`);
+  assert.ok(Math.hypot(17.5 - x, 11.5 - z) <= 0.25, 'did not arrive');
+});
+
+test('nav: an unreachable target reports false and the straight direction', () => {
+  const { nav, at } = asciiNav([
+    '..........',
+    '..#####...',
+    '..#...#...',
+    '..#.T.#.A.',
+    '..#...#...',
+    '..#####...',
+    '..........',
+  ]);
+  const t = at('T');
+  const a = at('A');
+  nav.updateTarget(t.x, t.z);
+  assert.equal(nav.distanceTo(a.x, a.z), Infinity);
+  const out = { x: 0, z: 0 };
+  assert.equal(nav.sampleDir(a.x, a.z, out), false);
+  assert.ok(Math.abs(out.x + 1) < 1e-9 && Math.abs(out.z) < 1e-9, 'out holds the direct direction');
+  assert.equal(nav.sampleDir(0.5, 0.5, out), false);
+  const len = Math.hypot(t.x - 0.5, t.z - 0.5);
+  assert.ok(Math.abs(out.x - (t.x - 0.5) / len) < 1e-9 && Math.abs(out.z - (t.z - 0.5) / len) < 1e-9);
+  // Inside the room everything works.
+  assert.ok(Math.abs(nav.distanceTo(3.5, 2.5) - 1.4) < 1e-9);
+  assert.equal(nav.sampleDir(3.5, 2.5, out), true);
+  // A blocked cell with no reachable neighbour at all would still be served by the room:
+  assert.ok(Number.isFinite(nav.distanceTo(2.5, 3.5)), 'the wall cell next to the room exits into it');
+});
+
+test('nav: a target inside a blocked cell is served by the nearest open cell', () => {
+  const bounds = { minX: 0, maxX: 24, minZ: 0, maxZ: 24 };
+  const nav = createNav({ bounds, colliders: [box(10, 14, 10, 14)], cellSize: 1, agentRadius: 0.5 });
+  nav.updateTarget(11.2, 12.3);                 // inside the box; nearest open centre is (9.5, 12.5)
+  assert.equal(nav.distanceTo(9.5, 12.5), 0);
+  assert.ok(Math.abs(nav.distanceTo(9.5, 15.5) - 3) < 1e-9);
+  assert.ok(Number.isFinite(nav.distanceTo(20.5, 12.5)));
+
+  // Agents arrive in that cell (distance 0) on open ground; once there they turn toward the real target.
+  const rng = mulberry32(4);
+  const inGoalCell = (x, z) => nav.distanceTo(x, z) === 0;
+  for (let i = 0; i < 60; i++) {
+    walkToTarget(nav, randomOpenPoint(nav, rng, 0, 24, 0, 24), 9.5, 12.5, { arrived: inGoalCell, label: 'blocked-target' });
+  }
+  const out = { x: 0, z: 0 };
+  assert.equal(nav.sampleDir(9.5, 12.5, out), true);
+  const len = Math.hypot(11.2 - 9.5, 12.3 - 12.5);
+  assert.ok(Math.abs(out.x - (11.2 - 9.5) / len) < 1e-9 && Math.abs(out.z - (12.3 - 12.5) / len) < 1e-9);
+  // ...and keep pushing toward it from the margin right next to that cell (no flip-flopping).
+  assert.equal(nav.isWalkable(10.2, 12.4), false);
+  assert.equal(nav.sampleDir(10.2, 12.4, out), true);
+  assert.ok(out.x > 0.9, `expected to keep heading for the target, got ${out.x},${out.z}`);
+});
+
+test('nav: a target outside the bounds is served by the nearest edge cell', () => {
+  const { nav } = asciiNav(['.....', '.....', '.....']);
+  nav.updateTarget(9, 1.4);
+  assert.equal(nav.distanceTo(4.5, 1.5), 0);
+  assert.ok(Math.abs(nav.distanceTo(0.5, 1.5) - 4) < 1e-9);
+  const out = { x: 0, z: 0 };
+  assert.equal(nav.sampleDir(0.5, 1.5, out), true);
+  assert.ok(out.x > 0.99);
+});
+
+test('nav: a grid without any open cell never throws', () => {
+  const nav = createNav({ bounds: { minX: 0, maxX: 3, minZ: 0, maxZ: 3 }, colliders: [box(-1, 4, -1, 4)], cellSize: 1, agentRadius: 0.5 });
+  const out = { x: 0, z: 0 };
+  nav.updateTarget(1.5, 1.5);
+  assert.equal(nav.isWalkable(1.5, 1.5), false);
+  assert.equal(nav.distanceTo(1.5, 1.5), Infinity);
+  assert.equal(nav.sampleDir(0.5, 0.5, out), false);
+  assert.equal(nav.hasLineOfSight(0.5, 0.5, 2.5, 2.5), false);
+  assert.equal(nav.pickSpawn(1.5, 1.5, { minDist: 1, maxDist: 2, rng: mulberry32(1) }), null);
+  assert.deepEqual(nav.randomWalkable(mulberry32(1)), { x: 1.5, z: 1.5 });
+});
+
+// ---- line of sight ------------------------------------------------------------------------
+
+test('nav: hasLineOfSight on hand-made cases', () => {
+  const { nav } = asciiNav([
+    '........',
+    '...#....',
+    '...#....',
+    '........',
+    '.....#..',
+    '....#...',
+  ]);
+  assert.equal(nav.hasLineOfSight(0.5, 0.5, 7.5, 0.5), true, 'open row');
+  assert.equal(nav.hasLineOfSight(0.5, 1.5, 7.5, 1.5), false, 'through the wall');
+  assert.equal(nav.hasLineOfSight(7.5, 1.5, 0.5, 1.5), false, 'symmetric');
+  assert.equal(nav.hasLineOfSight(0.5, 3.5, 7.5, 3.5), true, 'just below the wall');
+  assert.equal(nav.hasLineOfSight(1.2, 1.3, 1.8, 1.9), true, 'inside one cell');
+  assert.equal(nav.hasLineOfSight(3.5, 1.5, 0.5, 1.5), false, 'starting in a blocked cell');
+  assert.equal(nav.hasLineOfSight(0.5, 1.5, 3.5, 1.5), false, 'ending in a blocked cell');
+  assert.equal(nav.hasLineOfSight(2.5, 0.2, 4.5, 0.9), true, 'passing over the top of the wall');
+  assert.equal(nav.hasLineOfSight(2.5, 0.5, 4.5, 2.5), false, 'clipping the wall diagonally');
+  // Exactly through grid corners whose four cells are all open: fine.
+  assert.equal(nav.hasLineOfSight(5.5, 0.5, 7.5, 2.5), true);
+  // Exactly through the corner shared by two diagonal blockers, (5,4) and (4,5): no squeezing through.
+  assert.equal(nav.hasLineOfSight(3.5, 3.5, 5.5, 5.5), false);
+  assert.equal(nav.hasLineOfSight(5.5, 5.5, 3.5, 3.5), false);
+  // Exactly through a corner with a single blocker beside it, (3,2), also counts as blocked:
+  // the same rule the field uses for diagonal steps.
+  assert.equal(nav.hasLineOfSight(2.5, 2.5, 4.5, 4.5), false);
+  assert.equal(nav.hasLineOfSight(4.5, 4.5, 2.5, 2.5), false);
+  // A hair off the corner the line is clear again.
+  assert.equal(nav.hasLineOfSight(2.5, 2.6, 4.5, 4.6), true);
+});
+
+test('nav: hasLineOfSight agrees with an exact segment-vs-cell test on random maps', () => {
+  const rng = mulberry32(777);
+  let clear = 0;
+  let obstructed = 0;
+  for (let m = 0; m < 8; m++) {
+    const { nav, blocked, cols, rows } = asciiNav(randomAsciiMap(rng, 24, 18, 0.12));
+    for (let k = 0; k < 500; k++) {
+      const x0 = rng() * cols;
+      const z0 = rng() * rows;
+      const x1 = rng() * cols;
+      const z1 = rng() * rows;
+      const len = Math.hypot(x1 - x0, z1 - z0);
+      if (len < 1e-6) continue;
+      const dx = (x1 - x0) / len;
+      const dz = (z1 - z0) / len;
+      let hit = false;
+      for (let r = 0; r < rows && !hit; r++) {
+        for (let c = 0; c < cols && !hit; c++) {
+          if (!blocked[r][c]) continue;
+          hit = rayAABB(x0, 0, z0, dx, 0, dz, { minX: c, maxX: c + 1, minY: -1, maxY: 1, minZ: r, maxZ: r + 1 }, len) >= 0;
+        }
+      }
+      assert.equal(nav.hasLineOfSight(x0, z0, x1, z1), !hit, `map ${m}: (${x0},${z0}) → (${x1},${z1})`);
+      assert.equal(nav.hasLineOfSight(x1, z1, x0, z0), !hit, 'symmetric');
+      if (hit) obstructed++; else clear++;
+    }
+  }
+  assert.ok(clear > 300 && obstructed > 300, `unbalanced sample: ${clear} clear, ${obstructed} obstructed`);
+});
+
+test('nav: line-of-sight end points outside the grid are clamped instead of throwing', () => {
+  const { nav } = asciiNav(['....', '.#..', '....']);
+  assert.equal(nav.hasLineOfSight(-5, 0.5, 9, 0.5), true);
+  assert.equal(nav.hasLineOfSight(-5, 1.5, 9, 1.5), false);
+  assert.equal(typeof nav.hasLineOfSight(NaN, 1, 2, 2), 'boolean');
+});
+
+// ---- spawn points -------------------------------------------------------------------------
+
+function isHidden(nav, p, px, pz) { return !nav.hasLineOfSight(p.x, p.z, px, pz); }
+function isCellCentre(v) { return Math.abs((v % 1) - 0.5) < 1e-9; }
+
+test('nav: pickSpawn returns hidden, reachable cell centres inside the distance band', () => {
+  const { nav } = trapYard();
+  const px = 20.3;
+  const pz = 30.6;
+  nav.updateTarget(px, pz);
+  const rng = mulberry32(42);
+  const seen = new Set();
+  for (let i = 0; i < 600; i++) {
+    const p = nav.pickSpawn(px, pz, { minDist: 10, maxDist: 22, rng });
+    assert.ok(p, 'a spawn point exists');
+    assert.ok(isCellCentre(p.x) && isCellCentre(p.z), 'cell centre');
+    assert.ok(nav.isWalkable(p.x, p.z));
+    assert.ok(Number.isFinite(nav.distanceTo(p.x, p.z)));
+    const d = Math.hypot(p.x - px, p.z - pz);
+    assert.ok(d >= 10 && d <= 22, `distance ${d}`);
+    assert.ok(isHidden(nav, p, px, pz), `visible spawn at ${p.x},${p.z} although hidden cells exist`);
+    seen.add(`${p.x},${p.z}`);
+  }
+  assert.ok(seen.size > 60, `spawns should be spread out, got ${seen.size} distinct cells`);
+});
+
+test('nav: pickSpawn returns a fresh object and is deterministic for a given rng', () => {
+  const { nav } = trapYard();
+  nav.updateTarget(20, 30);
+  const a = nav.pickSpawn(20, 30, { minDist: 10, maxDist: 22, rng: mulberry32(1) });
+  const b = nav.pickSpawn(20, 30, { minDist: 10, maxDist: 22, rng: mulberry32(1) });
+  assert.notEqual(a, b);
+  assert.deepEqual(a, b);
+  assert.deepEqual(Object.keys(a).sort(), ['x', 'z']);
+});
+
+test('nav: pickSpawn prefers the few hidden cells of an otherwise open band', () => {
+  // One short wall: only its shadow is out of sight.
+  const { nav } = asciiNav([
+    '........................',
+    '........................',
+    '........................',
+    '...............#........',
+    '...P...........#........',
+    '...............#........',
+    '........................',
+    '........................',
+    '........................',
+  ]);
+  const px = 3.5;
+  const pz = 4.5;
+  nav.updateTarget(px, pz);
+  const rng = mulberry32(6);
+  for (let i = 0; i < 300; i++) {
+    const p = nav.pickSpawn(px, pz, { minDist: 8, maxDist: 30, rng });
+    assert.ok(isHidden(nav, p, px, pz), `visible spawn at ${p.x},${p.z}`);
+    assert.ok(p.x > 16, 'the shadow lies behind the wall');
+  }
+});
+
+test('nav: pickSpawn falls back to visible cells of the band on open ground', () => {
+  const lines = [];
+  for (let r = 0; r < 30; r++) lines.push('.'.repeat(30));
+  const { nav } = asciiNav(lines);
+  nav.updateTarget(15.5, 15.5);
+  const rng = mulberry32(3);
+  const seen = new Set();
+  for (let i = 0; i < 300; i++) {
+    const p = nav.pickSpawn(15.5, 15.5, { minDist: 6, maxDist: 10, rng });
+    const d = Math.hypot(p.x - 15.5, p.z - 15.5);
+    assert.ok(d >= 6 && d <= 10, `distance ${d}`);
+    seen.add(`${p.x},${p.z}`);
+  }
+  assert.ok(seen.size > 80, `visible fallback should still be random, got ${seen.size} cells`);
+});
+
+test('nav: pickSpawn relaxes the band for a hidden cell before accepting a visible one', () => {
+  // The only cover is a wall whose shadow starts beyond maxDist (but inside 1.5 × maxDist).
+  const lines = [];
+  for (let r = 0; r < 9; r++) lines.push('.'.repeat(40));
+  for (const r of [3, 4, 5]) lines[r] = `${'.'.repeat(25)}#${'.'.repeat(14)}`;
+  const { nav } = asciiNav(lines);
+  const px = 2.5;
+  const pz = 4.5;
+  nav.updateTarget(px, pz);
+  const rng = mulberry32(12);
+  for (let i = 0; i < 200; i++) {
+    const p = nav.pickSpawn(px, pz, { minDist: 10, maxDist: 20, rng });
+    const d = Math.hypot(p.x - px, p.z - pz);
+    assert.ok(isHidden(nav, p, px, pz), `visible spawn at ${p.x},${p.z}`);
+    assert.ok(d > 20 && d <= 30, `relaxed band is (20, 30], got ${d}`);
+  }
+});
+
+test('nav: pickSpawn widens the band, then takes anything far enough, then the farthest cell', () => {
+  const lines = [];
+  for (let r = 0; r < 10; r++) lines.push('.'.repeat(10));
+  const { nav } = asciiNav(lines);
+  const rng = mulberry32(21);
+  const opts = { minDist: 16, maxDist: 40, rng };
+
+  // From a corner the far cells are 12–12.7 m away: inside the relaxed band [12, 60].
+  nav.updateTarget(0.5, 0.5);
+  for (let i = 0; i < 50; i++) {
+    const p = nav.pickSpawn(0.5, 0.5, opts);
+    assert.ok(Math.hypot(p.x - 0.5, p.z - 0.5) >= 12 - 1e-9);
+  }
+  // From (2.5, 2.5) nothing reaches 12 m, but some cells are at least half of minDist away.
+  nav.updateTarget(2.5, 2.5);
+  for (let i = 0; i < 50; i++) {
+    const p = nav.pickSpawn(2.5, 2.5, opts);
+    assert.ok(Math.hypot(p.x - 2.5, p.z - 2.5) >= 8 - 1e-9);
+  }
+  // From the middle even that fails: the farthest cell (a corner) is used rather than null.
+  nav.updateTarget(5.5, 5.5);
+  for (let i = 0; i < 20; i++) {
+    const p = nav.pickSpawn(5.5, 5.5, opts);
+    assert.deepEqual(p, { x: 0.5, z: 0.5 });
+  }
+});
+
+test('nav: pickSpawn only returns cells that can reach the target', () => {
+  const lines = [
+    '....................',
+    '..#######...........',
+    '..#.....#...........',
+    '..#.....#...........',
+    '..#.....#...........',
+    '..#######...........',
+    '....................',
+    '....................',
+  ];
+  const { nav } = asciiNav(lines);
+  const inRoom = (p) => p.x > 3 && p.x < 8 && p.z > 2 && p.z < 5;
+  const rng = mulberry32(17);
+
+  nav.updateTarget(15.5, 6.5);                       // player outside: never spawn in the sealed room
+  for (let i = 0; i < 400; i++) {
+    const p = nav.pickSpawn(15.5, 6.5, { minDist: 4, maxDist: 16, rng });
+    assert.ok(!inRoom(p), `spawned inside the sealed room at ${p.x},${p.z}`);
+    assert.ok(Number.isFinite(nav.distanceTo(p.x, p.z)));
+  }
+  nav.updateTarget(3.5, 3.5);                        // player inside: only the room can reach them
+  for (let i = 0; i < 100; i++) {
+    const p = nav.pickSpawn(3.5, 3.5, { minDist: 4, maxDist: 16, rng });
+    assert.ok(inRoom(p), `spawned outside the sealed room at ${p.x},${p.z}`);
+  }
+});
+
+test('nav: pickSpawn works before any target was set and for a player standing in a blocked cell', () => {
+  const fresh = trapYard().nav;
+  const first = fresh.pickSpawn(20.3, 30.6, { minDist: 10, maxDist: 22, rng: mulberry32(2) });
+  assert.ok(first && fresh.isWalkable(first.x, first.z));
+  assert.ok(Number.isFinite(fresh.distanceTo(first.x, first.z)), 'the field was built toward the player');
+
+  // Player pressed against the east face (x = 18.3) of the small off-grid box: 0.45 m from it,
+  // inside its grown margin, so every sight line to the player ends in a blocked cell.
+  const { nav } = trapYard();
+  const px = 18.75;
+  const pz = 5.2;
+  assert.equal(nav.isWalkable(px, pz), false);
+  nav.updateTarget(px, pz);
+  assert.equal(nav.distanceTo(19.5, 5.5), 0, 'the open cell beside the player is the goal');
+  const rng = mulberry32(9);
+  let visibleFromPlayerSide = 0;
+  for (let i = 0; i < 300; i++) {
+    const p = nav.pickSpawn(px, pz, { minDist: 10, maxDist: 22, rng });
+    const d = Math.hypot(p.x - px, p.z - pz);
+    assert.ok(d >= 10 && d <= 22);
+    assert.equal(nav.hasLineOfSight(p.x, p.z, px, pz), false, 'trivially hidden: the player cell is blocked');
+    // The preference must still mean something: hidden as seen from the open cell beside the player.
+    if (nav.hasLineOfSight(p.x, p.z, 19.5, 5.5)) visibleFromPlayerSide++;
+  }
+  assert.equal(visibleFromPlayerSide, 0);
+});
+
+test('nav: pickSpawn tolerates missing options', () => {
+  const { nav } = asciiNav(['.....', '.....']);
+  nav.updateTarget(0.5, 0.5);
+  const p = nav.pickSpawn(0.5, 0.5);
+  assert.ok(p && nav.isWalkable(p.x, p.z));
+});
+
+test('nav: randomWalkable returns fresh open cell centres all over the map', () => {
+  const { nav } = trapYard();
+  const rng = mulberry32(55);
+  const seen = new Set();
+  let prev = null;
+  for (let i = 0; i < 500; i++) {
+    const p = nav.randomWalkable(rng);
+    assert.notEqual(p, prev);
+    assert.ok(nav.isWalkable(p.x, p.z));
+    assert.ok(isCellCentre(p.x) && isCellCentre(p.z));
+    seen.add(`${p.x},${p.z}`);
+    prev = p;
+  }
+  assert.ok(seen.size > 300);
+});
+
+// ---- performance --------------------------------------------------------------------------
+
+test('nav: updateTarget on a 90 x 90 grid with 60 boxes stays far below a millisecond budget', (t) => {
+  const rng = mulberry32(7);
+  const colliders = [];
+  for (let i = 0; i < 60; i++) {
+    const w = 1 + rng() * 6;
+    const d = 1 + rng() * 6;
+    const x = -40 + rng() * (80 - w);
+    const z = -40 + rng() * (80 - d);
+    colliders.push(box(x, x + w, z, z + d));
+  }
+  const nav = createNav({ bounds: { minX: -45, maxX: 45, minZ: -45, maxZ: 45 }, colliders, cellSize: 1, agentRadius: 0.5 });
+  assert.equal(nav.cols * nav.rows, 8100);
+
+  // Distinct targets, so every call really rebuilds the field.
+  const targets = [];
+  for (let i = 0; i < 700; i++) targets.push(nav.randomWalkable(rng));
+  for (let i = 0; i < 200; i++) nav.updateTarget(targets[i].x, targets[i].z);     // warm-up (JIT)
+  const t0 = performance.now();
+  for (let i = 200; i < 700; i++) nav.updateTarget(targets[i].x, targets[i].z);
+  const mean = (performance.now() - t0) / 500;
+
+  const out = { x: 0, z: 0 };
+  const t1 = performance.now();
+  let calls = 0;
+  for (let k = 0; k < 20; k++) {
+    for (let i = 0; i < 700; i++) { nav.sampleDir(targets[i].x, targets[i].z, out); calls++; }
+  }
+  const sampleMean = (performance.now() - t1) / calls;
+
+  t.diagnostic(`updateTarget mean: ${mean.toFixed(4)} ms; sampleDir mean: ${(sampleMean * 1000).toFixed(3)} µs`);
+  console.log(`[nav timing] updateTarget mean ${mean.toFixed(4)} ms over 500 rebuilds; sampleDir mean ${(sampleMean * 1000).toFixed(3)} µs`);
+  assert.ok(mean < 3, `updateTarget took ${mean} ms on average`);
+  assert.ok(sampleMean < 0.05, `sampleDir took ${sampleMean} ms on average`);
+});

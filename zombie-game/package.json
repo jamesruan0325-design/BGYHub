@@ -8,7 +8,7 @@
     "build": "node tools/build.mjs",
     "watch": "node tools/build.mjs --watch",
     "serve": "node tools/serve.mjs",
-    "test": "node --test test/",
+    "test": "node --test",
     "smoke": "node tools/smoke.mjs"
   },
   "devDependencies": {

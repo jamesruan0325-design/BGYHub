@@ -1,0 +1,1553 @@
+// DOM overlay: the in-game HUD and the title / pause / game-over menus with their shared settings panel.
+//
+// The markup is built here (index.html only carries the skeleton and every style rule), so ids and the
+// code that drives them live in one file. update() polls the other systems each frame and touches the DOM
+// only when a displayed value really changed: every node has a small cache cell remembering what was last
+// written. One-shot feedback (hit marker, damage arcs, banners, toasts) is replayed through persistent
+// Web Animations, so re-triggering never forces a layout and idle frames do no DOM work at all.
+
+const TAU = Math.PI * 2;
+const HALF_PI = Math.PI / 2;
+const RAD2DEG = 180 / Math.PI;
+const HALF_DEG2RAD = Math.PI / 360;       // degrees → half-angle in radians
+
+const RADAR_RANGE = 40;                   // metres from the centre of the radar to its rim
+const RADAR_INTERVAL = 1 / 20;            // seconds between radar redraws
+const RADAR_DESIGN_PX = 132;              // blip sizes below are authored for a radar this wide
+const RADAR_CONE = 0.62;                  // half-angle of the facing wedge, radians
+const LOW_HEALTH = 0.3;                   // health fraction where the bar turns red and the vignette pulses
+const VIGNETTE_FROM = 0.55;               // the red vignette fades in below this health fraction
+const LOW_MAG = 0.25;                     // magazine fraction that counts as "low"
+const POWERUP_WARN = 3;                   // seconds left at which a power-up chip starts blinking
+const XHAIR_MIN_GAP = 5;                  // px between the centre dot and the ticks at zero spread
+const SCALE_STEPS = 200;                  // bar fill quantisation: finer changes are not worth a style write
+const SCORE_ROLL_RATE = 9;                // how fast the shown score chases the real one (1/s)
+const COACH_TIME = 9;                     // seconds of play the first-run controls hint stays up
+const ARC_COUNT = 4;
+const ARC_MS = 1500;
+const ARC_MERGE = 0.45;                   // hits within this many radians refresh an arc instead of adding one
+const TOAST_SLOTS = 3;
+const POP_SLOTS = 5;
+const COMBO_SHOWN_FROM = 2;
+const COMBO_TIERS = [5, 10, 20];          // kill-chain lengths that escalate the combo counter
+const COMBO_END_SHOWN_FROM = 5;           // a broken chain this long gets a closing line
+const GAMEOVER_ARM_MS = 650;              // grace before the game-over buttons accept input
+const COUNT_HOLD_MS = 1100;               // a countdown numeral keeps the toasts out of the way this long
+
+const TIP_NONE = 0;
+const TIP_LOW = 1;
+const TIP_EMPTY = 2;
+const TIP_OUT = 3;
+const TIP_RELOAD = 4;
+
+// ---------------------------------------------------------------------------------------------------
+// Icons (inline SVG, drawn for this game; `currentColor` so they follow the text colour)
+// ---------------------------------------------------------------------------------------------------
+
+function svg(viewBox, body, cls) {
+  return `<svg class="icon${cls ? ' ' + cls : ''}" viewBox="${viewBox}" aria-hidden="true" focusable="false">${body}</svg>`;
+}
+
+const ICON = {
+  cross: svg('0 0 20 20', '<path d="M7 1h6v6h6v6h-6v6H7v-6H1V7h6z"/>'),
+  play: svg('0 0 20 20', '<path d="M4 2l14 8-14 8z"/>'),
+  lock: svg('0 0 18 20', '<path fill-rule="evenodd" d="M4 9V6a5 5 0 0 1 10 0v3h2v11H2V9zm2.5 0h5V6a2.5 2.5 0 0 0-5 0z"/>', 'lock'),
+  grenade: svg('0 0 19 20', '<path d="M7 1h5v2.5h3.5V6h-2.6A6.2 6.2 0 1 1 6.6 6H7z"/>'),
+  infinity: svg('0 0 34 20', '<path fill="none" stroke="currentColor" stroke-width="3.2" d="M17 10c-2.6-3.6-4.9-5.5-7.8-5.5a5.5 5.5 0 0 0 0 11c2.9 0 5.2-1.9 7.8-5.5zm0 0c2.6 3.6 4.9 5.5 7.8 5.5a5.5 5.5 0 0 0 0-11c-2.9 0-5.2 1.9-7.8 5.5z"/>'),
+  ammo: svg('0 0 20 20', '<path d="M10 1c2.6 1.7 4 4.1 4 7.2V10H6V8.2C6 5.1 7.4 2.7 10 1zM6 11.5h8V19H6z"/>'),
+  crate: svg('0 0 20 20', '<path fill-rule="evenodd" d="M2 4h16v12H2zm2 2v8h12V6zm5 0h2v8H9z"/>'),
+  double: svg('0 0 20 20', '<path d="M10 2l7 7h-4.5L10 6.5 7.5 9H3zm0 8l7 7h-4.5L10 14.5 7.5 17H3z"/>'),
+  pistol: svg('0 0 54 24', '<path d="M10 3h33v2h2v5h-3v2H27c-.6 2.6-2 4-4.5 4H21l1.5 6h-9L10.5 12H10z"/>', 'gun'),
+  shotgun: svg('0 0 54 24', '<path d="M1 10l9-2h14V7h28v2h-6v2h6v2H30v1.5h-9V13h-5l-4 1.5L3 17H1z"/>', 'gun'),
+  rifle: svg('0 0 54 24', '<path d="M1 8h9v1h8V6h3v2h17V6.5h2V8h4v1.5h9v2h-9V13h-9l1 1.5-2 6.5h-4.5l1-6.5-1-1.5h-5l-1 5h-4l.5-5H10l-4 2H1z"/>', 'gun'),
+};
+
+/** Toast icon for each pickup kind. */
+const PICKUP_ICON = {
+  ammo: ICON.ammo, health: ICON.cross, grenade: ICON.grenade, double: ICON.double, infinite: ICON.infinity, crate: ICON.crate,
+};
+
+/** How each zombie type is drawn on the radar (radius in px on a 132 px radar). */
+const BLIPS = {
+  walker: { shape: 'dot', r: 2.2, hazard: false },
+  runner: { shape: 'tri', r: 3.5, hazard: false },
+  spitter: { shape: 'ring', r: 2.9, hazard: false },
+  exploder: { shape: 'dot', r: 2.7, hazard: true },
+  brute: { shape: 'square', r: 3.3, hazard: false },
+};
+
+// ---------------------------------------------------------------------------------------------------
+// One-shot motion. Keyframes are data; under prefers-reduced-motion the transforms are dropped and only
+// the opacity change remains.
+// ---------------------------------------------------------------------------------------------------
+
+const MOTION = {
+  hit: { ms: 190, easing: 'ease-out', frames: [
+    { opacity: 1, transform: 'scale(1.4)' }, { opacity: 1, transform: 'scale(1)', offset: 0.4 }, { opacity: 0, transform: 'scale(1)' }] },
+  kill: { ms: 420, easing: 'ease-out', frames: [
+    { opacity: 1, transform: 'scale(2)' }, { opacity: 1, transform: 'scale(1.2)', offset: 0.3 }, { opacity: 0, transform: 'scale(1.45)' }] },
+  head: { ms: 420, easing: 'ease-out', frames: [
+    { opacity: 1, transform: 'scale(.45)' }, { opacity: 1, transform: 'scale(1)', offset: 0.35 }, { opacity: 0, transform: 'scale(1.3)' }] },
+  hurt: { ms: 420, easing: 'ease-out', frames: [{ opacity: 0.9 }, { opacity: 0 }] },
+  heal: { ms: 650, easing: 'ease-out', frames: [{ opacity: 0.85 }, { opacity: 0 }] },
+  arc: { ms: ARC_MS, easing: 'linear', frames: [
+    { opacity: 0 }, { opacity: 1, offset: 0.06 }, { opacity: 1, offset: 0.5 }, { opacity: 0 }] },
+  banner: { ms: 3200, easing: 'linear', frames: [
+    { opacity: 0, transform: 'translateY(.7rem) scale(1.08)' }, { opacity: 1, transform: 'translateY(0) scale(1)', offset: 0.09 },
+    { opacity: 1, transform: 'translateY(0) scale(1)', offset: 0.84 }, { opacity: 0, transform: 'translateY(-.4rem) scale(1)' }] },
+  count: { ms: 950, easing: 'ease-out', frames: [
+    { opacity: 0, transform: 'scale(1.8)' }, { opacity: 1, transform: 'scale(1)', offset: 0.25 },
+    { opacity: 1, transform: 'scale(1)', offset: 0.7 }, { opacity: 0, transform: 'scale(.9)' }] },
+  toast: { ms: 2800, easing: 'linear', frames: [
+    { opacity: 0, transform: 'translateY(-.5rem)' }, { opacity: 1, transform: 'translateY(0)', offset: 0.07 },
+    { opacity: 1, transform: 'translateY(0)', offset: 0.86 }, { opacity: 0, transform: 'translateY(0)' }] },
+  pop: { ms: 1300, easing: 'linear', frames: [
+    { opacity: 0, transform: 'translateX(1rem)' }, { opacity: 1, transform: 'translateX(0)', offset: 0.12 },
+    { opacity: 1, transform: 'translateX(0)', offset: 0.72 }, { opacity: 0, transform: 'translateX(0)' }] },
+  unlock: { ms: 4600, easing: 'linear', frames: [
+    { opacity: 0, transform: 'translateX(2rem)' }, { opacity: 1, transform: 'translateX(0)', offset: 0.06 },
+    { opacity: 1, transform: 'translateX(0)', offset: 0.9 }, { opacity: 0, transform: 'translateX(0)' }] },
+  bossWarn: { ms: 1500, easing: 'linear', frames: [
+    { opacity: 0 }, { opacity: 1, offset: 0.08 }, { opacity: 1, offset: 0.8 }, { opacity: 0 }] },
+  bump: { ms: 220, easing: 'ease-out', frames: [{ transform: 'scale(1.14)' }, { transform: 'scale(1)' }] },
+  comboBump: { ms: 260, easing: 'ease-out', frames: [{ transform: 'scale(1.4)' }, { transform: 'scale(1)' }] },
+  dry: { ms: 240, easing: 'linear', frames: [
+    { transform: 'translateX(0)' }, { transform: 'translateX(-.3rem)', offset: 0.25 },
+    { transform: 'translateX(.25rem)', offset: 0.6 }, { transform: 'translateX(0)' }] },
+};
+
+function prefersReducedMotion() {
+  try {
+    return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  } catch {
+    return false;
+  }
+}
+
+function withoutTransform(frame) {
+  const copy = { ...frame };
+  delete copy.transform;
+  return copy;
+}
+
+/**
+ * Create a persistent, idle animation on `node`. replay() restarts it from the first frame.
+ * Returns null where the Web Animations API is missing (the feedback is then simply not shown).
+ */
+function oneShot(node, motion, calm) {
+  if (!node || typeof node.animate !== 'function') return null;
+  const anim = node.animate(calm ? motion.frames.map(withoutTransform) : motion.frames,
+    { duration: motion.ms, easing: motion.easing, fill: 'none' });
+  anim.cancel();
+  return anim;
+}
+
+function replay(anim) {
+  if (!anim) return;
+  anim.cancel();
+  anim.play();
+}
+
+function halt(anim) {
+  if (anim) anim.cancel();
+}
+
+// ---------------------------------------------------------------------------------------------------
+// Cache cells: remember what a node last showed so identical writes are skipped.
+// ---------------------------------------------------------------------------------------------------
+
+function textCell(node) { return { el: node, v: null }; }
+function setText(cell, value) {
+  if (cell.v !== value) { cell.v = value; cell.el.textContent = value; }
+}
+
+function flagCell(node, className) { return { el: node, name: className, v: false }; }
+function setFlag(cell, on) {
+  const next = !!on;
+  if (cell.v !== next) { cell.v = next; cell.el.classList.toggle(cell.name, next); }
+}
+
+function scaleCell(node) { return { el: node, v: -1 }; }
+/** Horizontal fill 0..1 (NaN and out-of-range values are clamped). */
+function setScale(cell, fraction) {
+  const f = fraction > 0 ? (fraction < 1 ? fraction : 1) : 0;
+  const q = Math.round(f * SCALE_STEPS);
+  if (cell.v !== q) { cell.v = q; cell.el.style.transform = `scaleX(${q / SCALE_STEPS})`; }
+}
+
+// ---------------------------------------------------------------------------------------------------
+// Formatting
+// ---------------------------------------------------------------------------------------------------
+
+/** 12450 → "12,450" */
+function formatInt(n) {
+  const s = String(n > 0 ? Math.round(n) : 0);
+  let out = '';
+  for (let i = 0; i < s.length; i++) {
+    if (i > 0 && (s.length - i) % 3 === 0) out += ',';
+    out += s[i];
+  }
+  return out;
+}
+
+/** 402.3 → "06:42" */
+function formatTime(seconds) {
+  const total = seconds > 0 ? Math.floor(seconds) : 0;
+  const m = Math.floor(total / 60);
+  const s = total % 60;
+  return `${m < 10 ? '0' : ''}${m}:${s < 10 ? '0' : ''}${s}`;
+}
+
+function parseHex(value) {
+  const m = /^#?([0-9a-f]{6})$/i.exec((value || '').trim());
+  if (!m) return null;
+  const n = parseInt(m[1], 16);
+  return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+}
+
+function rgba(c, alpha) { return `rgba(${c[0]},${c[1]},${c[2]},${alpha})`; }
+
+function mixRgb(a, b, t) {
+  return [Math.round(a[0] + (b[0] - a[0]) * t), Math.round(a[1] + (b[1] - a[1]) * t), Math.round(a[2] + (b[2] - a[2]) * t)];
+}
+
+/**
+ * Resolve a CSS colour expression (it may use var(), color-mix(), oklch()) into a string the 2D canvas
+ * accepts, or return `fallback` when the browser cannot resolve or paint it.
+ */
+function resolveColor(expression, fallback) {
+  try {
+    const probe = document.createElement('i');
+    probe.style.color = expression;
+    document.body.appendChild(probe);
+    const resolved = getComputedStyle(probe).color;
+    probe.remove();
+    const g = document.createElement('canvas').getContext('2d');
+    g.fillStyle = '#010203';
+    g.fillStyle = resolved;
+    return g.fillStyle === '#010203' ? fallback : resolved;
+  } catch {
+    return fallback;
+  }
+}
+
+/** Radar colours, taken from the page's colour tokens so the canvas follows the stylesheet. */
+function readPalette() {
+  let css = null;
+  try { css = getComputedStyle(document.documentElement); } catch { css = null; }
+  const token = (name, fallback) => (css && parseHex(css.getPropertyValue(name))) || parseHex(fallback);
+  const night = token('--night', '#0a0e12');
+  const slate = token('--slate', '#1b2730');
+  const bone = token('--bone', '#ece4d0');
+  const blood = token('--blood', '#a9241b');
+  const sodium = token('--sodium', '#f1a43a');
+  return {
+    dial: rgba(slate, 0.66),
+    cone: rgba(bone, 0.09),
+    ring: rgba(bone, 0.2),
+    wall: rgba(bone, 0.5),
+    outline: rgba(night, 0.85),
+    self: rgba(bone, 1),
+    zombie: resolveColor('var(--blood-hot)', rgba(mixRgb(blood, sodium, 0.3), 1)),
+    boss: rgba(blood, 1),
+    hazard: rgba(sodium, 1),
+    pickup: rgba(bone, 0.95),
+  };
+}
+
+// ---------------------------------------------------------------------------------------------------
+// Markup
+// ---------------------------------------------------------------------------------------------------
+
+const KEYBOARD_MANUAL = [
+  ['移动', ['W', 'A', 'S', 'D']], ['视角', ['鼠标']],
+  ['开火', ['左键']], ['瞄准', ['右键']],
+  ['换弹', ['R']], ['手雷', ['G']],
+  ['冲刺', ['Shift']], ['跳跃', ['空格']],
+  ['切换武器', ['1', '2', '3']], ['暂停', ['Esc']],
+];
+const TOUCH_MANUAL = [
+  ['左半屏', '拖动摇杆移动，推到底冲刺'],
+  ['右半屏', '滑动转动视角'],
+  ['开火键', '按住射击，按住时也能拖动瞄准'],
+  ['自动开火', '准星对准僵尸时自动射击'],
+];
+const KEYBOARD_COACH = [['WASD', '移动'], ['鼠标', '瞄准'], ['左键', '开火'], ['右键', '举枪瞄准'], ['R', '换弹'], ['G', '手雷'], ['Shift', '冲刺']];
+const TOUCH_COACH = [['左侧摇杆', '移动'], ['右侧滑动', '瞄准'], ['开火键', '射击']];
+
+const TIP_TEXT_KEYBOARD = ['', '弹药不足 · 按 R 换弹', '弹匣已空 · 按 R 换弹', '弹药耗尽 · 按 1 换手枪', '换弹中'];
+const TIP_TEXT_TOUCH = ['', '弹药不足 · 点换弹键', '弹匣已空 · 点换弹键', '弹药耗尽 · 请切换武器', '换弹中'];
+const TIP_TONE = ['', 'warn', 'bad', 'bad', ''];
+
+function manualMarkup(isTouch) {
+  if (isTouch) {
+    return TOUCH_MANUAL.map(([where, what]) => `<div><dt>${where}</dt><dd>${what}</dd></div>`).join('');
+  }
+  return KEYBOARD_MANUAL.map(([what, keys]) =>
+    `<div><dt>${keys.map((k) => `<kbd>${k}</kbd>`).join('')}</dt><dd>${what}</dd></div>`).join('');
+}
+
+function coachMarkup(isTouch) {
+  return (isTouch ? TOUCH_COACH : KEYBOARD_COACH).map(([key, what]) => `<span><em>${key}</em>${what}</span>`).join('');
+}
+
+function slotsMarkup(config) {
+  return config.weaponOrder.map((id, i) =>
+    `<div class="slot"><b class="num slot-key">${i + 1}</b>${ICON[id] || ICON.pistol}${ICON.lock}</div>`).join('');
+}
+
+function repeat(html, count) {
+  let out = '';
+  for (let i = 0; i < count; i++) out += html;
+  return out;
+}
+
+function hudMarkup(config, isTouch) {
+  const boss = config.zombies.boss;
+  const notches = (boss.summon ? boss.summon.atHealthFractions : [])
+    .map((f) => `<i class="notch" style="left:${(f * 100).toFixed(1)}%"></i>`).join('');
+  // A tapered crescent at the top of a square; the square is rotated toward the damage source.
+  const arc = '<div class="arc"><svg viewBox="0 0 200 200" aria-hidden="true" focusable="false">' +
+    '<path d="M45.5 22.2A95 95 0 0 1 154.5 22.2A150 150 0 0 0 45.5 22.2z"/></svg></div>';
+  return `
+<div class="fx" aria-hidden="true">
+  <div class="fx-vignette" id="hud-vignette"><i></i></div>
+  <div class="fx-hurt" id="hud-hurt"></div>
+  <div class="fx-dying"></div>
+  ${repeat(arc, ARC_COUNT)}
+</div>
+<div class="hud" id="hud" aria-hidden="true">
+  <canvas class="radar" id="hud-radar"></canvas>
+  <div class="wave" id="hud-wave">
+    <div class="wave-plate">
+      <span class="wave-no">第<b class="num" id="hud-wave-no">1</b>波</span>
+      <span class="wave-prep">备战</span>
+      <span class="wave-tag">${boss.name}</span>
+      <i class="wave-sep"></i>
+      <span class="wave-left"><span id="hud-wave-label">剩余</span><b class="num" id="hud-wave-left">0</b><span id="hud-wave-unit"></span></span>
+    </div>
+    <div class="wave-track"><i id="hud-wave-bar"></i></div>
+  </div>
+  <div class="boss" id="hud-boss">
+    <div class="boss-head">
+      <span class="boss-name">${boss.name}</span>
+      <span class="boss-warn" id="hud-boss-warn"></span>
+      <span class="num boss-pct"><span id="hud-boss-pct">100</span>%</span>
+    </div>
+    <div class="bar boss-bar"><i class="bar-ghost" id="hud-boss-ghost"></i><i class="bar-fill" id="hud-boss-fill"></i>${notches}</div>
+  </div>
+  <div class="announce">
+    <div class="banner" id="hud-banner">
+      <div class="banner-main"><span id="hud-banner-text"></span><b class="num" id="hud-banner-bonus"></b></div>
+      <div class="banner-sub" id="hud-banner-sub"></div>
+    </div>
+    <div class="count" id="hud-count">
+      <span class="count-label" id="hud-count-label"></span>
+      <b class="num count-num" id="hud-count-num"></b>
+    </div>
+  </div>
+  <div class="toasts" id="hud-toasts"></div>
+  <div class="scorebox">
+    <div class="score"><span class="score-label">得分</span><b class="num score-num" id="hud-score">0</b></div>
+    <div class="combo" id="hud-combo">
+      <span class="combo-count"><b class="num" id="hud-combo-count">0</b>连杀</span>
+      <b class="num combo-mult" id="hud-combo-mult">×1.0</b>
+      <span class="combo-track"><i id="hud-combo-bar"></i></span>
+    </div>
+    <div class="pops" id="hud-pops"></div>
+  </div>
+  <div class="vitals" id="hud-vitals">
+    <div class="hp-read"><span class="hp-icon">${ICON.cross}</span><b class="num hp-num" id="hud-hp">100</b></div>
+    <div class="bar hp-bar"><i class="bar-ghost" id="hud-hp-ghost"></i><i class="bar-fill hp-fill" id="hud-hp-fill"></i><i class="hp-heal" id="hud-hp-heal"></i></div>
+    <div class="bar st-bar"><i class="bar-fill" id="hud-st-fill"></i></div>
+  </div>
+  <div class="unlock" id="hud-unlock">
+    <span id="hud-unlock-icon"></span>
+    <span><span class="unlock-label">新武器</span><span class="unlock-name" id="hud-unlock-name"></span></span>
+  </div>
+  <div class="arsenal">
+    <div class="powerups">
+      <div class="chip" id="hud-chip-double">${ICON.double}<span>双倍伤害</span><b class="num" id="hud-chip-double-s">0</b><i class="chip-bar" id="hud-chip-double-bar"></i></div>
+      <div class="chip" id="hud-chip-infinite">${ICON.infinity}<span>无限弹药</span><b class="num" id="hud-chip-infinite-s">0</b><i class="chip-bar" id="hud-chip-infinite-bar"></i></div>
+    </div>
+    <div class="slots" id="hud-slots">${slotsMarkup(config)}</div>
+    <div class="ammo" id="hud-ammo">
+      <div class="ammo-head">
+        <span class="ammo-name" id="hud-weapon"></span>
+        <span class="nades" id="hud-nades">${ICON.grenade}${repeat('<i class="nade"></i>', config.grenade.max)}</span>
+      </div>
+      <div class="ammo-read" id="hud-ammo-read">
+        <b class="num ammo-mag" id="hud-mag">0</b>
+        <span class="ammo-res"><i>/</i><b class="num" id="hud-res">0</b>${ICON.infinity}</span>
+      </div>
+      <div class="ammo-pips" id="hud-pips"><i></i></div>
+      <div class="ammo-reload"><i id="hud-reload-bar"></i></div>
+    </div>
+  </div>
+  <div class="reticle">
+    <div class="xhair" id="hud-xhair"><i class="t"></i><i class="r"></i><i class="b"></i><i class="l"></i><i class="dot"></i></div>
+    <div class="hit" id="hud-hit"><i></i><i></i><i></i><i></i></div>
+    <div class="hit-head" id="hud-hit-head"><i></i></div>
+  </div>
+  <div class="tip" id="hud-tip"><span id="hud-tip-text"></span><i id="hud-tip-bar"></i></div>
+  <div class="coach" id="hud-coach">${coachMarkup(isTouch)}</div>
+</div>`;
+}
+
+function menuMarkup(isTouch) {
+  return `
+<div class="menu" id="menu" data-view="main">
+  <div class="menu-scrim"></div>
+  <div class="menu-frame">
+    <div class="spine">
+      <h1 class="spine-title" id="menu-title">尸潮之夜</h1>
+      <b class="seal" data-for="title" aria-hidden="true">封锁</b>
+    </div>
+    <div class="menu-col" id="menu-col">
+      <div class="menu-main" id="menu-main">
+        <p class="eyebrow" data-for="title">第一人称 · 波次生存</p>
+        <p class="name-en" data-for="title" lang="en">NIGHT OF THE HORDE</p>
+        <p class="pitch" data-for="title"><span>月下废站，孤身一人。</span><span>尸潮一波强过一波，你能撑到第几波？</span></p>
+        <p class="sub" data-for="pause" id="pause-sub"></p>
+        <section class="report" data-for="gameover" aria-label="本局战报">
+          <div class="report-score">
+            <div><span class="report-label">得分</span><b class="num report-total" id="over-score">0</b></div>
+            <b class="stamp" id="over-stamp">新纪录</b>
+            <span class="report-best" id="over-best">最高纪录 <b class="num" id="over-best-score">0</b></span>
+          </div>
+          <dl class="stats">
+            <div><dt>抵达波次</dt><dd><span class="num" id="over-wave">0</span><small>波</small></dd></div>
+            <div><dt>存活时间</dt><dd class="num" id="over-time">00:00</dd></div>
+            <div><dt>击杀</dt><dd class="num" id="over-kills">0</dd></div>
+            <div><dt>爆头</dt><dd><span class="num" id="over-headshots">0</span><small id="over-headshot-rate"></small></dd></div>
+            <div><dt>命中率</dt><dd><span class="num" id="over-accuracy">0</span><small>%</small></dd></div>
+            <div><dt>最高连杀</dt><dd class="num" id="over-combo">0</dd></div>
+          </dl>
+          <p class="tally" id="over-tally"></p>
+        </section>
+        <div class="actions" id="menu-actions">
+          <button type="button" class="btn btn--go" id="btn-start" data-for="title">${ICON.play}<span>开始战斗</span>${isTouch ? '' : '<kbd>Enter</kbd>'}</button>
+          <button type="button" class="btn btn--go" id="btn-resume" data-for="pause">${ICON.play}<span>继续</span></button>
+          <button type="button" class="btn btn--go" id="btn-again" data-for="gameover">${ICON.play}<span>再来一局</span></button>
+          <button type="button" class="btn" id="btn-restart" data-for="pause">重新开始</button>
+          <button type="button" class="btn" id="btn-settings" data-for="title pause">设置</button>
+          <button type="button" class="btn" id="btn-quit" data-for="pause gameover">返回标题</button>
+        </div>
+        <p class="best" data-for="title" id="title-best"></p>
+      </div>
+      <section class="settings" id="settings" aria-label="设置">
+        <div class="field">
+          <label for="set-sensitivity">灵敏度</label>
+          <input type="range" id="set-sensitivity" min="0.3" max="2.5" step="0.05" value="1">
+          <output class="num" id="out-sensitivity" for="set-sensitivity">1.00</output>
+        </div>
+        <div class="field">
+          <label for="set-volume">音量</label>
+          <input type="range" id="set-volume" min="0" max="1" step="0.01" value="0.8">
+          <output class="num" id="out-volume" for="set-volume">80%</output>
+        </div>
+        <div class="field field--switch">
+          <label for="set-muted">静音</label>
+          <input type="checkbox" id="set-muted" role="switch">
+        </div>
+        <fieldset class="field field--seg" id="set-quality">
+          <legend>画质</legend>
+          <div class="seg">
+            <input type="radio" name="set-quality" id="set-quality-auto" value="auto"><label for="set-quality-auto">自动</label>
+            <input type="radio" name="set-quality" id="set-quality-low" value="low"><label for="set-quality-low">低</label>
+            <input type="radio" name="set-quality" id="set-quality-medium" value="medium"><label for="set-quality-medium">中</label>
+            <input type="radio" name="set-quality" id="set-quality-high" value="high"><label for="set-quality-high">高</label>
+          </div>
+        </fieldset>
+        <div class="field field--switch">
+          <label for="set-invert-y">反转 Y 轴</label>
+          <input type="checkbox" id="set-invert-y" role="switch">
+        </div>
+        <div class="field field--switch">
+          <label for="set-auto-fire">触屏自动开火</label>
+          <input type="checkbox" id="set-auto-fire" role="switch">
+        </div>
+        <button type="button" class="btn" id="btn-settings-back">返回</button>
+      </section>
+    </div>
+  </div>
+  <aside class="manual" id="manual" data-for="title pause" aria-label="操作说明">
+    <h2 class="manual-title">操作</h2>
+    <dl class="keys">${manualMarkup(isTouch)}</dl>
+  </aside>
+</div>
+<svg class="defs" aria-hidden="true" focusable="false">
+  <filter id="worn" x="-6%" y="-6%" width="112%" height="112%">
+    <feTurbulence type="fractalNoise" baseFrequency="0.04 0.07" numOctaves="2" seed="11" result="warp"/>
+    <feDisplacementMap in="SourceGraphic" in2="warp" scale="3.5" xChannelSelector="R" yChannelSelector="G" result="rough"/>
+    <feTurbulence type="fractalNoise" baseFrequency="0.5" numOctaves="2" seed="4" result="grain"/>
+    <feColorMatrix in="grain" type="matrix" values="0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 -18 12.4" result="chips"/>
+    <feComposite in="rough" in2="chips" operator="in"/>
+  </filter>
+</svg>`;
+}
+
+// ---------------------------------------------------------------------------------------------------
+// Factory
+// ---------------------------------------------------------------------------------------------------
+
+export function createHud(ctx) {
+  const config = ctx.config;
+  const events = ctx.events;
+  const isTouch = !!ctx.isTouch;
+  const calm = prefersReducedMotion();
+
+  let root = document.getElementById('hud-root');
+  if (!root) {
+    root = document.createElement('div');
+    root.id = 'hud-root';
+    (document.getElementById('app') || document.body).appendChild(root);
+  }
+  root.innerHTML = hudMarkup(config, isTouch) + menuMarkup(isTouch);
+  root.classList.toggle('is-touch', isTouch);
+  root.dataset.screen = 'play';
+  const $ = (id) => root.querySelector(`#${id}`);
+
+  // ---- nodes and cache cells --------------------------------------------------------------------
+  const menu = $('menu');
+  const menuTitle = $('menu-title');
+  const screenParts = Array.from(menu.querySelectorAll('[data-for]'), (node) => ({ node, screens: node.dataset.for.split(' ') }));
+
+  const text = {
+    waveNo: textCell($('hud-wave-no')), waveLabel: textCell($('hud-wave-label')), waveLeft: textCell($('hud-wave-left')),
+    waveUnit: textCell($('hud-wave-unit')), bossPct: textCell($('hud-boss-pct')), bossWarn: textCell($('hud-boss-warn')),
+    score: textCell($('hud-score')), comboCount: textCell($('hud-combo-count')), comboMult: textCell($('hud-combo-mult')),
+    hp: textCell($('hud-hp')), weapon: textCell($('hud-weapon')), mag: textCell($('hud-mag')), res: textCell($('hud-res')),
+    tip: textCell($('hud-tip-text')),
+  };
+  const flags = {
+    wavePrep: flagCell($('hud-wave'), 'is-prep'), waveBoss: flagCell($('hud-wave'), 'is-boss'),
+    bossOn: flagCell($('hud-boss'), 'is-on'), comboOn: flagCell($('hud-combo'), 'is-on'),
+    hpLow: flagCell($('hud-vitals'), 'is-low'), spent: flagCell($('hud-vitals'), 'is-spent'),
+    critical: flagCell($('hud-vignette'), 'is-critical'), dying: flagCell(root, 'is-dying'),
+    endless: flagCell($('hud-ammo'), 'is-endless'), free: flagCell($('hud-ammo'), 'is-free'),
+    magLow: flagCell($('hud-ammo'), 'is-low'), reloading: flagCell($('hud-ammo'), 'is-reloading'),
+    xhairDim: flagCell($('hud-xhair'), 'is-dim'), xhairOff: flagCell($('hud-xhair'), 'is-off'),
+    hitKill: flagCell($('hud-hit'), 'is-kill'), tipOn: flagCell($('hud-tip'), 'is-on'), coach: flagCell($('hud-coach'), 'is-on'),
+    announcing: flagCell($('hud'), 'is-announcing'),
+  };
+  const fills = {
+    waveBar: scaleCell($('hud-wave-bar')), bossFill: scaleCell($('hud-boss-fill')), bossGhost: scaleCell($('hud-boss-ghost')),
+    comboBar: scaleCell($('hud-combo-bar')), hpFill: scaleCell($('hud-hp-fill')), hpGhost: scaleCell($('hud-hp-ghost')),
+    stFill: scaleCell($('hud-st-fill')), reload: scaleCell($('hud-reload-bar')), tipBar: scaleCell($('hud-tip-bar')),
+  };
+  const chipCell = (kind) => ({
+    on: flagCell($(`hud-chip-${kind}`), 'is-on'), ending: flagCell($(`hud-chip-${kind}`), 'is-ending'),
+    secs: textCell($(`hud-chip-${kind}-s`)), bar: scaleCell($(`hud-chip-${kind}-bar`)),
+  });
+  const chipDouble = chipCell('double');
+  const chipInfinite = chipCell('infinite');
+  const slotCells = Array.from($('hud-slots').children, (node) => ({
+    locked: flagCell(node, 'is-locked'), active: flagCell(node, 'is-active'), dry: flagCell(node, 'is-dry'),
+  }));
+  const nadeCells = Array.from($('hud-nades').querySelectorAll('.nade'), (node) => flagCell(node, 'is-lit'));
+
+  const vignetteEl = $('hud-vignette');
+  const xhairEl = $('hud-xhair');
+  const comboEl = $('hud-combo');
+  const pipsEl = $('hud-pips');
+  const tipEl = $('hud-tip');
+  const bannerEl = $('hud-banner');
+  const bannerText = $('hud-banner-text');
+  const bannerBonus = $('hud-banner-bonus');
+  const bannerSub = $('hud-banner-sub');
+  const countLabel = $('hud-count-label');
+  const countNum = $('hud-count-num');
+  const unlockIcon = $('hud-unlock-icon');
+  const unlockName = $('hud-unlock-name');
+  const tipTexts = isTouch ? TIP_TEXT_TOUCH : TIP_TEXT_KEYBOARD;
+
+  // ---- one-shot animations ----------------------------------------------------------------------
+  const anim = {
+    hit: oneShot($('hud-hit'), MOTION.hit, calm),
+    kill: oneShot($('hud-hit'), MOTION.kill, calm),
+    head: oneShot($('hud-hit-head'), MOTION.head, calm),
+    hurt: oneShot($('hud-hurt'), MOTION.hurt, calm),
+    heal: oneShot($('hud-hp-heal'), MOTION.heal, calm),
+    banner: oneShot(bannerEl, MOTION.banner, calm),
+    count: oneShot($('hud-count'), MOTION.count, calm),
+    unlock: oneShot($('hud-unlock'), MOTION.unlock, calm),
+    bossWarn: oneShot($('hud-boss-warn'), MOTION.bossWarn, calm),
+    scoreBump: oneShot($('hud-score'), MOTION.bump, calm),
+    comboBump: oneShot($('hud-combo-mult'), MOTION.comboBump, calm),
+    dry: oneShot($('hud-ammo-read'), MOTION.dry, calm),
+  };
+
+  /**
+   * A fixed pool of rows that appear, hold and fade on their own clock. Rows keep their age order:
+   * each sits in slot `--slot` (0 = oldest) and slides up by CSS transition when an older row leaves.
+   */
+  function createStack(container, count, className, bodyMarkup, motion) {
+    const rows = [];
+    let sequence = 0;
+
+    function layout() {
+      for (let i = 0; i < rows.length; i++) {
+        const row = rows[i];
+        if (!row.active) continue;
+        let slot = 0;
+        for (let j = 0; j < rows.length; j++) if (rows[j].active && rows[j].order < row.order) slot++;
+        if (row.slot !== slot) {
+          row.slot = slot;
+          // A row that has just appeared jumps to its slot; rows already on screen glide to theirs.
+          row.node.style.transition = row.fresh ? 'none' : '';
+          row.node.style.setProperty('--slot', slot);
+        }
+        row.fresh = false;
+      }
+    }
+
+    function release(row) {
+      if (!row.active) return;
+      row.active = false;
+      layout();
+    }
+
+    for (let i = 0; i < count; i++) {
+      const node = document.createElement('div');
+      node.className = className;
+      node.innerHTML = bodyMarkup;
+      container.appendChild(node);
+      const row = {
+        node, body: node.firstElementChild, parts: node.firstElementChild.children,
+        active: false, fresh: false, order: 0, slot: -1, anim: null,
+      };
+      row.anim = oneShot(row.body, motion, calm);
+      if (row.anim) row.anim.onfinish = () => release(row);
+      rows.push(row);
+    }
+
+    return {
+      /** Claim a row (the oldest one when all are busy), start its life and return it for filling. */
+      push() {
+        let row = null;
+        for (let i = 0; i < rows.length; i++) {
+          if (!rows[i].active) { row = rows[i]; break; }
+          if (!row || rows[i].order < row.order) row = rows[i];
+        }
+        row.active = true;
+        row.fresh = true;
+        row.order = ++sequence;
+        layout();
+        replay(row.anim);
+        return row;
+      },
+      clear() {
+        for (let i = 0; i < rows.length; i++) { halt(rows[i].anim); rows[i].active = false; }
+      },
+    };
+  }
+
+  const toasts = createStack($('hud-toasts'), TOAST_SLOTS, 'toast',
+    '<div class="toast-body"><span class="toast-icon"></span><span class="toast-text"></span></div>', MOTION.toast);
+  const pops = createStack($('hud-pops'), POP_SLOTS, 'pop',
+    '<div class="pop-body"><span class="pop-tag"></span><b class="num pop-amount"></b></div>', MOTION.pop);
+
+  const arcs = Array.from(root.querySelectorAll('.arc'), (node) => ({
+    node, anim: oneShot(node, MOTION.arc, calm), x: 0, z: 0, bearing: 0, deg: NaN, until: 0,
+  }));
+
+  // ---- state ------------------------------------------------------------------------------------
+  let screen = null;              // 'title' | 'pause' | 'gameover' | null (in-game HUD)
+  let view = 'main';              // 'main' | 'settings' inside an open menu
+  let armTimer = 0;
+  let viewHalfH = (window.innerHeight || 720) / 2;
+
+  let shownScore = 0;
+  let lastCombo = 0;
+  let lastTier = 0;
+  let lastWeaponId = null;
+  let lastTip = TIP_NONE;
+  let pipsMag = -1;
+  let pipsSize = -1;
+  let gapQ = -1;
+  let vignetteQ = 0;
+
+  let pendingHit = 0;             // 0 none, 1 hit, 2 kill — collected from events, shown once per frame
+  let pendingHead = false;
+  let popAmount = 0;
+  let popKills = 0;
+  let popHeads = 0;
+
+  let coachSeen = false;
+  let coachLeft = 0;
+  let announceUntil = 0;          // performance.now() time until which a banner or countdown is on screen
+
+  // ---- feedback helpers -------------------------------------------------------------------------
+  function toast(message, tone, iconMarkup) {
+    if (!message) return;
+    const row = toasts.push();
+    row.node.dataset.tone = tone === 'warn' || tone === 'info' ? tone : 'good';
+    row.parts[0].innerHTML = iconMarkup || '';
+    row.parts[1].textContent = String(message);
+  }
+
+  function pop(kind, amountText, tag) {
+    const row = pops.push();
+    row.node.dataset.kind = kind;
+    row.parts[0].textContent = tag;
+    row.parts[1].textContent = amountText;
+  }
+
+  function banner(kind, main, bonus, sub) {
+    halt(anim.count);
+    bannerEl.dataset.kind = kind;
+    bannerText.textContent = main;
+    bannerBonus.textContent = bonus;
+    bannerSub.textContent = sub;
+    replay(anim.banner);
+    announceUntil = performance.now() + MOTION.banner.ms;
+  }
+
+  /** Clockwise angle (radians) from the player's facing direction to a horizontal world offset. */
+  function bearingOf(dx, dz, yaw) {
+    const sin = Math.sin(yaw);
+    const cos = Math.cos(yaw);
+    return Math.atan2(dx * cos - dz * sin, -dx * sin - dz * cos);
+  }
+
+  function addArc(x, z) {
+    const player = ctx.player;
+    if (!player || !player.pos) return;
+    const dx = x - player.pos.x;
+    const dz = z - player.pos.z;
+    if (dx * dx + dz * dz < 0.25) return;          // on top of the player: there is no direction to show
+    const bearing = bearingOf(dx, dz, player.yaw || 0);
+    const now = performance.now();
+    let pick = null;
+    for (let i = 0; i < arcs.length; i++) {
+      const arc = arcs[i];
+      if (arc.until > now) {
+        let diff = Math.abs(arc.bearing - bearing);
+        if (diff > Math.PI) diff = TAU - diff;
+        if (diff < ARC_MERGE) { pick = arc; break; }
+      } else if (!pick) {
+        pick = arc;
+      }
+    }
+    if (!pick) {
+      pick = arcs[0];
+      for (let i = 1; i < arcs.length; i++) if (arcs[i].until < pick.until) pick = arcs[i];
+    }
+    if (!pick) return;
+    pick.x = x;
+    pick.z = z;
+    pick.until = now + ARC_MS;
+    aimArc(pick, bearing);
+    replay(pick.anim);
+  }
+
+  function aimArc(arc, bearing) {
+    arc.bearing = bearing;
+    const deg = Math.round(bearing * RAD2DEG);
+    if (arc.deg !== deg) { arc.deg = deg; arc.node.style.transform = `rotate(${deg}deg)`; }
+  }
+
+  /** Drop everything transient (called when a run starts and whenever a full-screen menu opens). */
+  function reset() {
+    toasts.clear();
+    pops.clear();
+    halt(anim.banner); halt(anim.count); halt(anim.unlock); halt(anim.bossWarn);
+    halt(anim.hit); halt(anim.kill); halt(anim.head); halt(anim.hurt); halt(anim.heal);
+    for (let i = 0; i < arcs.length; i++) { halt(arcs[i].anim); arcs[i].until = 0; }
+    pendingHit = 0;
+    pendingHead = false;
+    popAmount = 0;
+    popKills = 0;
+    popHeads = 0;
+    coachLeft = 0;
+    announceUntil = 0;
+    setFlag(flags.coach, false);
+    setFlag(flags.announcing, false);
+    radar.dirty = true;
+  }
+
+  // ---- events → feedback ------------------------------------------------------------------------
+  events.on('game:start', () => {
+    reset();
+    if (!coachSeen) {
+      coachSeen = true;
+      coachLeft = COACH_TIME;
+      setFlag(flags.coach, true);
+    }
+  });
+
+  events.on('wave:start', (e) => {
+    if (!e) return;
+    if (e.isBoss) banner('boss', `${config.zombies.boss.name}来袭`, '', `第 ${e.wave} 波`);
+    else banner('wave', `第 ${e.wave} 波`, '', e.total > 0 ? `${e.total} 只感染者逼近` : '');
+  });
+
+  events.on('wave:clear', (e) => {
+    if (!e) return;
+    // score.onWaveClear folds the flawless bonus into `bonus`; show the two parts separately.
+    const flawless = e.flawless ? config.score.flawlessBonus : 0;
+    const base = (e.bonus || 0) - flawless;
+    banner('clear', '清场完成', base > 0 ? `+${formatInt(base)}` : '', flawless > 0 ? `无伤奖励 +${formatInt(flawless)}` : '');
+  });
+
+  events.on('wave:countdown', (e) => {
+    if (!e) return;
+    halt(anim.banner);
+    countLabel.textContent = `第 ${e.wave} 波`;
+    countNum.textContent = e.seconds;
+    replay(anim.count);
+    announceUntil = performance.now() + COUNT_HOLD_MS;
+  });
+
+  events.on('zombie:hit', (e) => {
+    if (!e) return;
+    const level = e.killed ? 2 : 1;
+    if (level > pendingHit) pendingHit = level;
+    if (e.headshot) pendingHead = true;
+  });
+
+  events.on('score:add', (e) => {
+    if (!e || e.reason !== 'kill') return;         // wave bonuses are announced by the banner
+    popAmount += e.amount || 0;
+    popKills += 1;
+    if (e.headshot) popHeads += 1;
+  });
+
+  events.on('combo:end', (e) => {
+    if (e && e.count >= COMBO_END_SHOWN_FROM) pop('end', `${e.count} 连杀`, '连杀中断');
+  });
+
+  events.on('player:hurt', (e) => {
+    replay(anim.hurt);
+    if (e && e.sourcePos) addArc(e.sourcePos.x, e.sourcePos.z);
+  });
+
+  events.on('player:heal', () => replay(anim.heal));
+
+  events.on('pickup:collect', (e) => {
+    if (e && e.label) toast(e.label, 'good', PICKUP_ICON[e.kind]);
+  });
+
+  events.on('ui:notify', (e) => {
+    if (e) toast(e.text, e.tone, '');
+  });
+
+  events.on('weapon:unlock', (e) => {
+    const def = e && config.weapons[e.weaponId];
+    if (!def) return;
+    unlockIcon.innerHTML = ICON[def.id] || '';
+    unlockName.textContent = def.name;
+    replay(anim.unlock);
+  });
+
+  events.on('weapon:dryfire', () => replay(anim.dry));
+
+  events.on('boss:spawn', () => toast(`${config.zombies.boss.name}现身`, 'warn', ''));
+
+  events.on('boss:telegraph', (e) => {
+    if (!e) return;
+    setText(text.bossWarn, e.kind === 'slam' ? '震地 · 跳起躲开' : '冲锋 · 横向闪避');
+    replay(anim.bossWarn);
+  });
+
+  events.on('resize', (e) => {
+    if (!e || !(e.height > 0)) return;
+    viewHalfH = e.height / 2;
+    const rootStyle = document.documentElement.style;
+    rootStyle.setProperty('--app-w', `${e.width}px`);
+    rootStyle.setProperty('--app-h', `${e.height}px`);
+    radar.dirty = true;
+  });
+
+  // ---- in-game polling --------------------------------------------------------------------------
+  function updateVitals(player, state) {
+    const max = player.maxHealth > 0 ? player.maxHealth : config.player.maxHealth;
+    const hp = player.health > 0 ? player.health : 0;
+    const frac = hp / max;
+    const alive = player.alive !== false;
+    setText(text.hp, Math.ceil(hp));
+    setScale(fills.hpFill, frac);
+    setScale(fills.hpGhost, frac);
+    setFlag(flags.hpLow, frac <= LOW_HEALTH);
+    setFlag(flags.critical, alive && frac <= LOW_HEALTH);
+    setFlag(flags.dying, !alive || !!state.dying);
+    setFlag(flags.xhairOff, !alive);
+
+    const level = frac >= VIGNETTE_FROM ? 0 : 1 - frac / VIGNETTE_FROM;
+    const q = Math.round(level * 20);
+    if (q !== vignetteQ) { vignetteQ = q; vignetteEl.style.opacity = q / 20; }
+
+    const stamina = player.maxStamina > 0 ? player.stamina / player.maxStamina : 1;
+    setScale(fills.stFill, stamina);
+    setFlag(flags.spent, stamina < 0.2);
+  }
+
+  function updateArsenal(weapons, pickups, player) {
+    const cur = weapons.current;
+    const slots = weapons.slots;
+    if (slots) {
+      for (let i = 0; i < slotCells.length; i++) {
+        const slot = slots[i];
+        if (!slot) continue;
+        const cell = slotCells[i];
+        setFlag(cell.locked, !slot.unlocked);
+        setFlag(cell.active, slot === cur);
+        setFlag(cell.dry, slot.unlocked && slot.mag === 0 && slot.reserve === 0);
+      }
+    }
+    const grenades = weapons.grenades > 0 ? weapons.grenades : 0;
+    for (let i = 0; i < nadeCells.length; i++) setFlag(nadeCells[i], i < grenades);
+    if (!cur || !cur.def) return;
+
+    const def = cur.def;
+    if (lastWeaponId !== cur.id) {
+      lastWeaponId = cur.id;
+      setText(text.weapon, def.name);
+    }
+    const mag = cur.mag > 0 ? cur.mag : 0;
+    const endless = cur.reserve === Infinity;
+    const reserve = endless ? 0 : (cur.reserve > 0 ? cur.reserve : 0);
+    setText(text.mag, mag);
+    setFlag(flags.endless, endless);
+    if (!endless) setText(text.res, reserve);
+    setFlag(flags.free, !!(pickups && pickups.infiniteAmmo));
+
+    if (pipsMag !== mag || pipsSize !== def.magSize) {
+      if (pipsSize !== def.magSize) { pipsSize = def.magSize; pipsEl.style.setProperty('--size', pipsSize); }
+      pipsMag = mag;
+      pipsEl.style.setProperty('--lit', pipsSize > 0 ? (mag / pipsSize).toFixed(4) : '0');
+    }
+
+    const reloading = !!cur.reloading;
+    const lowMark = Math.max(1, Math.floor(def.magSize * LOW_MAG));
+    const canRefill = endless || reserve > 0;
+    setFlag(flags.reloading, reloading);
+    setFlag(flags.magLow, !reloading && mag <= lowMark);
+    const progress = reloading && def.reloadTime > 0 ? 1 - cur.reloadLeft / def.reloadTime : 0;
+    setScale(fills.reload, progress);
+
+    let tip = TIP_NONE;
+    if (player && player.alive === false) tip = TIP_NONE;
+    else if (reloading) tip = TIP_RELOAD;
+    else if (mag === 0) tip = canRefill ? TIP_EMPTY : TIP_OUT;
+    else if (mag <= lowMark && canRefill) tip = TIP_LOW;
+    if (tip !== lastTip) {
+      lastTip = tip;
+      setFlag(flags.tipOn, tip !== TIP_NONE);
+      if (tip !== TIP_NONE) {
+        setText(text.tip, tipTexts[tip]);
+        tipEl.dataset.tone = TIP_TONE[tip];
+      }
+    }
+    setScale(fills.tipBar, tip === TIP_RELOAD ? progress : 0);
+  }
+
+  function updateWave(director) {
+    const wave = director.wave > 0 ? director.wave | 0 : 0;
+    const resting = director.phase === 'intermission';
+    let shown;
+    if (resting) shown = director.intermissionLeft > 0 ? Math.ceil(director.intermissionLeft) : 0;
+    else shown = director.remaining > 0 ? director.remaining | 0 : 0;
+    setFlag(flags.wavePrep, wave === 0);
+    setFlag(flags.waveBoss, !resting && !!director.isBoss);
+    setText(text.waveNo, wave);
+    setText(text.waveLabel, resting ? (wave === 0 ? '开战' : '下一波') : '剩余');
+    setText(text.waveLeft, shown);
+    setText(text.waveUnit, resting ? '秒' : '');
+    // The thin line under the plate fills as the wave is cleared.
+    const total = director.total > 0 ? director.total : 0;
+    setScale(fills.waveBar, resting ? (wave === 0 ? 0 : 1) : (total > 0 ? 1 - shown / total : 0));
+  }
+
+  function updateScore(score, state, dt) {
+    const target = score.score > 0 ? Math.round(score.score) : 0;
+    if (shownScore !== target) {
+      if (target < shownScore) {
+        shownScore = target;                         // a new run: snap back
+      } else if (dt > 0) {
+        const step = Math.max(1, Math.ceil((target - shownScore) * Math.min(1, dt * SCORE_ROLL_RATE)));
+        shownScore = Math.min(target, shownScore + step);
+      }
+      if (text.score.v !== shownScore) {
+        text.score.v = shownScore;
+        text.score.el.textContent = formatInt(shownScore);
+      }
+    }
+
+    const combo = score.combo > 0 ? score.combo | 0 : 0;
+    const on = combo >= COMBO_SHOWN_FROM;
+    setFlag(flags.comboOn, on);
+    if (on) {
+      if (combo !== lastCombo) {
+        setText(text.comboCount, combo);
+        setText(text.comboMult, `×${(score.multiplier > 0 ? score.multiplier : 1).toFixed(1)}`);
+        const tier = combo >= COMBO_TIERS[2] ? 3 : combo >= COMBO_TIERS[1] ? 2 : combo >= COMBO_TIERS[0] ? 1 : 0;
+        if (tier !== lastTier) { lastTier = tier; comboEl.dataset.tier = tier; }
+        if (combo > lastCombo) replay(anim.comboBump);
+      }
+      const left = typeof score.comboTimeLeft === 'function' ? score.comboTimeLeft(state.time) : 0;
+      setScale(fills.comboBar, left / config.score.comboWindow);
+    }
+    lastCombo = combo;
+  }
+
+  function updateChip(cell, left, duration) {
+    const on = left > 0;
+    setFlag(cell.on, on);
+    if (!on) return;
+    setText(cell.secs, Math.ceil(left));
+    setScale(cell.bar, duration > 0 ? left / duration : 0);
+    setFlag(cell.ending, left <= POWERUP_WARN);
+  }
+
+  function updatePowerups(pickups) {
+    const list = pickups.powerups;
+    let doubleLeft = 0;
+    let doubleFor = 0;
+    let infiniteLeft = 0;
+    let infiniteFor = 0;
+    if (list) {
+      for (let i = 0; i < list.length; i++) {
+        const p = list[i];
+        if (!p || !(p.timeLeft > 0)) continue;
+        if (p.kind === 'double') { doubleLeft = p.timeLeft; doubleFor = p.duration; }
+        else if (p.kind === 'infinite') { infiniteLeft = p.timeLeft; infiniteFor = p.duration; }
+      }
+    }
+    updateChip(chipDouble, doubleLeft, doubleFor);
+    updateChip(chipInfinite, infiniteLeft, infiniteFor);
+  }
+
+  function updateBoss(boss) {
+    const on = !!boss && boss.alive !== false && boss.health > 0;
+    setFlag(flags.bossOn, on);
+    if (!on) return;
+    const frac = boss.maxHealth > 0 ? boss.health / boss.maxHealth : 0;
+    setScale(fills.bossFill, frac);
+    setScale(fills.bossGhost, frac);
+    setText(text.bossPct, Math.max(1, Math.ceil(frac * 100)));
+  }
+
+  function updateReticle(weapons) {
+    // The gap shows the real cone of fire: project the spread half-angle through the current FOV.
+    const spread = typeof weapons.getSpread === 'function' ? weapons.getSpread() : 0;
+    const camera = ctx.camera;
+    const fov = camera && camera.fov > 0 ? camera.fov : config.player.fov;
+    const px = spread > 0 ? Math.tan(spread) / Math.tan(fov * HALF_DEG2RAD) * viewHalfH : 0;
+    const q = Math.round((XHAIR_MIN_GAP + Math.min(px, viewHalfH * 0.4)) * 2);   // half-pixel steps
+    if (q !== gapQ) { gapQ = q; xhairEl.style.setProperty('--gap', `${q / 2}px`); }
+    setFlag(flags.xhairDim, !!(weapons.current && weapons.current.reloading));
+  }
+
+  /** Show what the event handlers collected since the last frame: at most one marker and one pop-up. */
+  function flushFeedback() {
+    if (pendingHit > 0) {
+      const kill = pendingHit === 2;
+      setFlag(flags.hitKill, kill);
+      halt(kill ? anim.hit : anim.kill);
+      replay(kill ? anim.kill : anim.hit);
+      if (pendingHead) replay(anim.head);
+      pendingHit = 0;
+      pendingHead = false;
+    }
+    if (popKills > 0) {
+      const tag = popKills > 1 ? `${popKills} 杀` : (popHeads > 0 ? '爆头' : '');
+      pop(popHeads > 0 ? 'head' : 'kill', `+${formatInt(popAmount)}`, tag);
+      replay(anim.scoreBump);
+      popAmount = 0;
+      popKills = 0;
+      popHeads = 0;
+    }
+  }
+
+  /** Keep live damage arcs pointing at their source while the player turns. */
+  function updateArcs(player, now) {
+    if (!player || !player.pos) return;
+    for (let i = 0; i < arcs.length; i++) {
+      const arc = arcs[i];
+      if (arc.until <= now) continue;
+      aimArc(arc, bearingOf(arc.x - player.pos.x, arc.z - player.pos.z, player.yaw || 0));
+    }
+  }
+
+  function updateCoach(dt, state) {
+    if (coachLeft <= 0) return;
+    if (state.mode === 'playing') coachLeft -= dt;
+    if (coachLeft <= 0) setFlag(flags.coach, false);
+  }
+
+  // ---- radar ------------------------------------------------------------------------------------
+  const radar = {
+    canvas: $('hud-radar'),
+    g: null,
+    palette: readPalette(),
+    dirty: true,       // re-measure and redraw on the next update
+    clock: 0,
+    size: 0,           // backing-store pixels
+    k: 1,              // backing-store pixels per design pixel
+    // per-draw projection, written by drawRadar and read by plot()
+    cx: 0, radius: 0, scale: 0, px: 0, pz: 0, cos: 1, sin: 0,
+    // plot() result
+    x: 0, y: 0, clamped: false,
+  };
+  try { radar.g = radar.canvas.getContext('2d'); } catch { radar.g = null; }
+
+  function measureRadar() {
+    radar.dirty = false;
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const css = radar.canvas.clientWidth || RADAR_DESIGN_PX;
+    const size = Math.round(css * dpr);
+    if (size !== radar.size) {
+      radar.size = size;
+      radar.canvas.width = size;
+      radar.canvas.height = size;
+    }
+    // Blips never shrink below 80% of their design size, however small the radar is drawn.
+    radar.k = Math.max(size / RADAR_DESIGN_PX, 0.8 * dpr);
+  }
+
+  /** Project a world position onto the radar (up = facing direction); off-range points stick to the rim. */
+  function plot(wx, wz) {
+    const dx = wx - radar.px;
+    const dz = wz - radar.pz;
+    let x = (dx * radar.cos - dz * radar.sin) * radar.scale;
+    let y = (dx * radar.sin + dz * radar.cos) * radar.scale;
+    const limit = radar.radius - 4 * radar.k;
+    const d2 = x * x + y * y;
+    radar.clamped = d2 > limit * limit;
+    if (radar.clamped) {
+      const f = limit / Math.sqrt(d2);
+      x *= f;
+      y *= f;
+    }
+    radar.x = radar.cx + x;
+    radar.y = radar.cx + y;
+  }
+
+  function drawBlip(g, shape, r) {
+    const x = radar.x;
+    const y = radar.y;
+    g.beginPath();
+    if (shape === 'tri') {
+      g.moveTo(x, y - r);
+      g.lineTo(x + r * 0.9, y + r * 0.75);
+      g.lineTo(x - r * 0.9, y + r * 0.75);
+      g.closePath();
+      g.fill();
+    } else if (shape === 'square') {
+      g.rect(x - r, y - r, r * 2, r * 2);
+      g.fill();
+    } else if (shape === 'diamond') {
+      g.moveTo(x, y - r);
+      g.lineTo(x + r, y);
+      g.lineTo(x, y + r);
+      g.lineTo(x - r, y);
+      g.closePath();
+      g.fill();
+    } else if (shape === 'plus') {
+      const w = r * 0.38;
+      g.rect(x - w, y - r, w * 2, r * 2);
+      g.rect(x - r, y - w, r * 2, w * 2);
+      g.fill();
+    } else if (shape === 'ring') {
+      g.arc(x, y, r, 0, TAU);
+      g.stroke();
+    } else {
+      g.arc(x, y, r, 0, TAU);
+      g.fill();
+    }
+  }
+
+  function drawRadar(player, zombies, pickups) {
+    const g = radar.g;
+    if (!g || radar.size === 0 || !player.pos) return;
+    const pal = radar.palette;
+    const size = radar.size;
+    const k = radar.k;
+    const c = size / 2;
+    const R = c - k;
+    const yaw = player.yaw || 0;
+    radar.cx = c;
+    radar.radius = R;
+    radar.scale = R / RADAR_RANGE;
+    radar.px = player.pos.x;
+    radar.pz = player.pos.z;
+    radar.cos = Math.cos(yaw);
+    radar.sin = Math.sin(yaw);
+
+    g.setTransform(1, 0, 0, 1, 0, 0);
+    g.clearRect(0, 0, size, size);
+    g.globalAlpha = 1;
+
+    // dial, facing wedge, half-range ring
+    g.beginPath();
+    g.arc(c, c, R, 0, TAU);
+    g.fillStyle = pal.dial;
+    g.fill();
+    g.beginPath();
+    g.moveTo(c, c);
+    g.arc(c, c, R, -HALF_PI - RADAR_CONE, -HALF_PI + RADAR_CONE);
+    g.closePath();
+    g.fillStyle = pal.cone;
+    g.fill();
+    g.lineWidth = k;
+    g.strokeStyle = pal.ring;
+    g.beginPath();
+    g.arc(c, c, R * 0.5, 0, TAU);
+    g.stroke();
+
+    // perimeter wall, in world space under the same rotation the blips use
+    const bounds = ctx.world && ctx.world.bounds;
+    const half = config.arena.half;
+    const minX = bounds ? bounds.minX : -half;
+    const minZ = bounds ? bounds.minZ : -half;
+    const maxX = bounds ? bounds.maxX : half;
+    const maxZ = bounds ? bounds.maxZ : half;
+    g.save();
+    g.beginPath();
+    g.arc(c, c, R, 0, TAU);
+    g.clip();
+    g.translate(c, c);
+    g.rotate(yaw);
+    g.scale(radar.scale, radar.scale);
+    g.translate(-radar.px, -radar.pz);
+    g.lineWidth = (1.6 * k) / radar.scale;
+    g.strokeStyle = pal.wall;
+    g.strokeRect(minX, minZ, maxX - minX, maxZ - minZ);
+    g.restore();
+
+    // north tick on the rim (world −Z)
+    g.fillStyle = pal.hazard;
+    g.beginPath();
+    g.arc(c + radar.sin * (R - 2.5 * k), c - radar.cos * (R - 2.5 * k), 1.9 * k, 0, TAU);
+    g.fill();
+
+    // loot: crates stay visible at any distance so they can be found
+    const loot = pickups && pickups.list;
+    if (loot) {
+      for (let i = 0; i < loot.length; i++) {
+        const item = loot[i];
+        if (!item || !item.pos) continue;
+        plot(item.pos.x, item.pos.z);
+        if (item.kind === 'crate') {
+          g.globalAlpha = 1;
+          g.strokeStyle = pal.hazard;
+          g.lineWidth = 1.6 * k;
+          g.strokeRect(radar.x - 3.6 * k, radar.y - 3.6 * k, 7.2 * k, 7.2 * k);
+          g.fillStyle = pal.hazard;
+          drawBlip(g, 'dot', 1.3 * k);
+        } else if (!radar.clamped) {
+          const power = item.kind === 'double' || item.kind === 'infinite';
+          g.globalAlpha = 1;
+          g.fillStyle = power ? pal.hazard : pal.pickup;
+          drawBlip(g, item.kind === 'health' ? 'plus' : 'diamond', (item.kind === 'health' ? 3 : 2.5) * k);
+        }
+      }
+    }
+
+    // zombies
+    const list = zombies && zombies.list;
+    const boss = zombies ? zombies.boss : null;
+    if (list) {
+      g.lineWidth = 1.5 * k;
+      for (let i = 0; i < list.length; i++) {
+        const z = list[i];
+        if (!z || z === boss || z.alive === false || !z.pos) continue;
+        const style = BLIPS[z.type] || BLIPS.walker;
+        plot(z.pos.x, z.pos.z);
+        g.globalAlpha = radar.clamped ? 0.55 : 1;
+        g.fillStyle = style.hazard ? pal.hazard : pal.zombie;
+        g.strokeStyle = pal.zombie;
+        drawBlip(g, style.shape, style.r * k * (radar.clamped ? 0.8 : 1));
+        if (style.hazard) drawBlip(g, 'ring', (style.r + 2) * k);
+      }
+    }
+    if (boss && boss.alive !== false && boss.pos) {
+      plot(boss.pos.x, boss.pos.z);
+      g.globalAlpha = 1;
+      g.fillStyle = pal.boss;
+      drawBlip(g, 'dot', 5.4 * k);
+      g.strokeStyle = pal.self;
+      g.lineWidth = 1.4 * k;
+      drawBlip(g, 'ring', 7.6 * k);
+    }
+
+    // the player: an arrowhead at the centre
+    g.globalAlpha = 1;
+    g.beginPath();
+    g.moveTo(c, c - 5.2 * k);
+    g.lineTo(c + 3.8 * k, c + 4 * k);
+    g.lineTo(c, c + 2 * k);
+    g.lineTo(c - 3.8 * k, c + 4 * k);
+    g.closePath();
+    g.fillStyle = pal.self;
+    g.fill();
+    g.lineWidth = k;
+    g.strokeStyle = pal.outline;
+    g.stroke();
+  }
+
+  function updateRadar(dt, player) {
+    radar.clock += dt;
+    if (!radar.dirty && radar.clock < RADAR_INTERVAL) return;
+    radar.clock = 0;
+    if (radar.dirty) measureRadar();
+    drawRadar(player, ctx.zombies, ctx.pickups);
+  }
+
+  // ---- per-frame entry point --------------------------------------------------------------------
+  function update(dt) {
+    // Title and game over hide the HUD entirely; their menus animate in CSS.
+    if (screen === 'title' || screen === 'gameover') return;
+    const step = dt > 0 ? dt : 0;
+    const state = ctx.state || {};
+    const player = ctx.player;
+    const weapons = ctx.weapons;
+    if (player) updateVitals(player, state);
+    if (weapons) {
+      updateArsenal(weapons, ctx.pickups, player);
+      updateReticle(weapons);
+    }
+    if (ctx.director) updateWave(ctx.director);
+    if (ctx.score) updateScore(ctx.score, state, step);
+    if (ctx.pickups) updatePowerups(ctx.pickups);
+    updateBoss(ctx.zombies ? ctx.zombies.boss : null);
+    flushFeedback();
+    const now = performance.now();
+    updateArcs(player, now);
+    setFlag(flags.announcing, now < announceUntil);
+    updateCoach(step, state);
+    if (player) updateRadar(step, player);
+  }
+
+  // ---- menus ------------------------------------------------------------------------------------
+  const focusOpts = { preventScroll: true };
+  const primaryButton = { title: $('btn-start'), pause: $('btn-resume'), gameover: $('btn-again') };
+  const screenTitles = { title: '尸潮之夜', pause: '暂停', gameover: '你倒下了' };
+
+  const settingInputs = {
+    sensitivity: $('set-sensitivity'), volume: $('set-volume'), muted: $('set-muted'),
+    invertY: $('set-invert-y'), autoFire: $('set-auto-fire'),
+  };
+  const qualityInputs = Array.from(root.querySelectorAll('input[name="set-quality"]'));
+  const outSensitivity = $('out-sensitivity');
+  const outVolume = $('out-volume');
+
+  /** Paint the filled part of a range track (WebKit has no ::-moz-range-progress equivalent). */
+  function paintRange(input) {
+    const min = Number(input.min);
+    const max = Number(input.max);
+    const frac = max > min ? (Number(input.value) - min) / (max - min) : 0;
+    input.style.setProperty('--fill', `${(frac * 100).toFixed(1)}%`);
+  }
+
+  /** Reflect one setting in its control (no events are emitted by this). */
+  function showSetting(key, value) {
+    if (key === 'sensitivity') {
+      const v = Number(value) || config.settingsDefaults.sensitivity;
+      settingInputs.sensitivity.value = v;
+      outSensitivity.textContent = v.toFixed(2);
+      paintRange(settingInputs.sensitivity);
+    } else if (key === 'volume') {
+      const v = Number(value) >= 0 ? Number(value) : config.settingsDefaults.volume;
+      settingInputs.volume.value = v;
+      outVolume.textContent = `${Math.round(v * 100)}%`;
+      paintRange(settingInputs.volume);
+    } else if (key === 'quality') {
+      for (let i = 0; i < qualityInputs.length; i++) qualityInputs[i].checked = qualityInputs[i].value === value;
+    } else if (key === 'muted') {
+      settingInputs.muted.checked = !!value;
+      menu.classList.toggle('is-muted', !!value);
+    } else if (key === 'invertY' || key === 'autoFire') {
+      settingInputs[key].checked = !!value;
+    }
+  }
+
+  function showAllSettings() {
+    const settings = ctx.settings || config.settingsDefaults;
+    for (const key in config.settingsDefaults) showSetting(key, key in settings ? settings[key] : config.settingsDefaults[key]);
+  }
+
+  /** The player changed a control: show it at once, then tell main (which persists and re-broadcasts). */
+  function commitSetting(key, value) {
+    showSetting(key, value);
+    events.emit('ui:setting', { key, value });
+  }
+
+  settingInputs.sensitivity.addEventListener('input', (e) => commitSetting('sensitivity', Number(e.target.value)));
+  settingInputs.volume.addEventListener('input', (e) => commitSetting('volume', Number(e.target.value)));
+  settingInputs.muted.addEventListener('change', (e) => commitSetting('muted', e.target.checked));
+  settingInputs.invertY.addEventListener('change', (e) => commitSetting('invertY', e.target.checked));
+  settingInputs.autoFire.addEventListener('change', (e) => commitSetting('autoFire', e.target.checked));
+  for (let i = 0; i < qualityInputs.length; i++) {
+    qualityInputs[i].addEventListener('change', (e) => { if (e.target.checked) commitSetting('quality', e.target.value); });
+  }
+  events.on('settings:change', (e) => { if (e) showSetting(e.key, e.value); });
+
+  function setView(next) {
+    view = next;
+    menu.dataset.view = next;
+    menuTitle.textContent = next === 'settings' ? '设置' : (screenTitles[screen] || screenTitles.title);
+  }
+
+  function openSettings() {
+    if (!screen) return;
+    showAllSettings();
+    setView('settings');
+    settingInputs.sensitivity.focus(focusOpts);
+  }
+
+  function closeSettings() {
+    if (view !== 'settings') return;
+    setView('main');
+    $('btn-settings').focus(focusOpts);
+  }
+
+  function fillTitle(data) {
+    const best = (data && data.best) || {};
+    const line = $('title-best');
+    if (best.score > 0) {
+      line.innerHTML = `最高纪录<b class="num">${formatInt(best.score)}</b>分 · 第<b class="num">${best.wave | 0}</b>波`;
+    } else {
+      line.textContent = '还没有纪录，今晚是第一夜';
+    }
+  }
+
+  function fillPause() {
+    const wave = ctx.director ? ctx.director.wave | 0 : 0;
+    const points = ctx.score ? ctx.score.score : 0;
+    $('pause-sub').innerHTML = wave > 0
+      ? `第 <b class="num">${wave}</b> 波 · <b class="num">${formatInt(points)}</b> 分`
+      : '备战中';
+  }
+
+  function fillGameOver(stats) {
+    const st = stats || {};
+    const kills = st.kills | 0;
+    const headshots = st.headshots | 0;
+    $('over-score').textContent = formatInt(st.score);
+    $('over-stamp').hidden = !st.isNewBest;
+    $('over-best').hidden = !!st.isNewBest || !(st.best > 0);
+    $('over-best-score').textContent = formatInt(st.best);
+    $('over-wave').textContent = st.wave | 0;
+    $('over-time').textContent = formatTime(st.time);
+    $('over-kills').textContent = formatInt(kills);
+    $('over-headshots').textContent = formatInt(headshots);
+    $('over-headshot-rate').textContent = kills > 0 ? `${Math.round((headshots / kills) * 100)}%` : '';
+    $('over-accuracy').textContent = Math.round((st.accuracy > 0 ? Math.min(1, st.accuracy) : 0) * 100);
+    $('over-combo').textContent = st.bestCombo | 0;
+
+    // Kills by zombie type, in the order of CONFIG.zombies; names come from the config, counts are numbers.
+    let tally = '';
+    const byType = st.byType || {};
+    for (const type in config.zombies) {
+      const n = byType[type] | 0;
+      if (n > 0) tally += `<span>${config.zombies[type].name}<b class="num">${n}</b></span>`;
+    }
+    if ((st.grenadeKills | 0) > 0) tally += `<span>爆炸击杀<b class="num">${st.grenadeKills | 0}</b></span>`;
+    const line = $('over-tally');
+    line.innerHTML = tally;
+    line.hidden = tally === '';
+  }
+
+  function showScreen(name, data) {
+    screen = name === 'title' || name === 'pause' || name === 'gameover' ? name : null;
+    root.dataset.screen = screen || 'play';
+    setView('main');
+    for (let i = 0; i < screenParts.length; i++) {
+      screenParts[i].node.hidden = !screen || screenParts[i].screens.indexOf(screen) < 0;
+    }
+    $('menu-actions').classList.toggle('actions--row', screen === 'gameover');
+    menu.classList.toggle('is-open', !!screen);
+    clearTimeout(armTimer);
+    menu.classList.remove('is-arming');
+
+    if (screen === 'title') {
+      reset();
+      fillTitle(data);
+      primaryButton.title.focus(focusOpts);
+    } else if (screen === 'pause') {
+      fillPause();
+      primaryButton.pause.focus(focusOpts);
+    } else if (screen === 'gameover') {
+      reset();
+      fillGameOver(data);
+      // A trigger or key still held from the fight must not skip the report: the buttons take input
+      // (and keyboard focus) only after a short grace period.
+      menu.classList.add('is-arming');
+      armTimer = setTimeout(() => {
+        menu.classList.remove('is-arming');
+        if (screen === 'gameover' && view === 'main') primaryButton.gameover.focus(focusOpts);
+      }, GAMEOVER_ARM_MS);
+    } else {
+      // Back to the fight: keys must not land on a button that is no longer visible.
+      const active = document.activeElement;
+      if (active && active !== document.body && root.contains(active)) active.blur();
+      radar.dirty = true;
+    }
+  }
+
+  // Menu buttons emit synchronously so pointer lock and audio start inside the user gesture.
+  $('btn-start').addEventListener('click', () => events.emit('ui:start', {}));
+  $('btn-resume').addEventListener('click', () => events.emit('ui:resume', {}));
+  $('btn-again').addEventListener('click', () => events.emit('ui:restart', {}));
+  $('btn-restart').addEventListener('click', () => events.emit('ui:restart', {}));
+  $('btn-quit').addEventListener('click', () => events.emit('ui:quit', {}));
+  $('btn-settings').addEventListener('click', openSettings);
+  $('btn-settings-back').addEventListener('click', closeSettings);
+
+  menu.addEventListener('keydown', (e) => {
+    const onButton = e.target instanceof HTMLButtonElement;
+    if (e.key === 'Escape' && view === 'settings') {
+      closeSettings();
+      e.preventDefault();
+    } else if (onButton && e.repeat && (e.key === ' ' || e.key === 'Enter')) {
+      // A key held since the fight (Space to jump) auto-repeats onto the freshly focused button;
+      // only a new press may activate it.
+      e.preventDefault();
+    } else if (onButton && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
+      // Up/Down walk the visible buttons, like a console menu.
+      const buttons = Array.from(menu.querySelectorAll('button')).filter((b) => b.offsetParent !== null);
+      const at = buttons.indexOf(e.target);
+      if (at >= 0 && buttons.length > 1) {
+        buttons[(at + (e.key === 'ArrowDown' ? 1 : buttons.length - 1)) % buttons.length].focus(focusOpts);
+      }
+      e.preventDefault();
+    }
+    // Keys pressed inside a menu belong to the menu: gameplay listeners further up never see them
+    // (and so cannot cancel the default action of Space, Enter or the arrow keys on a control).
+    e.stopPropagation();
+  });
+
+  // Focus can fall back to the page (a click on the backdrop, or a frame that has only just been focused).
+  // The first menu key then lands on the open menu instead of being lost, and Enter still means "go".
+  document.addEventListener('keydown', (e) => {
+    if (!screen || menu.contains(document.activeElement) || menu.classList.contains('is-arming')) return;
+    const key = e.key;
+    if (key !== 'Enter' && key !== 'Tab' && key !== 'ArrowDown' && key !== 'ArrowUp') return;
+    const target = view === 'settings' ? settingInputs.sensitivity : primaryButton[screen];
+    target.focus(focusOpts);
+    if (key === 'Enter' && !e.repeat && view === 'main') target.click();
+    e.preventDefault();
+  });
+
+  // ---- start-up ---------------------------------------------------------------------------------
+  // Promote the parked font stylesheet (see index.html) once it has loaded.
+  const fontLink = document.getElementById('font-css');
+  if (fontLink && fontLink.media !== 'all') {
+    const promote = () => { fontLink.media = 'all'; };
+    if (fontLink.sheet) promote();
+    else fontLink.addEventListener('load', promote, { once: true });
+  }
+
+  const app = document.getElementById('app');
+  if (app && app.clientHeight > 0) {
+    viewHalfH = app.clientHeight / 2;
+    document.documentElement.style.setProperty('--app-w', `${app.clientWidth}px`);
+    document.documentElement.style.setProperty('--app-h', `${app.clientHeight}px`);
+  }
+  showAllSettings();
+
+  return { showScreen, update, reset };
+}
