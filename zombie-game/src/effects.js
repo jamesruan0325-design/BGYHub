@@ -34,6 +34,21 @@ const TRACER_LIFE = 0.06;
 const TRACER_MIN_LENGTH = 1.5;        // shorter shots show no streak, only the impact
 const MUZZLE_MAX_FROM_EYE = 3;        // a reported muzzle farther than this from the ray origin is ignored
 
+// The muzzle light brightens a large part of the picture, so rapid fire must not turn it into a
+// strobe: it flashes at most once per MUZZLE_REFLASH (under three times a second, however fast
+// the trigger is pulled). Shots fired sooner only stop the last flash's afterglow from fading
+// further: that keeps the rifle's surroundings lit through a burst, while slower guns only slow
+// the fade.
+// MUZZLE_REFLASH stays below CONFIG.switchTime, so the first shot from a gun that has just been
+// drawn always flashes.
+const MUZZLE_REFLASH = 0.34;
+const MUZZLE_GLOW_HOLD = 0.12;        // the glow stays level this long after a shot (longer than the rifle's cycle)…
+const MUZZLE_GLOW_FADE = 0.2;         // …and then dies away over this long
+// On a screen narrower than MUZZLE_FULL_ASPECT the lit ground at the player's feet fills more of
+// the picture: the light is dimmed in proportion, down to MUZZLE_NARROW_MIN on an upright phone.
+const MUZZLE_FULL_ASPECT = 1.3;
+const MUZZLE_NARROW_MIN = 0.5;
+
 const CRATE_WATCHERS = 4;
 const CRATE_FALL_SPEED = 2;           // m/s downwards: clearly a drop, not the idle bob
 const CRATE_SETTLE_TIME = 0.5;        // a crate that never moved gets its dust after this long
@@ -265,11 +280,14 @@ const DECALS = {
   pickupRing: decalLook({ cell: DEC_RING, color: [1, 1, 1], alpha: 0.6, life: 0.35, grow: 0.35, fadeOut: 0.25, additive: true }),
 };
 
-/** World-space muzzle light per weapon: peak candela, reach in metres, seconds. */
+/**
+ * World-space muzzle light per weapon: peak candela, reach in metres, seconds, and the share of
+ * the peak that lingers as a glow. Only a gun that can fire faster than MUZZLE_REFLASH needs one.
+ */
 const MUZZLE_LIGHTS = {
-  pistol: { intensity: 22, distance: 13, life: 0.06 },
-  shotgun: { intensity: 44, distance: 17, life: 0.08 },
-  rifle: { intensity: 28, distance: 14, life: 0.055 },
+  pistol: { intensity: 22, distance: 13, life: 0.06, glow: 0.3 },
+  shotgun: { intensity: 44, distance: 17, life: 0.08, glow: 0 },
+  rifle: { intensity: 28, distance: 14, life: 0.055, glow: 0.3 },
 };
 
 // ---- shaders ----------------------------------------------------------------------------------
@@ -1113,7 +1131,9 @@ function createLightPool(scene, count) {
     const light = new THREE.PointLight(0xffffff, 0, 10, 2);
     light.castShadow = false;
     scene.add(light);
-    slots.push({ light, peak: 0, age: 0, life: 0, fresh: false });
+    // glow (muzzle slot only): level the light rests at once its flash has decayed. It is kept up
+    // for `hold` seconds, then lowered by `fade` per second.
+    slots.push({ light, peak: 0, age: 0, life: 0, fresh: false, glow: 0, hold: 0, fade: 0 });
   }
 
   function start(slot, x, y, z, r, g, b, intensity, distance, life) {
@@ -1127,8 +1147,36 @@ function createLightPool(scene, count) {
     slot.fresh = true;
   }
 
-  function flashMuzzle(x, y, z, r, g, b, intensity, distance, life) {
-    start(slots[0], x, y, z, r, g, b, intensity, distance, life);
+  // The shot the muzzle slot was last asked to show. It takes effect in update(): only there is
+  // the time since the last flash known up to the frame about to be drawn, which keeps the
+  // spacing of the flashes exact however uneven the frames are.
+  const shot = { fired: false, x: 0, y: 0, z: 0, r: 0, g: 0, b: 0, intensity: 0, distance: 0, life: 0, glow: 0 };
+  let muzzleWait = 0;   // seconds until the muzzle slot may flash again
+
+  function flashMuzzle(x, y, z, r, g, b, intensity, distance, life, glow) {
+    shot.fired = true;
+    shot.x = x; shot.y = y; shot.z = z;
+    shot.r = r; shot.g = g; shot.b = b;
+    shot.intensity = intensity; shot.distance = distance; shot.life = life; shot.glow = glow;
+  }
+
+  /**
+   * The shot flashes unless the last flash is too recent: then the light only follows the gun
+   * and its glow is kept from fading, so nothing on screen gets brighter.
+   */
+  function showShot() {
+    const slot = slots[0];
+    shot.fired = false;
+    if (muzzleWait > 0) {
+      slot.light.position.set(shot.x, shot.y, shot.z);
+      slot.hold = MUZZLE_GLOW_HOLD;
+      return;
+    }
+    start(slot, shot.x, shot.y, shot.z, shot.r, shot.g, shot.b, shot.intensity, shot.distance, shot.life);
+    slot.glow = shot.glow;
+    slot.hold = MUZZLE_GLOW_HOLD;
+    slot.fade = shot.glow / MUZZLE_GLOW_FADE;
+    muzzleWait = MUZZLE_REFLASH;
   }
 
   /** Uses an idle shared light, or takes over the dimmest one. */
@@ -1141,34 +1189,47 @@ function createLightPool(scene, count) {
   }
 
   function update(dt) {
+    if (muzzleWait > 0) muzzleWait -= dt;
+    if (shot.fired) showShot();
     for (let i = 0; i < slots.length; i++) {
       const s = slots[i];
-      if (s.life <= 0) continue;
+      if (s.life <= 0 && s.glow <= 0) continue;
       if (s.fresh) {
         s.fresh = false;   // the first rendered frame shows the full peak
         continue;
       }
-      s.age += dt;
-      if (s.age >= s.life) {
-        s.life = 0;
-        s.light.intensity = 0;
-        continue;
+      let level = 0;
+      if (s.life > 0) {
+        s.age += dt;
+        if (s.age >= s.life) {
+          s.life = 0;
+        } else {
+          const k = 1 - s.age / s.life;
+          level = s.peak * k * k;
+        }
       }
-      const k = 1 - s.age / s.life;
-      s.light.intensity = s.peak * k * k;
+      if (s.glow > 0) {
+        if (s.hold > 0) s.hold -= dt;
+        else s.glow = Math.max(0, s.glow - s.fade * dt);
+        if (s.glow > level) level = s.glow;
+      }
+      s.light.intensity = level;
     }
   }
 
   function clear() {
+    shot.fired = false;
+    muzzleWait = 0;
     for (let i = 0; i < slots.length; i++) {
       slots[i].life = 0;
+      slots[i].glow = 0;
       slots[i].light.intensity = 0;
     }
   }
 
   function countActive() {
     let n = 0;
-    for (let i = 0; i < slots.length; i++) if (slots[i].life > 0) n++;
+    for (let i = 0; i < slots.length; i++) if (slots[i].life > 0 || slots[i].glow > 0) n++;
     return n;
   }
 
@@ -1485,10 +1546,11 @@ export function createEffects(ctx) {
     const m = e.muzzle;
     const d = e.dir;
     const spec = MUZZLE_LIGHTS[e.weaponId] || MUZZLE_LIGHTS.pistol;
+    const peak = spec.intensity * clamp(camera.aspect / MUZZLE_FULL_ASPECT, MUZZLE_NARROW_MIN, 1);
     // A little ahead of the barrel, and never below the ground.
     const ahead = d ? 0.4 : 0;
     lights.flashMuzzle(m.x + (d ? d.x : 0) * ahead, Math.max(0.3, m.y + (d ? d.y : 0) * ahead), m.z + (d ? d.z : 0) * ahead,
-      1.0, 0.72, 0.4, spec.intensity, spec.distance, spec.life);
+      1.0, 0.72, 0.4, peak, spec.distance, spec.life, peak * spec.glow);
   }
 
   function onZombieHit(e) {

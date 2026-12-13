@@ -626,27 +626,29 @@ function buildRifle() {
 
 // Per-weapon presentation. Poses are [x, y, z, pitch, yaw, roll] of the grip in view space
 // (metres / radians; +pitch lifts the muzzle, +yaw swings it left, +roll leans the top left).
+// flashAds scales the muzzle flash while fully aiming, when it sits on the sight line: the shotgun's
+// is cut back the most; the rifle's and pistol's are already mostly hidden behind their sights.
 const VIEW_TUNE = {
   pistol: {
     hip: [0.104, -0.16, -0.35, 0.055, 0.15, -0.04],
     sprint: [0.045, -0.215, -0.44, -0.5, 0.5, -0.12],
     adsZ: -0.43, sightDrop: 0.004,
     kick: { back: 0.03, pitch: 0.12, roll: 0.035, omega: 21, zeta: 0.6 },
-    flash: 0.13, light: 0.5,
+    flash: 0.13, flashAds: 0.9, light: 0.5,
   },
   shotgun: {
     hip: [0.117, -0.19, -0.30, 0.0, 0.045, -0.06],
     sprint: [0.03, -0.20, -0.30, 0.42, 0.72, 0.28],
     adsZ: -0.07, sightDrop: 0.005,
     kick: { back: 0.07, pitch: 0.13, roll: 0.03, omega: 13, zeta: 0.75 },
-    flash: 0.26, light: 1.4,
+    flash: 0.21, flashAds: 0.75, light: 1.4,
   },
   rifle: {
     hip: [0.117, -0.215, -0.30, 0.01, 0.075, -0.05],
     sprint: [0.03, -0.25, -0.28, 0.42, 0.72, 0.28],
     adsZ: -0.17, sightDrop: 0,
     kick: { back: 0.022, pitch: 0.03, roll: 0.02, omega: 19, zeta: 0.6 },
-    flash: 0.17, light: 0.8,
+    flash: 0.17, flashAds: 1, light: 0.8,
   },
 };
 
@@ -792,17 +794,29 @@ function createViewModel(ctx, grenadeGeometry) {
     body: new THREE.MeshStandardMaterial({ vertexColors: true, metalness: 0.15, roughness: 0.6 }),
   };
 
-  if (ctx.renderer) {
+  // The reflections are prefiltered into a render target, and a render target does not survive
+  // the loss of the WebGL context: it is dropped when the context goes and built again when it
+  // comes back, or the metal would stay unlit by its surroundings for the rest of the session.
+  let environment = null;
+  function buildEnvironment() {
     try {
       const pmrem = new THREE.PMREMGenerator(ctx.renderer);
       const source = makeEnvironmentTexture();
-      scene.environment = pmrem.fromEquirectangular(source).texture;
+      environment = pmrem.fromEquirectangular(source);
+      scene.environment = environment.texture;
       scene.environmentIntensity = ENV_INTENSITY;
       source.dispose();
       pmrem.dispose();
     } catch (err) {
       console.warn('[weapons] view-model reflections unavailable', err);
     }
+  }
+  function dropEnvironment() {
+    scene.environment = null;
+    // Disposed now rather than after the restore: with the context lost this only clears the
+    // renderer's records, later it would ask the new context to delete objects of the old one.
+    if (environment) environment.dispose();
+    environment = null;
   }
 
   // ---- rigs ----------------------------------------------------------------------------------
@@ -936,7 +950,7 @@ function createViewModel(ctx, grenadeGeometry) {
     flashFresh = true;
     lightLevel = 1;
     // Every flash looks different: spin, size, which burst, mirrored tongues.
-    flashScale = t.flash * (0.8 + Math.random() * 0.45);
+    flashScale = t.flash * (0.8 + Math.random() * 0.45) * lerp(1, t.flashAds, adsAmount);
     burst.material = burstMaterials[Math.random() < 0.5 ? 0 : 1];
     burst.rotation.z = Math.random() * TAU;
     flameA.rotation.z = Math.random() * TAU;
@@ -1033,7 +1047,7 @@ function createViewModel(ctx, grenadeGeometry) {
     const away = leave - regrip - port;
     const push = smoothstep(0.42, 0.62, q);
     addHandPose(away, -0.02, -0.26, 0.1, 0.4, 0, 0.5);
-    addHandPose(port, 0.02, -0.052, 0.27 - 0.03 * push, 0.5, 0, -0.9);
+    addHandPose(port, 0.02, -0.052, 0.27 - 0.03 * push, 0.9, 0, 0.6);
     addGun(port * bump(0.42, 0.75, q), 0, 0.005, 0, 0.02, 0, 0);
     const shell = m.nodes.shell;
     shell.visible = port > 0.02 && q < 0.62;
@@ -1223,12 +1237,22 @@ function createViewModel(ctx, grenadeGeometry) {
   updateProjection(0);
   scene.updateMatrixWorld(true);
 
-  // Compile every shader of the private scene now, so the first shot does not hitch.
-  if (ctx.renderer) {
+  /** GPU-side set-up of the private scene, repeated when a lost WebGL context has been restored. */
+  function prepare() {
+    buildEnvironment();
+    // Compile every shader of the private scene now, so the first shot does not hitch.
     try {
       ctx.renderer.compile(scene, camera);
     } catch (err) {
       console.warn('[weapons] view-model warm-up failed', err);
+    }
+  }
+  if (ctx.renderer) {
+    prepare();
+    const canvas = ctx.renderer.domElement;
+    if (canvas) {
+      canvas.addEventListener('webglcontextlost', dropEnvironment);
+      canvas.addEventListener('webglcontextrestored', prepare);
     }
   }
 
@@ -1341,8 +1365,19 @@ function createGrenades(ctx, geometry) {
           box.minX = c.minX - r; box.maxX = c.maxX + r;
           box.minY = c.minY - r; box.maxY = c.maxY + r;
           box.minZ = c.minZ - r; box.maxZ = c.maxZ + r;
-          // Already inside (thrown while hugging it): let the grenade leave instead of trapping it.
-          if (p.x > box.minX && p.x < box.maxX && p.y > box.minY && p.y < box.maxY && p.z > box.minZ && p.z < box.maxZ) continue;
+          if (p.x > box.minX && p.x < box.maxX && p.y > box.minY && p.y < box.maxY && p.z > box.minZ && p.z < box.maxZ) {
+            // Already within a radius of the box (thrown while hugging it), where the sweep would
+            // report a hit at once whatever the heading. Inside the solid itself the grenade is
+            // let out instead of being trapped. In the skin around it, it is in front of a face:
+            // heading into that face it bounces off here, heading away it simply leaves.
+            const fx = p.x <= c.minX ? -1 : p.x >= c.maxX ? 1 : 0;
+            const fy = p.y <= c.minY ? -1 : p.y >= c.maxY ? 1 : 0;
+            const fz = p.z <= c.minZ ? -1 : p.z >= c.maxZ ? 1 : 0;
+            if (dx * fx < 0) { best = 0; hit = true; nx = fx; ny = 0; nz = 0; }
+            else if (dz * fz < 0) { best = 0; hit = true; nx = 0; ny = 0; nz = fz; }
+            else if (dy * fy < 0) { best = 0; hit = true; nx = 0; ny = fy; nz = 0; }
+            continue;
+          }
           const tt = rayAABB(p.x, p.y, p.z, dx, dy, dz, box, best, normal);
           if (tt < 0 || tt >= best) continue;
           best = tt; hit = true; nx = normal.x; ny = normal.y; nz = normal.z;
@@ -1419,8 +1454,14 @@ export function createWeapons(ctx) {
   const grenadeCfg = config.grenade;
   const rng = () => (ctx.rng ? ctx.rng() : Math.random());
 
+  // Fire timing and bloom belong to each gun and keep running while it is put away: switching
+  // weapons must never make a gun ready sooner than its own rate of fire allows.
   const slots = config.weaponOrder.map((id) => ({
     id, def: config.weapons[id], unlocked: false, mag: 0, reserve: 0, reloading: false, reloadLeft: 0,
+    fireTimer: 0,    // seconds until the rpm allows the next round
+    holdTimer: 0,    // semi-auto: seconds until a held trigger repeats
+    bloom: 0,
+    bloomHold: 0,    // seconds before bloom starts to recover
   }));
 
   const grenadeGeometry = buildGrenadeGeometry();
@@ -1430,15 +1471,11 @@ export function createWeapons(ctx) {
   // ---- state ---------------------------------------------------------------------------------
   let shownIndex = 0;        // slot whose model is on screen (lags `current` while switching)
   let raise = 1;             // 0 = lowered out of view … 1 = ready to fire
-  let fireTimer = 0;         // seconds until the rpm allows the next round
-  let holdTimer = 0;         // semi-auto: seconds until a held trigger repeats
   let pressBuffer = 0;       // semi-auto: a fresh press waits this long for the gun to be ready
   let prevFire = false;
   let dryTimer = 0;
   let reloadQueued = false;  // R was pressed while the action was still cycling
   let reloadFromEmpty = false;
-  let bloom = 0;
-  let bloomHold = 0;         // seconds before bloom starts to recover
   let sinceShot = 10;
   let grenadeCooldown = 0;
   let throwT = -1;           // seconds into the throw animation, −1 when idle
@@ -1491,10 +1528,7 @@ export function createWeapons(ctx) {
     if (!slot || !slot.unlocked || slot === api.current) return false;
     cancelReload(api.current);
     api.current = slot;
-    fireTimer = 0;
-    holdTimer = 0;
     pressBuffer = 0;
-    bloom = 0;
     events.emit('weapon:switch', { weaponId: slot.id });
     return true;
   }
@@ -1525,7 +1559,10 @@ export function createWeapons(ctx) {
         // Out of view: swap the model; time left over from this frame already lifts the new gun.
         shownIndex = slots.indexOf(api.current);
         raise = Math.min(1, -raise);
-        sinceShot = 10;
+        // The gun coming up is as far through its cycle as its own cooldown says, so a pump
+        // stroke cut short by the switch is seen finishing before the gun fires again.
+        const incoming = api.current;
+        sinceShot = incoming.fireTimer > 0 ? Math.max(0, 60 / incoming.def.rpm - incoming.fireTimer) : 10;
       }
     } else if (raise < 1) {
       raise = Math.min(1, raise + rate * dt);
@@ -1562,7 +1599,7 @@ export function createWeapons(ctx) {
     const def = api.current.def;
     const player = ctx.player;
     const move = player ? clamp01(player.moveAmount || 0) : 0;
-    let spread = Math.min(def.spreadMax, def.spread + def.spreadMove * move + bloom);
+    let spread = Math.min(def.spreadMax, def.spread + def.spreadMove * move + api.current.bloom);
     spread *= lerp(1, def.adsSpreadMul, api.adsAmount);
     if (player && player.onGround === false) spread *= AIRBORNE_SPREAD;
     return spread;
@@ -1652,8 +1689,8 @@ export function createWeapons(ctx) {
     }
 
     if (!(pickups && pickups.infiniteAmmo)) slot.mag -= 1;
-    bloom = Math.min(bloom + def.spreadBloom, Math.max(0, def.spreadMax - def.spread));
-    bloomHold = BLOOM_HOLD * 60 / def.rpm;
+    slot.bloom = Math.min(slot.bloom + def.spreadBloom, Math.max(0, def.spreadMax - def.spread));
+    slot.bloomHold = BLOOM_HOLD * 60 / def.rpm;
     sinceShot = 0;
 
     getMuzzleWorldPosition(muzzle);
@@ -1689,8 +1726,11 @@ export function createWeapons(ctx) {
     // The timers stop at zero while idle, but keep their (negative) remainder across the frame in
     // which they run out: the next round is scheduled from when the gun was actually ready, so
     // the rate of fire does not depend on the frame rate.
-    fireTimer = fireTimer > 0 ? fireTimer - dt : 0;
-    holdTimer = holdTimer > 0 ? holdTimer - dt : 0;
+    for (let i = 0; i < slots.length; i++) {
+      const s = slots[i];
+      s.fireTimer = s.fireTimer > 0 ? s.fireTimer - dt : 0;
+      s.holdTimer = s.holdTimer > 0 ? s.holdTimer - dt : 0;
+    }
     if (dryTimer > 0) dryTimer -= dt;
     if (pressed) pressBuffer = PRESS_BUFFER;
     else if (pressBuffer > 0) pressBuffer -= dt;
@@ -1698,7 +1738,7 @@ export function createWeapons(ctx) {
     const slot = api.current;
     if (!isReady() || slot.reloading) return;
     // A requested reload goes ahead of the next round, as soon as the action has finished cycling.
-    if (reloadQueued && fireTimer <= 0) {
+    if (reloadQueued && slot.fireTimer <= 0) {
       reloadQueued = false;
       if (startReload(slot)) return;
     }
@@ -1708,19 +1748,19 @@ export function createWeapons(ctx) {
 
     for (let shots = 0; shots < MAX_SHOTS_PER_FRAME; shots++) {
       const tapped = pressBuffer > 0;
-      if (fireTimer > 0 || !(held || tapped)) return;
+      if (slot.fireTimer > 0 || !(held || tapped)) return;
       if (slot.mag <= 0 && !(pickups && pickups.infiniteAmmo)) { handleEmpty(slot, pressed); return; }
 
       // `carry` (≤ 0) is how long before the end of this frame the round became due.
       let carry;
-      if (def.auto || tapped) carry = fireTimer;   // a tap fires the moment the gun is ready
-      else if (holdTimer <= 0) carry = holdTimer;
-      else return;                                 // held semi-auto: wait for the slower repeat
+      if (def.auto || tapped) carry = slot.fireTimer;   // a tap fires the moment the gun is ready
+      else if (slot.holdTimer <= 0) carry = slot.holdTimer;
+      else return;                                      // held semi-auto: wait for the slower repeat
 
       fireShot(slot);
       pressBuffer = 0;
-      fireTimer = interval + carry;
-      holdTimer = (def.auto ? interval : interval / SEMI_HOLD_RATE) + carry;
+      slot.fireTimer = interval + carry;
+      slot.holdTimer = (def.auto ? interval : interval / SEMI_HOLD_RATE) + carry;
     }
   }
 
@@ -1763,7 +1803,8 @@ export function createWeapons(ctx) {
     const player = ctx.player;
     if (!player || !player.alive) {
       // Dead: nothing is fired, reloaded, switched or thrown, and a tap buffered before death is
-      // forgotten. Grenades already in the air (above) still run their course.
+      // forgotten. Grenades already in the air (above) keep flying and can still go off until the run
+      // ends; they are cleared on game:over.
       prevFire = false;
       pressBuffer = 0;
       return;
@@ -1777,8 +1818,11 @@ export function createWeapons(ctx) {
       advanceReload(step);
 
       sinceShot = Math.min(sinceShot + step, 10);
-      if (bloomHold > 0) bloomHold -= step;
-      else if (bloom > 0) bloom = Math.max(0, bloom - api.current.def.spreadRecover * step);
+      for (let i = 0; i < slots.length; i++) {
+        const s = slots[i];
+        if (s.bloomHold > 0) s.bloomHold -= step;
+        else if (s.bloom > 0) s.bloom = Math.max(0, s.bloom - s.def.spreadRecover * step);
+      }
 
       const slot = api.current;
       if (st.reloadPressed && !slot.reloading && slot.mag < slot.def.magSize && slot.reserve > 0) reloadQueued = true;
@@ -1818,15 +1862,16 @@ export function createWeapons(ctx) {
       s.reserve = s.def.reserveStart;
       s.reloading = false;
       s.reloadLeft = 0;
+      s.fireTimer = 0; s.holdTimer = 0; s.bloom = 0; s.bloomHold = 0;
     }
     api.current = slots[0];
     api.grenades = grenadeCfg.start;
     api.adsAmount = 0;
     shownIndex = 0;
     raise = 0;              // the run opens with the pistol being raised
-    fireTimer = 0; holdTimer = 0; pressBuffer = 0; prevFire = false; dryTimer = 0;
+    pressBuffer = 0; prevFire = false; dryTimer = 0;
     reloadQueued = false; reloadFromEmpty = false;
-    bloom = 0; bloomHold = 0; sinceShot = 10;
+    sinceShot = 10;
     grenadeCooldown = 0; throwT = -1; throwReleased = true;
     grenades.reset();
     view.reset(0);
@@ -1890,6 +1935,8 @@ export function createWeapons(ctx) {
   }
 
   events.on('resize', ({ width, height }) => { if (height > 0) view.setAspect(width / height); });
+  // Nothing steps grenades once the run has ended, so one still in the air would hang there.
+  events.on('game:over', () => grenades.reset());
 
   reset();
   return api;

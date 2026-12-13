@@ -61,7 +61,7 @@ export const CONFIG = {
     },
   },
   weaponOrder: ['pistol', 'shotgun', 'rifle'],
-  switchTime: 0.35,
+  switchTime: 0.35,   // keep above the muzzle light's re-flash interval (MUZZLE_REFLASH in effects.js)
 
   grenade: {
     start: 2, max: 5, fuse: 2.1, radius: 7, damage: 320,
