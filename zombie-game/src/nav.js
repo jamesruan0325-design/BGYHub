@@ -106,12 +106,18 @@ export function createNav({ bounds, colliders, cellSize = 1, agentRadius = 0.5 }
 
   // ---- target state -----------------------------------------------------------------------
   let hasTarget = false;
-  let targetX = 0;        // the point asked for
-  let targetZ = 0;
   let goal = -1;          // cell the field leads to (-1: none)
-  let goalX = 0;          // point agents with a clear line walk straight at: the target itself,
-  let goalZ = 0;          // or the centre of the goal cell when the target is not on open ground
   let queued = 0;         // cells currently in the bucket queue
+
+  // Points (x, z) live in typed arrays on purpose: a fractional number that is kept in a
+  // closure variable, or handed to a function, gets boxed on the heap by the engine, which
+  // would be garbage on every sampleDir call of every zombie.
+  const target = new Float64Array(2);      // the point asked for
+  // What agents with a clear line walk straight at: the target itself, or the centre of the
+  // goal cell when the target is not on open ground.
+  const goalPoint = new Float64Array(2);
+  const seg = new Float64Array(4);         // scratch: x0, z0, x1, z1 of the segment in work
+  const snap = new Float64Array(2);        // scratch: the point written by snapToOpen()
 
   // ---- small helpers ----------------------------------------------------------------------
   function inBounds(x, z) {
@@ -130,10 +136,21 @@ export function createNav({ bounds, colliders, cellSize = 1, agentRadius = 0.5 }
   function centreX(i) { return originX + ((i % stride) - 0.5) * size; }
   function centreZ(i) { return originZ + (((i / stride) | 0) - 0.5) * size; }
 
-  /** Unit vector from (x, z) toward (tx, tz); zero when the two points coincide. */
-  function aim(x, z, tx, tz, out) {
-    const dx = tx - x;
-    const dz = tz - z;
+  /** Writes the centre of cell i into point[at], point[at + 1]. */
+  function putCentre(i, point, at) {
+    point[at] = centreX(i);
+    point[at + 1] = centreZ(i);
+  }
+
+  // The scratch segment always starts at the agent; these set where it ends.
+  function endAtTarget() { seg[2] = target[0]; seg[3] = target[1]; }
+  function endAtGoal() { seg[2] = goalPoint[0]; seg[3] = goalPoint[1]; }
+  function endAtCell(i) { putCentre(i, seg, 2); }
+
+  /** Writes the unit direction of the scratch segment (zero when it has no length). */
+  function segDirection(out) {
+    const dx = seg[2] - seg[0];
+    const dz = seg[3] - seg[1];
     const len = Math.sqrt(dx * dx + dz * dz);
     if (len > 1e-6) { out.x = dx / len; out.z = dz / len; } else { out.x = 0; out.z = 0; }
   }
@@ -170,7 +187,7 @@ export function createNav({ bounds, colliders, cellSize = 1, agentRadius = 0.5 }
           const dx = c + 0.5 - gx;
           const dz = r + 0.5 - gz;
           const d2 = dx * dx + dz * dz;
-          if (d2 < bestD2 - 1e-9 || (d2 <= bestD2 + 1e-9 && dist[i] < dist[best])) {
+          if (d2 < bestD2 - 1e-9 || (best >= 0 && d2 <= bestD2 + 1e-9 && dist[i] < dist[best])) {
             best = i;
             bestD2 = d2;
           }
@@ -181,17 +198,30 @@ export function createNav({ bounds, colliders, cellSize = 1, agentRadius = 0.5 }
   }
 
   /**
-   * Grid march (Amanatides–Woo) along the segment. False as soon as it touches a blocked
-   * cell, or a cell whose field distance is not below `limit` (the start cell is exempt from
-   * that second test; pass Infinity for a plain line-of-sight check). A segment that passes
-   * exactly through a grid corner needs both cells beside the corner open, the same rule the
-   * field uses for diagonal steps.
+   * Where a point stands for sight lines: itself on open ground, otherwise (inside an
+   * obstacle's margin, or on top of an obstacle) the centre of the nearest open cell.
+   * Writes `snap`; false when the grid has no open cell.
    */
-  function lineClear(x0, z0, x1, z1, limit) {
-    let ax = (x0 - originX) * inv;
-    let az = (z0 - originZ) * inv;
-    let bx = (x1 - originX) * inv;
-    let bz = (z1 - originZ) * inv;
+  function snapToOpen(x, z) {
+    if (!blocked[cellAt(x, z)]) { snap[0] = x; snap[1] = z; return true; }
+    const i = nearestOpen(x, z, false);
+    if (i < 0) return false;
+    putCentre(i, snap, 0);
+    return true;
+  }
+
+  /**
+   * Grid march (Amanatides–Woo) along the scratch segment `seg`. False as soon as it enters
+   * a blocked cell, or a cell whose field distance is not below `limit` (pass Infinity for a
+   * plain line-of-sight check). The start cell is not tested: every caller starts on open
+   * ground. A segment that passes exactly through a grid corner needs both cells beside the
+   * corner open, the same rule the field uses for diagonal steps.
+   */
+  function lineClear(limit) {
+    let ax = (seg[0] - originX) * inv;
+    let az = (seg[1] - originZ) * inv;
+    let bx = (seg[2] - originX) * inv;
+    let bz = (seg[3] - originZ) * inv;
     ax = ax > 0 ? (ax < maxGX ? ax : maxGX) : 0;
     az = az > 0 ? (az < maxGZ ? az : maxGZ) : 0;
     bx = bx > 0 ? (bx < maxGX ? bx : maxGX) : 0;
@@ -202,12 +232,9 @@ export function createNav({ bounds, colliders, cellSize = 1, agentRadius = 0.5 }
     const c1 = bx | 0;
     const r1 = bz | 0;
     let i = (r + 1) * stride + c + 1;
-    if (blocked[i]) return false;
 
     let nx = c1 > c ? c1 - c : c - c1;      // grid lines still to cross on each axis
     let nz = r1 > r ? r1 - r : r - r1;
-    if (nx === 0 && nz === 0) return true;
-
     const stepX = c1 > c ? 1 : -1;
     const stepZ = r1 > r ? stride : -stride;
     // Fractions (0..1) of the segment: per cell crossed, and up to the first grid line.
@@ -283,8 +310,8 @@ export function createNav({ bounds, colliders, cellSize = 1, agentRadius = 0.5 }
    * Returns -1 when no neighbour is closer to the goal than i itself.
    */
   function downhill(i) {
-    const gx = goalX - centreX(i);
-    const gz = goalZ - centreZ(i);
+    const gx = goalPoint[0] - centreX(i);
+    const gz = goalPoint[1] - centreZ(i);
     let best = -1;
     let bestCost = UNREACHED;
     let bestAlign = -Infinity;
@@ -316,12 +343,12 @@ export function createNav({ bounds, colliders, cellSize = 1, agentRadius = 0.5 }
    */
   function updateTarget(x, z) {
     hasTarget = true;
-    targetX = x;
-    targetZ = z;
+    target[0] = x;
+    target[1] = z;
     let cell = cellAt(x, z);
     if (inBounds(x, z) && !blocked[cell]) {
-      goalX = x;
-      goalZ = z;
+      goalPoint[0] = x;
+      goalPoint[1] = z;
     } else {
       if (blocked[cell]) cell = nearestOpen(x, z, false);
       if (cell < 0) {             // the grid has no open cell at all
@@ -329,8 +356,7 @@ export function createNav({ bounds, colliders, cellSize = 1, agentRadius = 0.5 }
         goal = -1;
         return;
       }
-      goalX = centreX(cell);
-      goalZ = centreZ(cell);
+      putCentre(cell, goalPoint, 0);
     }
     if (cell === goal) return;
     goal = cell;
@@ -343,41 +369,49 @@ export function createNav({ bounds, colliders, cellSize = 1, agentRadius = 0.5 }
    * or zero when no target was ever set). The direction is zero only when standing on the target.
    */
   function sampleDir(x, z, out) {
+    seg[0] = x;
+    seg[1] = z;
+    endAtTarget();
     if (goal < 0) {
-      if (hasTarget) aim(x, z, targetX, targetZ, out); else { out.x = 0; out.z = 0; }
+      if (hasTarget) segDirection(out); else { out.x = 0; out.z = 0; }
       return false;
     }
     const cell = cellAt(x, z);
 
     if (blocked[cell]) {
       // Inside an obstacle's margin (agents are thinner than the margin, or got shoved):
-      // leave through the nearest cell that has a path. Right beside the goal cell head for
-      // the target itself, which may be standing in the margin too.
+      // leave through the nearest cell that has a path (there always is one: the goal cell
+      // itself qualifies). Right beside the goal cell head for the target itself, which may
+      // be standing in the margin too.
       const exit = nearestOpen(x, z, true);
-      if (exit < 0) { aim(x, z, targetX, targetZ, out); return false; }
-      if (exit === goal) aim(x, z, targetX, targetZ, out);
-      else aim(x, z, centreX(exit), centreZ(exit), out);
+      if (exit !== goal) endAtCell(exit);
+      segDirection(out);
       return true;
     }
-    if (dist[cell] === UNREACHED) { aim(x, z, targetX, targetZ, out); return false; }
-    if (cell === goal) { aim(x, z, targetX, targetZ, out); return true; }
+    if (dist[cell] === UNREACHED) { segDirection(out); return false; }
+    if (cell === goal) { segDirection(out); return true; }
 
     // Open ground all the way: walk straight instead of along the 8-direction grid path.
-    if (lineClear(x, z, goalX, goalZ, Infinity)) { aim(x, z, goalX, goalZ, out); return true; }
+    endAtGoal();
+    if (lineClear(Infinity)) { segDirection(out); return true; }
 
     // Otherwise follow the field downhill, steering at the farthest of the next few cells
     // that can be walked to in a straight line. Requiring every cell on that line to be
     // closer to the goal than the current one keeps agents strictly descending (no loops).
+    // (The first downhill neighbour needs no test: the way to it only crosses cells the
+    // field already vouched for when it allowed that step.)
     const here = dist[cell];
-    let waypoint = downhill(cell);
-    if (waypoint < 0) { aim(x, z, goalX, goalZ, out); return true; }
-    let probe = waypoint;
-    for (let k = 1; k < LOOKAHEAD_CELLS && probe !== goal; k++) {
+    let waypoint = -1;
+    let probe = cell;
+    for (let k = 0; k < LOOKAHEAD_CELLS && probe !== goal; k++) {
       probe = downhill(probe);
-      if (probe < 0 || !lineClear(x, z, centreX(probe), centreZ(probe), here)) break;
+      if (probe < 0) break;
+      endAtCell(probe);
+      if (k > 0 && !lineClear(here)) break;
       waypoint = probe;
     }
-    aim(x, z, centreX(waypoint), centreZ(waypoint), out);
+    if (waypoint >= 0) endAtCell(waypoint); else endAtGoal();
+    segDirection(out);
     return true;
   }
 
@@ -386,16 +420,27 @@ export function createNav({ bounds, colliders, cellSize = 1, agentRadius = 0.5 }
     if (goal < 0) return Infinity;
     const cell = cellAt(x, z);
     if (!blocked[cell]) return dist[cell] === UNREACHED ? Infinity : (dist[cell] / COST_ORTHO) * size;
+    // From inside an obstacle's margin: the way out to the nearest cell with a path (at
+    // worst the goal cell), plus the path from there.
     const exit = nearestOpen(x, z, true);
-    if (exit < 0) return Infinity;
     const dx = centreX(exit) - x;
     const dz = centreZ(exit) - z;
     return Math.sqrt(dx * dx + dz * dz) + (dist[exit] / COST_ORTHO) * size;
   }
 
-  /** True when the straight segment crosses no blocked cell (both end cells included). */
+  /**
+   * True when the straight segment crosses no blocked cell. An end point that is not on open
+   * ground (someone hugging a wall stands inside its margin; the player may climb onto a
+   * crate) looks out from the nearest open cell, like targets and agents do elsewhere here.
+   */
   function hasLineOfSight(x0, z0, x1, z1) {
-    return lineClear(x0, z0, x1, z1, Infinity);
+    if (!snapToOpen(x0, z0)) return false;
+    seg[0] = snap[0];
+    seg[1] = snap[1];
+    if (!snapToOpen(x1, z1)) return false;
+    seg[2] = snap[0];
+    seg[3] = snap[1];
+    return lineClear(Infinity);
   }
 
   function randomIndex(rng, count) {
@@ -427,15 +472,11 @@ export function createNav({ bounds, colliders, cellSize = 1, agentRadius = 0.5 }
     if (goal < 0) updateTarget(px, pz);     // no field yet: judge reachability toward the player
     if (goal < 0) return null;
 
-    // A player hugging a wall stands inside the blocked margin, where every sight line ends in
-    // a blocked cell; judge visibility from the nearest open cell instead.
-    let eyeX = px;
-    let eyeZ = pz;
-    if (!isWalkable(px, pz)) {
-      const eye = nearestOpen(px, pz, false);
-      eyeX = centreX(eye);
-      eyeZ = centreZ(eye);
-    }
+    // Visibility is judged like hasLineOfSight does: a player inside an obstacle's margin
+    // looks out from the nearest open cell. Every sight line below ends at that point.
+    snapToOpen(px, pz);
+    seg[2] = snap[0];
+    seg[3] = snap[1];
 
     const min2 = minDist * minDist;
     const max2 = maxDist * maxDist;
@@ -448,7 +489,9 @@ export function createNav({ bounds, colliders, cellSize = 1, agentRadius = 0.5 }
       const cz = centreZ(i);
       const d2 = (cx - px) * (cx - px) + (cz - pz) * (cz - pz);
       if (d2 < min2 || d2 > max2) continue;
-      if (!lineClear(cx, cz, eyeX, eyeZ, Infinity)) return { x: cx, z: cz };
+      seg[0] = cx;
+      seg[1] = cz;
+      if (!lineClear(Infinity)) return { x: cx, z: cz };
     }
 
     // Full scan: classify every reachable cell, then draw uniformly from the best class.
@@ -466,8 +509,11 @@ export function createNav({ bounds, colliders, cellSize = 1, agentRadius = 0.5 }
         const cz = centreZ(i);
         const d2 = (cx - px) * (cx - px) + (cz - pz) * (cz - pz);
         if (d2 > farthestD2) { farthestD2 = d2; farthest = i; }
-        if (d2 >= min2 && d2 <= max2) cls = lineClear(cx, cz, eyeX, eyeZ, Infinity) ? PICK_BAND_VISIBLE : PICK_BAND_HIDDEN;
-        else if (d2 >= wideMin2 && d2 <= wideMax2) cls = PICK_WIDE_UNTESTED;
+        if (d2 >= min2 && d2 <= max2) {
+          seg[0] = cx;
+          seg[1] = cz;
+          cls = lineClear(Infinity) ? PICK_BAND_VISIBLE : PICK_BAND_HIDDEN;
+        } else if (d2 >= wideMin2 && d2 <= wideMax2) cls = PICK_WIDE_UNTESTED;
         else if (d2 >= floor2) cls = PICK_FAR;
       }
       pickClass[i] = cls;
@@ -478,7 +524,8 @@ export function createNav({ bounds, colliders, cellSize = 1, agentRadius = 0.5 }
       for (let n = 0; n < walkableCount; n++) {
         const i = walkable[n];
         if (pickClass[i] !== PICK_WIDE_UNTESTED) continue;
-        const cls = lineClear(centreX(i), centreZ(i), eyeX, eyeZ, Infinity) ? PICK_WIDE_VISIBLE : PICK_WIDE_HIDDEN;
+        putCentre(i, seg, 0);
+        const cls = lineClear(Infinity) ? PICK_WIDE_VISIBLE : PICK_WIDE_HIDDEN;
         pickClass[i] = cls;
         pickCounts[cls]++;
       }

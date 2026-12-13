@@ -544,8 +544,14 @@ test('nav: hasLineOfSight on hand-made cases', () => {
   assert.equal(nav.hasLineOfSight(7.5, 1.5, 0.5, 1.5), false, 'symmetric');
   assert.equal(nav.hasLineOfSight(0.5, 3.5, 7.5, 3.5), true, 'just below the wall');
   assert.equal(nav.hasLineOfSight(1.2, 1.3, 1.8, 1.9), true, 'inside one cell');
-  assert.equal(nav.hasLineOfSight(3.5, 1.5, 0.5, 1.5), false, 'starting in a blocked cell');
-  assert.equal(nav.hasLineOfSight(0.5, 1.5, 3.5, 1.5), false, 'ending in a blocked cell');
+  // An end point inside a blocked cell looks out from the nearest open cell: (3.1, 1.5) is on
+  // the west side of the wall cell (3, 1), (3.9, 1.5) on its east side.
+  assert.equal(nav.hasLineOfSight(3.1, 1.5, 0.5, 1.5), true, 'west edge of the wall sees west');
+  assert.equal(nav.hasLineOfSight(0.5, 1.5, 3.1, 1.5), true, 'and is seen from the west');
+  assert.equal(nav.hasLineOfSight(3.1, 1.5, 7.5, 1.5), false, 'but not through the wall');
+  assert.equal(nav.hasLineOfSight(3.9, 1.5, 7.5, 1.5), true, 'east edge of the wall sees east');
+  assert.equal(nav.hasLineOfSight(3.9, 1.5, 0.5, 1.5), false);
+  assert.equal(nav.hasLineOfSight(3.1, 1.6, 3.9, 1.4), false, 'opposite sides of the wall do not see each other');
   assert.equal(nav.hasLineOfSight(2.5, 0.2, 4.5, 0.9), true, 'passing over the top of the wall');
   assert.equal(nav.hasLineOfSight(2.5, 0.5, 4.5, 2.5), false, 'clipping the wall diagonally');
   // Exactly through grid corners whose four cells are all open: fine.
@@ -573,7 +579,7 @@ test('nav: hasLineOfSight agrees with an exact segment-vs-cell test on random ma
       const x1 = rng() * cols;
       const z1 = rng() * rows;
       const len = Math.hypot(x1 - x0, z1 - z0);
-      if (len < 1e-6) continue;
+      if (len < 1e-6 || !nav.isWalkable(x0, z0) || !nav.isWalkable(x1, z1)) continue;
       const dx = (x1 - x0) / len;
       const dz = (z1 - z0) / len;
       let hit = false;
@@ -589,6 +595,37 @@ test('nav: hasLineOfSight agrees with an exact segment-vs-cell test on random ma
     }
   }
   assert.ok(clear > 300 && obstructed > 300, `unbalanced sample: ${clear} clear, ${obstructed} obstructed`);
+});
+
+test('nav: a sight line from inside a blocked cell equals the one from the nearest open cell centre', () => {
+  const rng = mulberry32(4711);
+  let checked = 0;
+  for (let m = 0; m < 6; m++) {
+    const { nav, blocked, cols, rows } = asciiNav(randomAsciiMap(rng, 24, 18, 0.2));
+    for (let k = 0; k < 400; k++) {
+      const x0 = rng() * cols;
+      const z0 = rng() * rows;
+      if (nav.isWalkable(x0, z0)) continue;
+      // Brute-force nearest open cell centre; skip (near-)ties, where either choice is fine.
+      let best = null;
+      let bestD = Infinity;
+      let second = Infinity;
+      for (let r = 0; r < rows; r++) {
+        for (let c = 0; c < cols; c++) {
+          if (blocked[r][c]) continue;
+          const d = Math.hypot(c + 0.5 - x0, r + 0.5 - z0);
+          if (d < bestD) { second = bestD; bestD = d; best = { x: c + 0.5, z: r + 0.5 }; } else if (d < second) second = d;
+        }
+      }
+      if (second - bestD < 1e-6) continue;
+      const other = randomOpenPoint(nav, rng, 0, cols, 0, rows);
+      const expected = nav.hasLineOfSight(best.x, best.z, other.x, other.z);
+      assert.equal(nav.hasLineOfSight(x0, z0, other.x, other.z), expected, `map ${m}: from blocked (${x0},${z0})`);
+      assert.equal(nav.hasLineOfSight(other.x, other.z, x0, z0), expected, `map ${m}: to blocked (${x0},${z0})`);
+      checked++;
+    }
+  }
+  assert.ok(checked > 200, `only ${checked} blocked end points were checked`);
 });
 
 test('nav: line-of-sight end points outside the grid are clamped instead of throwing', () => {
@@ -754,7 +791,7 @@ test('nav: pickSpawn works before any target was set and for a player standing i
   assert.ok(Number.isFinite(fresh.distanceTo(first.x, first.z)), 'the field was built toward the player');
 
   // Player pressed against the east face (x = 18.3) of the small off-grid box: 0.45 m from it,
-  // inside its grown margin, so every sight line to the player ends in a blocked cell.
+  // inside its grown margin, so a sight line to the player's exact position ends in a blocked cell.
   const { nav } = trapYard();
   const px = 18.75;
   const pz = 5.2;
@@ -767,11 +804,15 @@ test('nav: pickSpawn works before any target was set and for a player standing i
     const p = nav.pickSpawn(px, pz, { minDist: 10, maxDist: 22, rng });
     const d = Math.hypot(p.x - px, p.z - pz);
     assert.ok(d >= 10 && d <= 22);
-    assert.equal(nav.hasLineOfSight(p.x, p.z, px, pz), false, 'trivially hidden: the player cell is blocked');
-    // The preference must still mean something: hidden as seen from the open cell beside the player.
-    if (nav.hasLineOfSight(p.x, p.z, 19.5, 5.5)) visibleFromPlayerSide++;
+    // Hidden from the player, who looks out from the open cell beside them, (19.5, 5.5).
+    if (nav.hasLineOfSight(p.x, p.z, px, pz) || nav.hasLineOfSight(p.x, p.z, 19.5, 5.5)) visibleFromPlayerSide++;
   }
   assert.equal(visibleFromPlayerSide, 0);
+  // That open cell is in plain view of the yard to the east; a strict march into the player's
+  // own (blocked) cell would call everything hidden and make the preference meaningless.
+  assert.equal(nav.hasLineOfSight(30.5, 5.5, px, pz), true);
+  assert.equal(nav.hasLineOfSight(px, pz, 30.5, 5.5), true);
+  assert.equal(nav.hasLineOfSight(10.5, 5.5, px, pz), false, 'the box itself still hides the far side');
 });
 
 test('nav: pickSpawn tolerates missing options', () => {

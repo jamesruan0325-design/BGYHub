@@ -86,10 +86,15 @@ export function createWaveDirector(cfg, rng = Math.random) {
   // ---- run state --------------------------------------------------------------------------
   const queue = [];           // spawn order of the current wave; entries before `head` are out
   let head = 0;
-  let spawnTimer = 0;         // seconds until the next spawn tick
-  let spawnInterval = 0;
-  let burst = 1;
-  let concurrent = 0;
+  // Spawn pacing of the current wave. An object rather than closure variables because the
+  // timer changes every frame: engines box a fractional number assigned to a closure variable
+  // anew each time (garbage), but overwrite an object's number field in place.
+  const pace = {
+    timer: 0,                 // seconds until the next spawn tick
+    interval: 0,              // seconds between spawn ticks
+    burst: 1,                 // zombies released per tick
+    concurrent: 0,            // the wave's own limit on living zombies
+  };
   let nextCountdown = 0;      // next number to announce during a break (0: all announced)
   let inFlight = 0;           // handed out by the last update(), not yet part of aliveCount
   let lastAlive = 0;
@@ -133,7 +138,6 @@ export function createWaveDirector(cfg, rng = Math.random) {
     m.hpMul = 1; m.speedMul = 1; m.damageMul = 1; m.bossHpMul = 1;
     queue.length = 0;
     head = 0;
-    spawnTimer = 0;
     inFlight = 0;
     lastAlive = 0;
     result.spawns.length = 0;
@@ -153,10 +157,10 @@ export function createWaveDirector(cfg, rng = Math.random) {
     director.isBoss = spec.isBoss;
     const m = director.modifiers;
     m.hpMul = spec.hpMul; m.speedMul = spec.speedMul; m.damageMul = spec.damageMul; m.bossHpMul = spec.bossHpMul;
-    spawnInterval = spec.spawnInterval;
-    burst = spec.burst;
-    concurrent = spec.concurrent;
-    spawnTimer = 0;           // the first batch comes out with the wave announcement
+    pace.interval = spec.spawnInterval;
+    pace.burst = spec.burst;
+    pace.concurrent = spec.concurrent;
+    pace.timer = 0;           // the first batch comes out with the wave announcement
 
     // Spawn order: the regular zombies shuffled (Fisher–Yates), then the boss slipped in at its cue.
     queue.length = 0;
@@ -189,7 +193,9 @@ export function createWaveDirector(cfg, rng = Math.random) {
     const step = dt > 0 ? dt : 0;
     const alive = aliveCount > 0 ? Math.floor(aliveCount) : 0;
     const spawns = result.spawns;
-    spawns.length = 0;
+    // Emptied by popping: `length = 0` makes V8 drop the array's storage, and the next batch
+    // would have to allocate it again.
+    while (spawns.length > 0) spawns.pop();
     result.started = null;
     result.cleared = null;
     result.countdown = null;
@@ -212,24 +218,25 @@ export function createWaveDirector(cfg, rng = Math.random) {
     }
 
     if (director.phase === 'active') {
-      if (!startedNow) spawnTimer -= step;
+      if (!startedNow) pace.timer -= step;
       if (head < queue.length) {
-        if (spawnTimer <= 0) {
-          const cap = concurrentCap >= 0 ? Math.min(concurrent, concurrentCap) : concurrent;
-          const batch = Math.min(burst, queue.length - head, cap - alive);
+        if (pace.timer <= 0) {
+          const cap = concurrentCap >= 0 ? Math.min(pace.concurrent, concurrentCap) : pace.concurrent;
+          const batch = Math.min(pace.burst, queue.length - head, cap - alive);
           if (batch > 0) {
             for (let i = 0; i < batch; i++) spawns.push(queue[head++]);
             inFlight = batch;
             // Keep the overshoot so the pace does not depend on the frame rate, but never
             // bank more than one tick.
-            spawnTimer = Math.max(0, spawnTimer + spawnInterval);
+            pace.timer = Math.max(0, pace.timer + pace.interval);
           } else {
-            spawnTimer = 0;   // the arena is full: release as soon as there is room
+            pace.timer = 0;   // the arena is full: release as soon as there is room
           }
         }
-      } else if (alive === 0 && !startedNow) {
-        // Everything is out and dead. (Zombies handed out by the previous call are alive by
-        // now, or were given back through requeue() and are pending again.)
+      } else if (alive === 0) {
+        // Everything is out and dead. The update that hands out the last batch never gets
+        // here, and by the next one those zombies are alive (or were given back through
+        // requeue() and are pending again).
         result.cleared = { wave: director.wave, intermission: cfg.intermission };
         beginBreak(cfg.intermission);
       }

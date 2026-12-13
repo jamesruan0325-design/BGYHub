@@ -185,6 +185,20 @@ test('waves: composeWave is pure', () => {
 
 // ---- running the director -----------------------------------------------------------------
 
+/** Calls step() until it returns something truthy; fails the test instead of hanging. */
+function until(step, what, limit = 200000) {
+  for (let i = 0; i < limit; i++) {
+    const value = step();
+    if (value) return value;
+  }
+  return assert.fail(`gave up waiting for ${what}`);
+}
+
+/** Tick an idle arena (nothing alive) until the next wave starts; returns that update's result. */
+function tickToStart(d, alive = 0, cap = 48) {
+  return until(() => { const res = d.update(0.05, alive, cap); return res.started ? res : null; }, 'a wave to start');
+}
+
 /**
  * Drive a director against a fake zombie population.
  *  - every spawned zombie lives `life(type)` seconds, then dies;
@@ -247,6 +261,7 @@ function runDirector(d, { waves = 3, dt = 0.05, cap = 48, life = () => 2.5, plac
     }
     stats.maxAlive = Math.max(stats.maxAlive, alive.length);
   }
+  assert.equal(cleared, waves, `the run did not finish: ${cleared} of ${waves} waves cleared after ${maxTime} s`);
   stats.time = time;
   return { log, spawnedByWave, stats };
 }
@@ -348,6 +363,26 @@ test('waves: spawn ticks are paced by spawnInterval and released in bursts', () 
   }
 });
 
+test('waves: tick arithmetic is exact — the first interval starts with the wave, overshoot is carried', () => {
+  // Binary-exact numbers, so every expectation below is exact. Nothing is alive and the cap
+  // is huge: only the timer decides. Wave 1 releases one zombie per tick.
+  const batchUpdates = (dt, firstDelay, count) => {
+    const cfg = { ...W, firstDelay, spawnIntervalBase: 1, spawnIntervalMin: 1, spawnIntervalDecay: 1 };
+    const d = createWaveDirector(cfg, mulberry32(2));
+    const seen = [];                    // index of every update that released a batch
+    for (let i = 0; seen.length < count && i < 200; i++) {
+      if (d.update(dt, 0, 1000).spawns.length > 0) seen.push(i);
+    }
+    return seen;
+  };
+  // dt = 0.25: the wave starts in update 1 (0.5 s) and releases its first zombie there; the
+  // time step of that update belongs to the break, so the next ticks are exactly 4 updates apart.
+  assert.deepEqual(batchUpdates(0.25, 0.5, 4), [1, 5, 9, 13]);
+  // dt = 0.375 does not divide the interval: ticks come late by less than one step, and the
+  // overshoot is carried over, so the fourth one is exactly three intervals (8 updates) in.
+  assert.deepEqual(batchUpdates(0.375, 0.375, 4), [0, 3, 6, 8]);
+});
+
 test('waves: the living population never exceeds min(wave concurrency, cap)', () => {
   for (const cap of [4, 24, 48]) {
     const d = createWaveDirector(W, mulberry32(cap));
@@ -379,33 +414,30 @@ test('waves: failed placements are requeued and retried until the wave is comple
 
 test('waves: a requeued zombie is the next one out', () => {
   const d = createWaveDirector(W, mulberry32(3));
-  let res;
-  do { res = d.update(0.05, 0, 48); } while (!res.started);
-  // Run to wave 3 so the queue holds different types.
+  // Run into wave 3 (two types in the queue), everything dying one second after it spawned.
   const fake = [];
   let time = 0;
-  while (d.wave < 3 || d.pending < 5) {
+  until(() => {
     time += 0.05;
     for (let i = fake.length - 1; i >= 0; i--) if (fake[i] <= time) fake.splice(i, 1);
-    res = d.update(0.05, fake.length, 48);
+    const res = d.update(0.05, fake.length, 48);
     for (let i = 0; i < res.spawns.length; i++) fake.push(time + 1);
-  }
+    return d.wave === 3 && d.phase === 'active' && d.pending >= 5;
+  }, 'wave 3 with zombies still pending');
   // Take the next batch, give one back, and watch it return first.
-  do { time += 0.05; res = d.update(0.05, 0, 48); } while (res.spawns.length === 0);
-  const returned = res.spawns[0];
+  const nextBatch = () => until(() => { const res = d.update(0.05, 0, 48); return res.spawns.length > 0 ? res : null; }, 'a spawn tick');
+  const returned = nextBatch().spawns[0];
   const pending = d.pending;
   d.requeue(returned);
   assert.equal(d.pending, pending + 1);
-  do { res = d.update(0.05, 0, 48); } while (res.spawns.length === 0);
-  assert.equal(res.spawns[0], returned);
+  assert.equal(nextBatch().spawns[0], returned);
 });
 
 test('waves: requeue ignores calls that cannot belong to a handed-out spawn', () => {
   const d = createWaveDirector(W, mulberry32(3));
   d.requeue('walker');                      // intermission: nothing was handed out
   assert.equal(d.pending, 0);
-  let res;
-  do { res = d.update(0.05, 0, 48); } while (!res.started);
+  const res = tickToStart(d);
   assert.equal(res.spawns.length, 1);
   const pending = d.pending;
   d.requeue(undefined);
@@ -449,8 +481,7 @@ test('waves: the spawn order is shuffled with the injected rng', () => {
 
 test('waves: fields track the wave while it runs', () => {
   const d = createWaveDirector(W, mulberry32(8));
-  let res;
-  do { res = d.update(0.05, 0, 48); } while (!res.started);
+  const res = tickToStart(d);
   const spec = d.composeWave(1);
   assert.equal(d.wave, 1);
   assert.equal(d.phase, 'active');
@@ -466,10 +497,10 @@ test('waves: fields track the wave while it runs', () => {
   // Into wave 5 (boss): modifiers follow the wave.
   const run = createWaveDirector(W, mulberry32(8));
   let alive = 0;
-  while (!(run.wave === 5 && run.phase === 'active')) {
-    const r = run.update(0.05, alive, 48);
-    alive = r.spawns.length;      // everything dies after one frame
-  }
+  until(() => {
+    alive = run.update(0.05, alive, 48).spawns.length;      // everything dies after one frame
+    return run.wave === 5 && run.phase === 'active';
+  }, 'wave 5');
   const five = run.composeWave(5);
   assert.equal(run.isBoss, true);
   assert.equal(run.total, five.total);
@@ -478,13 +509,8 @@ test('waves: fields track the wave while it runs', () => {
 
 test('waves: a wave is not cleared in the update that hands out its last zombies', () => {
   const d = createWaveDirector(W, mulberry32(4));
-  let res;
-  // Kill everything instantly: aliveCount is 0 on every call.
-  let safety = 0;
-  do {
-    res = d.update(0.05, 0, 48);
-    if (res.spawns.length > 0 && d.pending === 0) break;
-  } while (++safety < 100000);
+  // Kill everything instantly: aliveCount is 0 on every call, up to the update with the last batch.
+  let res = until(() => { const r = d.update(0.05, 0, 48); return r.spawns.length > 0 && d.pending === 0 ? r : null; }, 'the last batch of wave 1');
   assert.equal(d.pending, 0);
   assert.equal(res.cleared, null, 'the last batch is still on its way');
   assert.equal(d.phase, 'active');
@@ -503,8 +529,7 @@ test('waves: a wave is not cleared in the update that hands out its last zombies
 
 test('waves: zombies spawned by others (boss summons) hold spawns back and keep the wave open', () => {
   const d = createWaveDirector(W, mulberry32(6));
-  let res;
-  do { res = d.update(0.05, 0, 48); } while (!res.started);
+  let res = tickToStart(d);
   const spec = d.composeWave(1);
   // The arena is suddenly over the limit: no spawns, however long we wait.
   for (let i = 0; i < 200; i++) {
@@ -517,8 +542,7 @@ test('waves: zombies spawned by others (boss summons) hold spawns back and keep 
   res = d.update(0.05, spec.concurrent - 1, 48);
   assert.equal(res.spawns.length, 1);
   // Drain the queue; the wave stays open while outsiders are alive.
-  let safety = 0;
-  while (d.pending > 0 && ++safety < 100000) d.update(0.05, 0, 48);
+  until(() => { d.update(0.05, 0, 48); return d.pending === 0; }, 'the queue to drain');
   res = d.update(0.05, 3, 48);
   assert.equal(res.cleared, null);
   assert.equal(d.remaining, 3);
@@ -526,9 +550,17 @@ test('waves: zombies spawned by others (boss summons) hold spawns back and keep 
   assert.ok(res.cleared);
   // Nonsense counts are treated as zero / no cap instead of breaking the run.
   const odd = createWaveDirector(W, mulberry32(6));
-  do { res = odd.update(0.05, -3, undefined); } while (!res.started);
+  res = until(() => { const r = odd.update(0.05, -3, undefined); return r.started ? r : null; }, 'a wave to start');
   assert.equal(res.spawns.length, 1);
   assert.doesNotThrow(() => odd.update(0.05, NaN, NaN));
+});
+
+test('waves: a full run with outsiders coming and going still spawns every wave exactly', () => {
+  const d = createWaveDirector(W, mulberry32(15));
+  // Up to 9 extra zombies appear and vanish in a 7 s rhythm (runDirector checks the room on every spawn).
+  const { spawnedByWave, log } = runDirector(d, { waves: 6, cap: 24, life: () => 3, extraAlive: (t) => Math.max(0, Math.round(9 * Math.sin(t * 0.9))) });
+  for (let n = 1; n <= 6; n++) assert.deepEqual(countTypes(spawnedByWave[n]), d.composeWave(n).counts, `wave ${n}`);
+  assert.deepEqual(log.filter((e) => e.kind === 'cleared').map((e) => e.wave), [1, 2, 3, 4, 5, 6]);
 });
 
 test('waves: dt = 0 freezes the director', () => {
@@ -540,12 +572,10 @@ test('waves: dt = 0 freezes the director', () => {
   }
   assert.equal(d.intermissionLeft, W.firstDelay);
   // Advance to just after the "3" and freeze: it is not announced twice.
-  let res;
-  do { res = d.update(0.05, 0, 48); } while (res.countdown !== 3);
+  until(() => d.update(0.05, 0, 48).countdown === 3, 'the countdown to reach 3');
   for (let i = 0; i < 50; i++) assert.equal(d.update(0, 0, 48).countdown, null);
   // Freeze right after a wave started: the opening batch is out, nothing more follows.
-  do { res = d.update(0.05, 0, 48); } while (!res.started);
-  const out = res.spawns.length;
+  const out = tickToStart(d).spawns.length;
   for (let i = 0; i < 50; i++) assert.equal(d.update(0, out, 48).spawns.length, 0);
   // Negative time steps are ignored as well.
   for (let i = 0; i < 50; i++) assert.equal(d.update(-1, out, 48).spawns.length, 0);
@@ -574,8 +604,11 @@ test('waves: short breaks only count down the whole seconds they have', () => {
   const countdowns = (firstDelay) => {
     const d = createWaveDirector({ ...W, firstDelay }, mulberry32(1));
     const seen = [];
-    let res;
-    do { res = d.update(0.05, 0, 48); if (res.countdown != null) seen.push(res.countdown); } while (!res.started);
+    until(() => {
+      const res = d.update(0.05, 0, 48);
+      if (res.countdown != null) seen.push(res.countdown);
+      return res.started;
+    }, 'wave 1');
     return seen;
   };
   assert.deepEqual(countdowns(3), [3, 2, 1]);
@@ -589,11 +622,11 @@ test('waves: start() in the middle of a wave resets everything', () => {
   const d = createWaveDirector(W, mulberry32(77));
   // Play into wave 3 and stop while zombies are still pending.
   let alive = 0;
-  let res;
-  while (!(d.wave === 3 && d.phase === 'active' && d.pending > 0 && d.pending < d.total)) {
-    res = d.update(0.05, alive, 48);
-    alive = res.spawns.length;
-  }
+  let res = until(() => {
+    const r = d.update(0.05, alive, 48);
+    alive = r.spawns.length;
+    return d.wave === 3 && d.phase === 'active' && d.pending > 0 && d.pending < d.total ? r : null;
+  }, 'the middle of wave 3');
   const lastHandedOut = res.spawns[0] || 'walker';
   d.start();
   assert.equal(d.wave, 0);
@@ -631,14 +664,15 @@ test('waves: started / cleared payloads are safe to keep; the result object is r
   const kept = [];
   let first = null;
   let alive = 0;
-  while (d.wave < 3) {
+  until(() => {
     const res = d.update(0.05, alive, 48);
     if (first === null) first = res;
     assert.equal(res, first);
     alive = res.spawns.length;
     if (res.started) kept.push(res.started);
     if (res.cleared) kept.push(res.cleared);
-  }
+    return d.wave === 3;
+  }, 'wave 3');
   assert.deepEqual(kept.map((e) => e.wave), [1, 1, 2, 2, 3]);
   assert.equal(new Set(kept).size, kept.length, 'each event gets its own payload object');
   assert.deepEqual(kept[0], { wave: 1, total: 8, isBoss: false });
