@@ -22,15 +22,62 @@ export async function launchBrowser() {
 }
 
 /**
+ * Pointer lock stand-ins, installed before any page script runs.
+ *
+ * Headless Chromium that really holds the pointer lock floods the page with coalesced
+ * mouse-move events: frames drop to a trickle and the renderer process grows until the
+ * OOM killer takes it. So the tools never take the real lock unless a test asks for it.
+ *   'emulate' (default) the lock is granted and tracked in script; Esc releases it and is
+ *             not delivered to the page; mouse moves still carry movementX/Y.
+ *   'deny'    every request is refused, as inside a sandboxed frame: the game then uses
+ *             its free-cursor look fallback.
+ *   'real'    no stand-in (only for a check that lasts a few seconds).
+ */
+const POINTER_LOCK_SCRIPTS = {
+  emulate: () => {
+    let el = null;
+    const changed = () => document.dispatchEvent(new Event('pointerlockchange'));
+    Object.defineProperty(Document.prototype, 'pointerLockElement', { configurable: true, get() { return el; } });
+    Element.prototype.requestPointerLock = function requestPointerLock() {
+      el = this;
+      queueMicrotask(changed);
+      return Promise.resolve();
+    };
+    Document.prototype.exitPointerLock = function exitPointerLock() {
+      if (!el) return;
+      el = null;
+      queueMicrotask(changed);
+    };
+    window.addEventListener('keydown', (e) => {
+      if (e.key !== 'Escape' || !el) return;
+      e.stopImmediatePropagation();
+      document.exitPointerLock();
+    }, true);
+  },
+  deny: () => {
+    Element.prototype.requestPointerLock = function requestPointerLock() {
+      queueMicrotask(() => document.dispatchEvent(new Event('pointerlockerror')));
+      return Promise.reject(new DOMException('Pointer lock is not available here.', 'SecurityError'));
+    };
+  },
+};
+
+/**
  * Open a URL and collect console output.
+ * pointerLock: 'emulate' | 'deny' | 'real', see POINTER_LOCK_SCRIPTS.
  * @returns {{browser, context, page, logs:string[], errors:string[], close:Function}}
  */
-export async function openPage(url, { width = 1280, height = 720, mobile = false, scale = 1 } = {}) {
+export async function openPage(url, { width = 1280, height = 720, mobile = false, scale = 1, pointerLock = 'emulate' } = {}) {
   const browser = await launchBrowser();
   const context = await browser.newContext(mobile
     ? { viewport: { width: 844, height: 390 }, deviceScaleFactor: scale, hasTouch: true, isMobile: true,
         userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1' }
     : { viewport: { width, height }, deviceScaleFactor: scale });
+  if (pointerLock !== 'real') {
+    const script = POINTER_LOCK_SCRIPTS[pointerLock];
+    if (!script) throw new Error(`unknown pointerLock mode: ${pointerLock}`);
+    await context.addInitScript(script);
+  }
   const page = await context.newPage();
   const logs = [];
   const errors = [];

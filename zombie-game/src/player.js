@@ -49,6 +49,9 @@ const LAND_DIP_STIFFNESS = 14;     // rad/s of the critically damped spring that
 const KICK_ATTACK = 45;            // 1/s; recoil is fed in over ~50 ms instead of snapping in one frame
 const KICK_RECOVER = 9;            // 1/s; the recoverable part settles back
 const KICK_PERMANENT = 0.35;       // share of every kick that stays as real aim climb
+const CLIMB_HOLD = 0.3;            // free cursor: seconds after the last shot before that climb is given back
+const CLIMB_RECOVER = 6;           // 1/s
+const CLIMB_MIN_RATE = 0.03;       // rad/s; floor of the give-back, so it finishes instead of tailing off
 
 const TRAUMA_DECAY = 1 / 0.6;      // per second: full trauma is gone in 0.6 s
 const SHAKE_SPEED = 34;            // rad/s of the base wobble
@@ -119,6 +122,9 @@ export function createPlayer(ctx) {
   let kickYaw = 0;          // (radians, right +)
   let pendKickPitch = 0;    // recoil not yet fed into the view
   let pendKickYaw = 0;
+  let owedPitch = 0;        // aim climb that a free cursor gets back (radians, up +)
+  let owedYaw = 0;          // (radians, right +)
+  let climbHold = 0;        // seconds until the give-back starts
   let trauma = 0;
   let shakeClock = 0;
 
@@ -164,6 +170,7 @@ export function createPlayer(ctx) {
     sinceHurt = 0; invuln = 0; staminaIdle = 0; exhausted = false; wantSprint = false;
     jumpBuffer = 0; contactTimer = 0; shoveTimer = 0;
     kickPitch = 0; kickYaw = 0; pendKickPitch = 0; pendKickYaw = 0; trauma = 0; shakeClock = 0;
+    owedPitch = 0; owedYaw = 0; climbHold = 0;
     bobPhase = 0; stepIndex = 0; bobWeight = 0; restTime = 0; dipPos = 0; dipVel = 0;
     strafeRoll = 0; sprintBlend = 0;
     deathTime = 0; deathSide = 1;
@@ -257,10 +264,14 @@ export function createPlayer(ctx) {
     shoveTimer = SHOVE_TIME;
   }
 
-  /** Weapon recoil in radians (up, right). Fed in over a few frames; part of it stays as aim climb. */
+  /**
+   * Weapon recoil in radians (up, right). Fed in over a few frames; part of it stays as aim climb
+   * (with a free cursor only until the trigger rests, see updateFeel).
+   */
   function addViewKick(pitchUp, yawRight) {
     if (Number.isFinite(pitchUp)) pendKickPitch += pitchUp;
     if (Number.isFinite(yawRight)) pendKickYaw += yawRight;
+    climbHold = CLIMB_HOLD;
   }
 
   /** Screen-shake impulse, 0..1 (the shake itself follows trauma squared). */
@@ -604,8 +615,19 @@ export function createPlayer(ctx) {
     kickPitch += dp * (1 - KICK_PERMANENT);
     kickYaw += dy * (1 - KICK_PERMANENT);
     if (player.alive) {
-      player.pitch = clamp(player.pitch + dp * KICK_PERMANENT, -PITCH_LIMIT, PITCH_LIMIT);
-      player.yaw = wrapAngle(player.yaw - dy * KICK_PERMANENT);
+      const pitch = clamp(player.pitch + dp * KICK_PERMANENT, -PITCH_LIMIT, PITCH_LIMIT);
+      const drift = dy * KICK_PERMANENT;
+      // With the pointer locked the hand pulls the climb back down. A free cursor cannot keep doing
+      // that (it runs out of frame), so there the climb is only lent: the aim rises the same way
+      // while the gun fires and settles back to where the hand left it once the trigger rests.
+      if (ctx.input && ctx.input.mode === 'fallback') {
+        owedPitch += pitch - player.pitch;
+        owedYaw += drift;
+      }
+      player.pitch = pitch;
+      player.yaw = wrapAngle(player.yaw - drift);
+      if (climbHold > 0) climbHold -= dt;
+      else if (owedPitch !== 0 || owedYaw !== 0) settleClimb(dt);
     }
     const settle = Math.exp(-KICK_RECOVER * dt);
     kickPitch *= settle;
@@ -620,6 +642,17 @@ export function createPlayer(ctx) {
     const k = (dipVel + w * dipPos) * dt;
     dipPos = (dipPos + k) * decay;
     dipVel = (dipVel - w * k) * decay;
+  }
+
+  /** Give back part of the aim climb that is owed: exponential, with a floor so it reaches zero. */
+  function settleClimb(dt) {
+    const owed = Math.hypot(owedPitch, owedYaw);
+    const step = Math.max(owed * (1 - Math.exp(-CLIMB_RECOVER * dt)), CLIMB_MIN_RATE * dt);
+    const k = step < owed ? step / owed : 1;
+    player.pitch = clamp(player.pitch - owedPitch * k, -PITCH_LIMIT, PITCH_LIMIT);
+    player.yaw = wrapAngle(player.yaw + owedYaw * k);
+    owedPitch -= owedPitch * k;
+    owedYaw -= owedYaw * k;
   }
 
   // ---- camera ---------------------------------------------------------------------------------

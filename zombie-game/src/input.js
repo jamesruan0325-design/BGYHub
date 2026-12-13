@@ -8,10 +8,15 @@ import { clamp } from './mathutil.js';
 const MOUSE_RAD_PER_PX = 0.0022;   // at sensitivity 1
 const MAX_MOUSE_STEP = 400;        // px; bigger single-event deltas are spikes, not hand movement
 const LOCK_SETTLE_MS = 80;         // mouse deltas right after locking can carry the cursor's jump: dropped
-const EDGE_ZONE = 0.12;            // fallback look: outer fraction of the canvas that keeps turning
-const EDGE_TURN_RATE = 2.4;        // rad/s with the cursor at the very edge
+const EDGE_ZONE = 0.16;            // fallback look: outer fraction of the canvas, left and right, that keeps turning
+const EDGE_TURN_RATE = 3.6;        // rad/s with the cursor at the very edge
+const EDGE_PITCH_ZONE = 0.14;      // the same for the top and bottom edges
+const EDGE_PITCH_RATE = 1.2;       // rad/s; gentler than turning, the pitch range is short and ends in a hard stop
+const EDGE_EXIT_HOLD = 0.4;        // seconds the turn carries on after the cursor left through a side edge
 const WHEEL_NOTCH = 40;            // accumulated wheel pixels that make one weapon step
-const WHEEL_COOLDOWN_MS = 120;     // inertial trackpads: at most one step per this long
+const WHEEL_COOLDOWN_MS = 120;     // at most one step per this long
+const WHEEL_SMOOTH_DELTA = 50;     // px; a smaller single event comes from a trackpad or a smooth wheel, not a notch
+const WHEEL_GESTURE_GAP_MS = 200;  // a swipe, its inertia included, is over after this long without wheel events
 const RELOCK_COOLDOWN_MS = 1300;   // browsers refuse a new pointer lock for about a second after losing one
 const RETRY_BACKOFF_MS = 800;      // pause between click-to-lock retries after a refusal
 const MAX_LOCK_FAILURES = 4;       // consecutive refusals after which click-to-lock retries stop (sandboxed frame)
@@ -39,14 +44,15 @@ const ACTION_CODES = [
 /** `event.key` → code, for the rare keyboard event without `event.code`. */
 const KEY_TO_CODE = {
   w: 'KeyW', a: 'KeyA', s: 'KeyS', d: 'KeyD', r: 'KeyR', g: 'KeyG', q: 'KeyQ', p: 'KeyP',
-  ' ': 'Space', spacebar: 'Space', escape: 'Escape', esc: 'Escape', shift: 'ShiftLeft',
+  ' ': 'Space', spacebar: 'Space', escape: 'Escape', esc: 'Escape', shift: 'ShiftLeft', tab: 'Tab',
   arrowup: 'ArrowUp', arrowleft: 'ArrowLeft', arrowdown: 'ArrowDown', arrowright: 'ArrowRight',
   up: 'ArrowUp', left: 'ArrowLeft', down: 'ArrowDown', right: 'ArrowRight',
   1: 'Digit1', 2: 'Digit2', 3: 'Digit3',
 };
 
 const STYLE_ID = 'touch-controls-style';
-const FALLBACK_HINT = '鼠标未锁定 · 移动鼠标转动视角，光标停在画面左右边缘可持续转向';
+const FALLBACK_HINT = '鼠标未锁定 · 移动鼠标转动视角，光标停在画面上下左右边缘可持续转动';
+const RELOCK_HINT = ' · 点击画面可重新锁定鼠标';
 
 // The palette repeats the HUD's (slate plates, bone ink, sodium amber, dried blood) on purpose,
 // but nothing here depends on the page's own stylesheet.
@@ -134,6 +140,15 @@ function findRoot(canvas) {
 
 function codeOf(e) {
   return e.code || KEY_TO_CODE[String(e.key).toLowerCase()] || '';
+}
+
+/**
+ * Fallback look: how hard a cursor at `n` (0..1 across the canvas) pushes the view, -1..1.
+ * Zero outside the outer `zone` fraction, then squared so the push sets in gently.
+ */
+function edgePush(n, zone) {
+  const depth = n < zone ? n / zone - 1 : n > 1 - zone ? (n - 1) / zone + 1 : 0;
+  return depth * Math.abs(depth);
 }
 
 /**
@@ -300,6 +315,7 @@ function createTouchControls(root, raw) {
         if (fireDrag.id !== null) continue;
         dragStart(fireDrag, t, e.timeStamp);
         pad.fire = true;
+        raw.firePulse = true;
         fireButton.classList.add('is-down');
       } else {
         for (let k = 0; k < taps.length; k++) {
@@ -389,10 +405,14 @@ export function createInput(ctx) {
     switchTo: null, switchDelta: 0,
   };
 
-  /** What the DOM reported since the last update(): look in radians (before sensitivity), one-shots. */
+  /**
+   * What the DOM reported since the last update(): look in radians (before sensitivity), one-shots.
+   * `firePulse` remembers a trigger press until it has been sampled, so a click or tap that is over
+   * before the next frame still fires.
+   */
   const raw = {
     lookX: 0, lookY: 0,
-    jump: false, reload: false, grenade: false, pause: false,
+    jump: false, reload: false, grenade: false, pause: false, firePulse: false,
     switchTo: null, switchDelta: 0,
   };
 
@@ -405,6 +425,9 @@ export function createInput(ctx) {
   let mouseAds = false;
   let wheelAcc = 0;
   let wheelStepMs = -Infinity;
+  let wheelEventMs = -Infinity;
+  let wheelSmooth = false;      // the wheel gesture under way is a stream of small deltas (a trackpad swipe)
+  let wheelLatch = 0;           // direction of the step that gesture has already made, 0 before it
 
   let locked = false;
   let wantLock = false;         // main asked for the lock and has not handed the cursor back to a menu
@@ -415,12 +438,20 @@ export function createInput(ctx) {
   let lastUnlockMs = -Infinity;
   let lastRefusalMs = -Infinity;
   let lockedAtMs = -Infinity;
+  let everLocked = false;       // the lock was granted before on this page, so a refusal is a passing one
 
   let cursorInside = false;     // fallback look: the cursor moved over the canvas since input was enabled
-  let cursorNX = 0.5;           // its horizontal position on the canvas, 0..1
+  let edgeArmed = false;        // ...and has been in the middle since, away from every edge zone
+  let cursorNX = 0.5;           // its position on the canvas, 0..1
+  let cursorNY = 0.5;
   let rectLeft = 0;
+  let rectTop = 0;
   let rectWidth = 1;
-  let hintShown = false;
+  let rectHeight = 1;
+  let exitDir = 0;              // side edge the cursor left the canvas through: -1 left, +1 right
+  let exitHold = 0;             // seconds the turn still carries on after that
+  let hintShown = false;        // once per run
+  let hint = null;              // the hint element while it is on screen
 
   let autoFireHold = 0;
   const eye = new THREE.Vector3();
@@ -447,18 +478,28 @@ export function createInput(ctx) {
 
   function clearRaw() {
     raw.lookX = 0; raw.lookY = 0;
-    raw.jump = false; raw.reload = false; raw.grenade = false; raw.pause = false;
+    raw.jump = false; raw.reload = false; raw.grenade = false; raw.pause = false; raw.firePulse = false;
     raw.switchTo = null; raw.switchDelta = 0;
   }
 
-  /** Let go of everything that is held, so nothing stays stuck across a pause or a focus loss. */
-  function releaseHeld() {
+  function releaseKeys() {
     for (let i = 0; i < HELD_CODES.length; i++) keys[HELD_CODES[i]] = false;
+  }
+
+  /**
+   * Let go of the mouse buttons, the cursor and wheel tracking and every pending one-shot, so none
+   * of it carries across a pause. Held keys are not touched: their key-ups arrive during a menu too.
+   */
+  function releaseHeld() {
     mouseFire = false;
     mouseAds = false;
     cursorInside = false;
+    edgeArmed = false;
+    exitHold = 0;
     autoFireHold = 0;
     wheelAcc = 0;
+    wheelSmooth = false;
+    wheelLatch = 0;
     clearRaw();
   }
 
@@ -466,7 +507,9 @@ export function createInput(ctx) {
     if (!canvas) return;
     const rect = canvas.getBoundingClientRect();
     rectLeft = rect.left;
+    rectTop = rect.top;
     rectWidth = rect.width || 1;
+    rectHeight = rect.height || 1;
   }
 
   /** Playing with a free cursor (no lock, and none on its way): the cursor itself steers the view. */
@@ -474,17 +517,29 @@ export function createInput(ctx) {
     return enabled && !isTouch && !locked && !lockPending;
   }
 
+  /** The free cursor stays visible (the player has to see the edges) but plain: shots go to the HUD's crosshair. */
   function updateCursor() {
-    if (canvas && !isTouch) canvas.style.cursor = usingFallbackLook() ? 'crosshair' : '';
+    if (canvas && !isTouch) canvas.style.cursor = usingFallbackLook() ? 'default' : '';
+  }
+
+  function removeHint() {
+    if (hint) hint.remove();
+    hint = null;
   }
 
   function showFallbackHint() {
     hintShown = true;
-    const hint = document.createElement('div');
-    hint.className = 'tc-hint';
-    hint.textContent = FALLBACK_HINT;
-    hint.addEventListener('animationend', () => hint.remove());
-    root.appendChild(hint);
+    removeHint();
+    const el = document.createElement('div');
+    el.className = 'tc-hint';
+    // A click can only bring the lock back where it has been granted before: never in a sandboxed frame.
+    el.textContent = everLocked && lockFailures < MAX_LOCK_FAILURES ? FALLBACK_HINT + RELOCK_HINT : FALLBACK_HINT;
+    el.addEventListener('animationend', () => {
+      if (hint === el) hint = null;
+      el.remove();
+    });
+    root.appendChild(el);
+    hint = el;
   }
 
   // ---- keyboard -------------------------------------------------------------------------------
@@ -507,12 +562,29 @@ export function createInput(ctx) {
   function onKeyDown(e) {
     if (!enabled || e.ctrlKey || e.metaKey || e.altKey) return;
     const code = codeOf(e);
+    if (code === 'Tab') {
+      // Nothing is focusable during play: Tab would hand the focus to the browser (or to the page
+      // around the frame), and losing the focus pauses the game.
+      e.preventDefault();
+      return;
+    }
     const held = code in keys;
     if (!held && ACTION_CODES.indexOf(code) < 0) return;
     // Stop Space/arrows from scrolling the page; Esc stays with the browser (it releases the lock).
     if (code !== 'Escape') e.preventDefault();
-    if (held) keys[code] = true;        // auto-repeat may re-press a key that was released by a pause
+    if (held) keys[code] = true;        // auto-repeat may re-press a key that was dropped by a focus loss
     else if (!e.repeat) pressAction(code);
+  }
+
+  /**
+   * Capture phase, only while gameplay input is off: an open menu keeps its key presses to itself
+   * (they never bubble up to onKeyDown), yet a movement key that went down during the menu and is
+   * still down when play resumes has to count. Nothing is cancelled here, the menu still gets the key.
+   */
+  function onKeyDownCapture(e) {
+    if (enabled || e.ctrlKey || e.metaKey || e.altKey) return;
+    const code = codeOf(e);
+    if (code in keys) keys[code] = true;
   }
 
   function onKeyUp(e) {
@@ -544,19 +616,34 @@ export function createInput(ctx) {
     } else {
       addMouseLook(dx, dy);
     }
+    exitHold = 0;
     cursorNX = clamp((e.clientX - rectLeft) / rectWidth, 0, 1);
+    cursorNY = clamp((e.clientY - rectTop) / rectHeight, 0, 1);
+    // The edge zones only wake up once the cursor has been in the middle: a start or resume button
+    // that lies inside a zone (narrow or short frames) must not set the view spinning.
+    if (!edgeArmed && edgePush(cursorNX, EDGE_ZONE) === 0 && edgePush(cursorNY, EDGE_PITCH_ZONE) === 0) edgeArmed = true;
   }
 
-  function onMouseLeave() {
+  function onMouseLeave(e) {
+    // A flick to turn round usually overshoots the frame. Out through a side edge the turn carries
+    // on for a moment; out through the top or bottom nothing does, or the view would end up on the
+    // sky or the floor whenever the cursor leaves for the page around the game.
+    if (cursorInside && edgeArmed && usingFallbackLook()) {
+      exitDir = e.clientX <= rectLeft + 1 ? -1 : e.clientX >= rectLeft + rectWidth - 1 ? 1 : 0;
+      exitHold = exitDir !== 0 ? EDGE_EXIT_HOLD : 0;
+    }
     cursorInside = false;
   }
 
   function onMouseDown(e) {
     if (!enabled) return;
     if (!locked) retryLock();           // quietly, inside this user gesture
-    if (e.button === 0) mouseFire = true;
-    else if (e.button === 2) mouseAds = true;
-    else if (e.button === 1) {
+    if (e.button === 0) {
+      mouseFire = true;
+      raw.firePulse = true;
+    } else if (e.button === 2) {
+      mouseAds = true;
+    } else if (e.button === 1) {
       raw.grenade = true;
       e.preventDefault();               // no middle-click auto-scroll
     }
@@ -572,12 +659,28 @@ export function createInput(ctx) {
     e.preventDefault();
     if (e.ctrlKey) return;              // pinch-zoom gesture on trackpads
     const scale = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? 100 : 1;
-    wheelAcc += e.deltaY * scale;
+    const delta = e.deltaY * scale;
+    if (!delta) return;
+    const dir = delta > 0 ? 1 : -1;
+    if (e.timeStamp - wheelEventMs >= WHEEL_GESTURE_GAP_MS) {
+      wheelSmooth = false;
+      wheelLatch = 0;
+    }
+    wheelEventMs = e.timeStamp;
+    // A notched wheel steps once per notch. A trackpad swipe is one long stream of small deltas
+    // with inertia behind it; it steps once, then again only for a new swipe or a reversal.
+    if (e.deltaMode !== 1 && Math.abs(delta) < WHEEL_SMOOTH_DELTA) wheelSmooth = true;
+    if (wheelSmooth && dir === wheelLatch) {
+      wheelAcc = 0;
+      return;
+    }
+    if (wheelAcc * dir < 0) wheelAcc = 0;
+    wheelAcc += delta;
     if (Math.abs(wheelAcc) < WHEEL_NOTCH) return;
-    const dir = wheelAcc > 0 ? 1 : -1;
     wheelAcc = 0;
     if (e.timeStamp - wheelStepMs < WHEEL_COOLDOWN_MS) return;
     wheelStepMs = e.timeStamp;
+    wheelLatch = dir;
     raw.switchDelta = dir;
   }
 
@@ -636,7 +739,10 @@ export function createInput(ctx) {
       lockRefused = false;
       lockFailures = 0;
       lockedAtMs = performance.now();
+      everLocked = true;
       cursorInside = false;
+      exitHold = 0;
+      removeHint();                     // it describes the free cursor
     } else {
       lastUnlockMs = performance.now();
       mouseFire = false;                // their mouseup may never arrive
@@ -713,7 +819,9 @@ export function createInput(ctx) {
     let mx = (keys.KeyD || keys.ArrowRight ? 1 : 0) - (keys.KeyA || keys.ArrowLeft ? 1 : 0);
     let my = (keys.KeyW || keys.ArrowUp ? 1 : 0) - (keys.KeyS || keys.ArrowDown ? 1 : 0);
     let sprint = keys.ShiftLeft || keys.ShiftRight;
-    let fire = mouseFire;
+    let fire = mouseFire || raw.firePulse;
+    let pushX = 0;
+    let pushY = 0;
 
     if (pad) {
       mx += pad.moveX;
@@ -723,12 +831,17 @@ export function createInput(ctx) {
       else if (autoFireHold > 0) autoFireHold -= dt;
       fire = fire || pad.fire || autoFireHold > 0;
     } else if (!locked) {
-      if (!hintShown && !lockPending) showFallbackHint();
+      if (!hintShown && !lockPending && !exitPending) showFallbackHint();
       if (cursorInside) {
-        // Resting the cursor in an edge zone keeps turning, faster toward the very edge.
-        const edge = cursorNX < EDGE_ZONE ? cursorNX / EDGE_ZONE - 1
-          : cursorNX > 1 - EDGE_ZONE ? (cursorNX - 1) / EDGE_ZONE + 1 : 0;
-        raw.lookX += edge * Math.abs(edge) * EDGE_TURN_RATE * dt;
+        if (edgeArmed) {
+          // Resting the cursor in an edge zone keeps turning, faster toward the very edge. The
+          // cursor only travels as far as the frame, so this is what reaches the rest of the range.
+          pushX = edgePush(cursorNX, EDGE_ZONE) * EDGE_TURN_RATE * dt;
+          pushY = edgePush(cursorNY, EDGE_PITCH_ZONE) * EDGE_PITCH_RATE * dt;
+        }
+      } else if (exitHold > 0) {
+        pushX = exitDir * EDGE_TURN_RATE * Math.min(dt, exitHold);
+        exitHold -= dt;
       }
     }
 
@@ -742,8 +855,9 @@ export function createInput(ctx) {
 
     const sensitivity = +ctx.settings.sensitivity;
     const sens = sensitivity > 0 ? sensitivity : 1;
-    state.lookX = raw.lookX * sens;
-    state.lookY = raw.lookY * sens * (ctx.settings.invertY ? -1 : 1);
+    // The edge push is a turn rate, not hand movement: the sensitivity setting must not slow it down.
+    state.lookX = raw.lookX * sens + pushX;
+    state.lookY = (raw.lookY * sens + pushY) * (ctx.settings.invertY ? -1 : 1);
 
     state.jumpPressed = raw.jump;
     state.reloadPressed = raw.reload;
@@ -771,6 +885,11 @@ export function createInput(ctx) {
     releaseHeld();
     neutralise();
     pauseArmed = false;
+    if (!on && hint) {
+      // Not across a menu. A hint that was cut short comes back when play goes on.
+      removeHint();
+      hintShown = false;
+    }
     if (pad) pad.setVisible(on);
     if (on) measureCanvas();
     updateCursor();
@@ -780,12 +899,15 @@ export function createInput(ctx) {
 
   /** The page lost focus: key-ups and touch-ends may never arrive, so nothing may stay held. */
   function onFocusLost() {
+    releaseKeys();
     releaseHeld();
     if (pad) pad.releaseAll();
   }
 
   window.addEventListener('keydown', onKeyDown);
-  window.addEventListener('keyup', onKeyUp);
+  window.addEventListener('keydown', onKeyDownCapture, true);
+  // Capture: held keys outlive a pause, so no menu may ever swallow one of their releases.
+  window.addEventListener('keyup', onKeyUp, true);
   window.addEventListener('blur', onFocusLost);
   document.addEventListener('visibilitychange', () => { if (document.hidden) onFocusLost(); });
 
@@ -806,6 +928,7 @@ export function createInput(ctx) {
   }
   events.on('resize', onResize);
   window.addEventListener('resize', onResize);
+  events.on('game:start', () => { hintShown = false; });
 
   return {
     state,

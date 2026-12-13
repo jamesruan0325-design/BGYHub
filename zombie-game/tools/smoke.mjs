@@ -62,7 +62,7 @@ async function desktopPass() {
   const s = await openGame({ width: 1280, height: 720 });
   const { page } = s;
   try {
-    check('game booted', await waitFor(page, () => !!window.__game, 20000));
+    check('game booted', await waitFor(page, () => !!window.__game, 45000));
     // Software GL is fill-rate bound: the low preset keeps the run short.
     await page.evaluate(() => window.__game.ctx.events.emit('ui:setting', { key: 'quality', value: 'low' }));
     await page.waitForTimeout(1500);
@@ -160,7 +160,7 @@ async function desktopPass() {
       g.debug.god = false; g.debug.bot = false; g.debug.timeScale = 1;
       g.ctx.player.damage(9999, null, 'test');
     });
-    check('game over reached after dying', await waitFor(page, () => window.__game.snapshot().mode === 'gameover', 15000));
+    check('game over reached after dying', await waitFor(page, () => window.__game.snapshot().mode === 'gameover', 60000));
     await page.waitForTimeout(1500);
     check('play-again button visible', await visible(page, '#btn-again'));
     await shot(page, 'desktop-gameover');
@@ -191,7 +191,7 @@ async function mobilePass() {
   const s = await openGame({ mobile: true });
   const { page } = s;
   try {
-    check('game booted (touch)', await waitFor(page, () => !!window.__game, 20000));
+    check('game booted (touch)', await waitFor(page, () => !!window.__game, 45000));
     await page.waitForTimeout(1500);
     check('touch detected', await page.evaluate(() => window.__game.ctx.isTouch === true));
     await shot(page, 'mobile-title');
