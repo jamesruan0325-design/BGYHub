@@ -32,12 +32,35 @@
   --fs-banner: 3.6rem;
   --fs-hero: min(calc(var(--app-h) * .168), calc(var(--app-w) * .25));
 
-  /* Derived from the six colours above. */
-  --blood-hot: color-mix(in oklch, var(--blood) 78%, var(--sodium));   /* fresh blood: marks that must read over anything */
-  --plate: color-mix(in srgb, var(--slate) 64%, transparent);
-  --plate-strong: color-mix(in srgb, var(--slate) 88%, transparent);
-  --well: color-mix(in srgb, var(--night) 66%, transparent);
-  --rule: color-mix(in srgb, var(--bone) 24%, transparent);
+  /* Derived from the six colours above. A browser without color-mix() keeps the literals written here; the
+     others re-derive every one of them in the @supports block after this rule. Rules use these tokens only:
+     a declaration that mixes a var() in place could not fall back to anything. */
+  --blood-hot: #db392d;   /* fresh blood: marks that must read over anything */
+  --plate: rgb(27 39 48 / .64);
+  --plate-strong: rgb(27 39 48 / .88);
+  --well: rgb(10 14 18 / .66);
+  --rule: rgb(236 228 208 / .24);
+  --slate-lit: rgb(63 75 84);     /* a plate under the pointer */
+  --blood-lit: rgb(182 59 33);    /* the go plate under the pointer */
+  --sodium-dim: rgb(65 50 28);    /* a switch that is on */
+  --blood-dark: rgb(74 23 22);    /* the wash over a dying view */
+  /* veils: one of the colours at NN% over whatever is behind it */
+  --night-90: rgb(10 14 18 / .9);
+  --night-88: rgb(10 14 18 / .88);
+  --night-72: rgb(10 14 18 / .72);
+  --night-62: rgb(10 14 18 / .62);
+  --night-50: rgb(10 14 18 / .5);
+  --night-45: rgb(10 14 18 / .45);
+  --night-38: rgb(10 14 18 / .38);
+  --night-18: rgb(10 14 18 / .18);
+  --bone-50: rgb(236 228 208 / .5);
+  --bone-40: rgb(236 228 208 / .4);
+  --bone-30: rgb(236 228 208 / .3);
+  --bone-26: rgb(236 228 208 / .26);
+  --blood-88: rgb(169 36 27 / .88);
+  --blood-78: rgb(169 36 27 / .78);
+  --blood-50: rgb(169 36 27 / .5);
+  --blood-14: rgb(169 36 27 / .14);
   --shade: 0 0 1px rgb(0 0 0 / .9), 0 1px 2px rgb(0 0 0 / .95), 0 0 .55rem rgb(0 0 0 / .6);
 
   /* src/hud.js replaces these with the measured size of #app; viewport units are the fallback. */
@@ -47,6 +70,35 @@
   --radar: 8.4rem;
 
   color-scheme: dark;
+}
+@supports (color: color-mix(in srgb, red, blue)) {
+  :root {
+    --blood-hot: color-mix(in oklch, var(--blood) 78%, var(--sodium));
+    --plate: color-mix(in srgb, var(--slate) 64%, transparent);
+    --plate-strong: color-mix(in srgb, var(--slate) 88%, transparent);
+    --well: color-mix(in srgb, var(--night) 66%, transparent);
+    --rule: color-mix(in srgb, var(--bone) 24%, transparent);
+    --slate-lit: color-mix(in srgb, var(--slate) 70%, var(--ash));
+    --blood-lit: color-mix(in srgb, var(--blood) 82%, var(--sodium));
+    --sodium-dim: color-mix(in srgb, var(--sodium) 24%, var(--night));
+    --blood-dark: color-mix(in srgb, var(--night) 60%, var(--blood));
+    --night-90: color-mix(in srgb, var(--night) 90%, transparent);
+    --night-88: color-mix(in srgb, var(--night) 88%, transparent);
+    --night-72: color-mix(in srgb, var(--night) 72%, transparent);
+    --night-62: color-mix(in srgb, var(--night) 62%, transparent);
+    --night-50: color-mix(in srgb, var(--night) 50%, transparent);
+    --night-45: color-mix(in srgb, var(--night) 45%, transparent);
+    --night-38: color-mix(in srgb, var(--night) 38%, transparent);
+    --night-18: color-mix(in srgb, var(--night) 18%, transparent);
+    --bone-50: color-mix(in srgb, var(--bone) 50%, transparent);
+    --bone-40: color-mix(in srgb, var(--bone) 40%, transparent);
+    --bone-30: color-mix(in srgb, var(--bone) 30%, transparent);
+    --bone-26: color-mix(in srgb, var(--bone) 26%, transparent);
+    --blood-88: color-mix(in srgb, var(--blood) 88%, transparent);
+    --blood-78: color-mix(in srgb, var(--blood) 78%, transparent);
+    --blood-50: color-mix(in srgb, var(--blood) 50%, transparent);
+    --blood-14: color-mix(in srgb, var(--blood) 14%, transparent);
+  }
 }
 @supports (color: oklch(from red l c h)) {
   :root { --blood-hot: oklch(from var(--blood) calc(l + .11) calc(c + .03) h); }
@@ -108,7 +160,7 @@ body {
 
 kbd {
   display: inline-block; min-width: 1.7em; padding: .3em .45em .26em;
-  border: 1px solid color-mix(in srgb, var(--bone) 50%, transparent); border-bottom-width: 2px;
+  border: 1px solid var(--bone-50); border-bottom-width: 2px;
   background: var(--well); color: var(--bone);
   font: 600 var(--fs-micro)/1 var(--font-num); letter-spacing: .04em; text-align: center; white-space: nowrap;
 }
@@ -127,11 +179,11 @@ kbd {
 .menu-scrim {
   position: absolute; inset: 0; z-index: -1;
   background:
-    linear-gradient(90deg, color-mix(in srgb, var(--night) 90%, transparent) 0%, color-mix(in srgb, var(--night) 62%, transparent) 34%, transparent 68%),
-    linear-gradient(0deg, color-mix(in srgb, var(--night) 72%, transparent) 0%, transparent 34%);
+    linear-gradient(90deg, var(--night-90) 0%, var(--night-62) 34%, transparent 68%),
+    linear-gradient(0deg, var(--night-72) 0%, transparent 34%);
 }
-[data-screen="pause"] .menu-scrim { background-color: color-mix(in srgb, var(--night) 50%, transparent); }
-[data-screen="gameover"] .menu-scrim { background-color: color-mix(in srgb, var(--night) 58%, transparent); }
+[data-screen="pause"] .menu-scrim { background-color: var(--night-50); }
+[data-screen="gameover"] .menu-scrim { background-color: var(--night-38); }   /* light enough to show what is standing over the body */
 
 .menu-frame {
   display: grid; grid-template-columns: auto minmax(0, 30rem); justify-content: start; align-items: end; gap: 0 2rem;
@@ -142,6 +194,7 @@ kbd {
    so every character wraps onto its own line; unlike writing-mode this does not depend on a font's vertical metrics. */
 .spine {
   align-self: end; display: flex; flex-direction: column; align-items: center; gap: .9rem;
+  min-height: 0;   /* a spine taller than the frame sticks out at the top instead of pushing the buttons under the manual */
   padding-right: 2rem; border-right: 1px solid var(--rule);
 }
 .spine-title {
@@ -161,12 +214,15 @@ kbd {
 }
 
 .menu-col {
-  display: flex; flex-direction: column; justify-content: flex-end;
+  display: flex; flex-direction: column;
   min-height: 0; max-height: 100%; padding: .2rem .3rem .2rem 0;
-  overflow-y: auto; touch-action: pan-y; scrollbar-width: thin; scrollbar-color: var(--rule) transparent;
+  overflow-y: auto; overscroll-behavior: contain; touch-action: pan-y; scrollbar-width: thin; scrollbar-color: var(--rule) transparent;
 }
-.menu-main, .settings { display: flex; flex-direction: column; align-items: flex-start; gap: 1.1rem; }
+/* The content hangs at the bottom of the column while it fits. An auto margin does that and, unlike
+   justify-content: flex-end, leaves anything taller than the column below the scroll origin, where it can be scrolled to. */
+.menu-main, .settings { display: flex; flex-direction: column; align-items: flex-start; gap: 1.1rem; margin-top: auto; }
 .menu[data-view="settings"] .menu-main, .menu[data-view="main"] .settings, .menu[data-view="settings"] .seal { display: none; }
+.menu[data-view="settings"] .manual { display: none; }   /* the sliders need the width more than the controls need repeating */
 
 .eyebrow {
   display: flex; align-items: center; gap: .7rem; margin: 0;
@@ -183,7 +239,21 @@ kbd {
 .sub b { color: var(--bone); font-size: var(--fs-lead); }
 
 .actions { display: flex; flex-direction: column; align-items: stretch; gap: .6rem; min-width: 15rem; margin-top: .4rem; }
-.actions--row { flex-direction: row; flex-wrap: wrap; min-width: 0; }
+.actions--row { flex-direction: row; flex-wrap: wrap; min-width: 0; align-self: stretch; }
+.menu-main > .actions { position: sticky; bottom: 0; z-index: 1; }   /* on a screen too short for the whole column the way out stays in view while the rest scrolls */
+/* The lines that scroll under the pinned row would show between its buttons, so the row has a ground of its own
+   (and spans the column in every layout that can scroll, so that the ground does too). It follows the column's
+   scroll timeline, which is inactive while everything fits: nothing is drawn then, and the ground thins out as
+   the last lines clear the row. Without scroll timelines the row stays bare: a ground that could not tell would
+   also sit behind the buttons of every menu that fits. */
+.menu-main > .actions::before {
+  content: ""; position: absolute; inset: -1rem 0 0; z-index: -1; opacity: 0; pointer-events: none;
+  background: linear-gradient(0deg, var(--night) calc(100% - 1rem), transparent);
+}
+@keyframes ground-out { from { opacity: 1; } to { opacity: 0; } }
+@supports (animation-timeline: scroll()) {
+  .menu-main > .actions::before { animation: ground-out linear both; animation-timeline: scroll(); animation-range: calc(100% - 1rem) 100%; }
+}
 
 /* Buttons are plates with one clipped corner; the plate is a pseudo-element so the focus outline survives. */
 .btn {
@@ -201,25 +271,25 @@ kbd {
   transition: background .16s ease, border-color .16s ease;
 }
 .btn:hover { transform: translateX(.3rem); }
-.btn:hover::before { background: color-mix(in srgb, var(--slate) 70%, var(--ash)); border-color: var(--bone); }
+.btn:hover::before { background: var(--slate-lit); border-color: var(--bone); }
 .btn:active { transform: translateX(.3rem) scale(.985); }
 .btn:focus-visible { outline: 2px solid var(--sodium); outline-offset: 3px; }
 .btn--go { min-height: 3.9rem; padding-left: 1.4rem; font-size: var(--fs-title); }
 .btn--go::before { background: var(--blood); border-left-color: var(--bone); }
-.btn--go:hover::before { background: color-mix(in srgb, var(--blood) 82%, var(--sodium)); }
+.btn--go:hover::before { background: var(--blood-lit); }
 .btn .icon { width: .8em; height: .8em; }
-.btn kbd { margin-left: auto; background: color-mix(in srgb, var(--night) 45%, transparent); }
+.btn kbd { margin-left: auto; background: var(--night-45); }
 .is-arming .actions { pointer-events: none; }   /* a moment of grace so a held trigger cannot skip the report */
 
 .best { margin: 0; color: var(--ash); font-size: var(--fs-small); letter-spacing: .14em; text-shadow: var(--shade); }
 .best b { margin: 0 .15em; color: var(--bone); font-size: var(--fs-lead); }
 
 /* Game-over report */
-.report { display: flex; flex-direction: column; gap: .9rem; width: 100%; }
+.report { display: flex; flex-direction: column; gap: .9rem; width: 100%; text-shadow: var(--shade); }
 .report-score { display: flex; flex-wrap: wrap; align-items: flex-end; gap: .4rem 1.1rem; }
 .report-score > div { display: flex; flex-direction: column; }
 .report-label { color: var(--ash); font-size: var(--fs-micro); font-weight: 700; letter-spacing: .3em; }
-.report-total { font-size: var(--fs-banner); font-weight: 700; line-height: 1; text-shadow: var(--shade); }
+.report-total { font-size: var(--fs-banner); font-weight: 700; line-height: 1; }
 .report-best { margin-bottom: .45rem; color: var(--ash); font-size: var(--fs-small); letter-spacing: .12em; }
 .report-best b { color: var(--bone); font-size: var(--fs-body); }
 .stamp {
@@ -227,7 +297,7 @@ kbd {
   margin: 0 0 .3rem; padding: .16em .5em .1em;
   border: .14rem solid var(--blood-hot); color: var(--blood-hot);
   font: 700 var(--fs-title)/1.2 var(--font-display); font-synthesis: none; letter-spacing: .14em;
-  transform: rotate(-7deg); filter: url(#worn);
+  text-shadow: none; transform: rotate(-7deg); filter: url(#worn);
 }
 .stats {
   display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .8rem 1.4rem; margin: 0;
@@ -248,11 +318,12 @@ kbd {
   width: 100%; min-height: 3.1rem; margin: 0; padding: .3rem 0; border: 0; border-bottom: 1px solid var(--rule);
 }
 .field > label, .field > legend { padding: 0; font-weight: 700; letter-spacing: .16em; }
-.field > legend { float: left; width: 7.5rem; margin-right: 1rem; line-height: 2.5rem; }
+.field > legend { float: left; width: 7.5rem; margin-right: 1rem; line-height: max(2.5rem, var(--tap, 0px)); }
 .field output { text-align: right; font-size: var(--fs-lead); }
 .field--switch { grid-template-columns: minmax(0, 1fr) auto; }
 .field--seg { display: block; }
 .settings .btn { margin-top: 1.2rem; }
+#hud-root:not(.is-touch) .field:has(> #set-auto-fire) { display: none; }   /* auto-fire only exists for the touch controls */
 
 input[type="range"] {
   appearance: none; -webkit-appearance: none; width: 100%; height: 2.4rem; margin: 0;
@@ -289,7 +360,7 @@ input[type="checkbox"]::before {
   content: ""; position: absolute; top: .2rem; left: .2rem; width: 1.35rem; height: calc(100% - .4rem);
   background: var(--ash); transition: transform .16s ease, background .16s ease;
 }
-input[type="checkbox"]:checked { border-color: var(--sodium); background: color-mix(in srgb, var(--sodium) 24%, var(--night)); }
+input[type="checkbox"]:checked { border-color: var(--sodium); background: var(--sodium-dim); }
 input[type="checkbox"]:checked::before { transform: translateX(1.75rem); background: var(--sodium); }
 input[type="checkbox"]:focus-visible { outline: 2px solid var(--sodium); outline-offset: 3px; }
 
@@ -303,6 +374,14 @@ input[type="checkbox"]:focus-visible { outline: 2px solid var(--sodium); outline
 .seg label:hover { color: var(--bone); }
 .seg input:checked + label { border-color: var(--bone); background: var(--bone); color: var(--night); }
 .seg input:focus-visible + label { outline: 2px solid var(--sodium); outline-offset: 3px; }
+
+/* Under a finger every setting is at least 44px high and the whole row of a switch works it: the label fills
+   the row, and the switch itself answers a touch in the gap beside it and a little above and below. */
+.is-touch { --tap: 44px; }
+.is-touch input[type="range"] { height: max(2.4rem, var(--tap)); }
+.is-touch .field--switch > label { align-self: stretch; display: flex; align-items: center; min-height: var(--tap); }
+.is-touch input[type="checkbox"]::after { content: ""; position: absolute; inset: min(0px, (1.9rem - var(--tap)) / 2 - 1px) 0; left: -1rem; }
+.is-touch .seg label { display: flex; align-items: center; justify-content: center; min-height: var(--tap); }
 
 /* Field manual: the controls for this device, bolted to the bottom-right corner. */
 .manual {
@@ -329,7 +408,7 @@ input[type="checkbox"]:focus-visible { outline: 2px solid var(--sodium); outline
 [data-screen="pause"] .hud { opacity: .3; }
 [data-screen="pause"] :is(.reticle, .tip, .coach, .announce, .toasts, .unlock, .vitals, .arsenal) { visibility: hidden; }   /* the menu owns the lower half */
 
-.bar { position: relative; overflow: hidden; background: var(--well); outline: 1px solid color-mix(in srgb, var(--bone) 30%, transparent); }
+.bar { position: relative; overflow: hidden; background: var(--well); outline: 1px solid var(--bone-30); }
 .bar i { position: absolute; inset: 0; transform-origin: 0 50%; }
 .bar-fill { background: var(--bone); }
 .bar-ghost { background: var(--blood-hot); transition: transform .5s ease-out .25s; }
@@ -337,7 +416,7 @@ input[type="checkbox"]:focus-visible { outline: 2px solid var(--sodium); outline
 /* radar */
 .radar {
   top: var(--pad); left: var(--pad); width: var(--radar); height: var(--radar); border-radius: 50%;
-  box-shadow: 0 0 0 1px color-mix(in srgb, var(--bone) 40%, transparent), 0 0 0 .3rem color-mix(in srgb, var(--night) 45%, transparent), 0 .3rem 1.2rem rgb(0 0 0 / .5);
+  box-shadow: 0 0 0 1px var(--bone-40), 0 0 0 .3rem var(--night-45), 0 .3rem 1.2rem rgb(0 0 0 / .5);
 }
 
 /* wave line */
@@ -492,7 +571,7 @@ input[type="checkbox"]:focus-visible { outline: 2px solid var(--sodium); outline
 .ammo-name { font-size: var(--fs-small); font-weight: 700; letter-spacing: .2em; }
 .nades { display: flex; align-items: center; gap: .16rem; }
 .nades .icon { width: .85rem; height: 1.05rem; margin-right: .2rem; filter: drop-shadow(0 1px 2px rgb(0 0 0 / .9)); }
-.nade { width: .3rem; height: .78rem; background: color-mix(in srgb, var(--bone) 24%, transparent); box-shadow: 0 0 0 1px rgb(0 0 0 / .35); }
+.nade { width: .3rem; height: .78rem; background: var(--rule); box-shadow: 0 0 0 1px rgb(0 0 0 / .35); }
 .nade.is-lit { background: var(--bone); }
 .ammo-read { display: flex; align-items: baseline; justify-content: flex-end; gap: .4rem; margin-top: .1rem; transform-origin: 100% 50%; }
 .ammo-mag { min-width: 2ch; color: var(--sodium); font-size: var(--fs-banner); font-weight: 700; line-height: .9; }
@@ -505,7 +584,7 @@ input[type="checkbox"]:focus-visible { outline: 2px solid var(--sodium); outline
 .ammo-pips {
   --size: 12; --lit: 1; --cell: calc(100% / var(--size));
   position: relative; height: .46rem; margin-top: .4rem;
-  background: repeating-linear-gradient(270deg, color-mix(in srgb, var(--bone) 26%, transparent) 0 calc(var(--cell) - 2px), transparent calc(var(--cell) - 2px) var(--cell));
+  background: repeating-linear-gradient(270deg, var(--bone-26) 0 calc(var(--cell) - 2px), transparent calc(var(--cell) - 2px) var(--cell));
   filter: drop-shadow(0 1px 1px rgb(0 0 0 / .8));
 }
 .ammo-pips i {
@@ -572,16 +651,25 @@ input[type="checkbox"]:focus-visible { outline: 2px solid var(--sodium); outline
 .fx-vignette { inset: 0; opacity: 0; }
 .fx-vignette i {
   position: absolute; inset: 0;
-  background: radial-gradient(ellipse at 50% 50%, transparent 40%, color-mix(in srgb, var(--blood) 50%, transparent) 78%, color-mix(in srgb, var(--blood) 88%, transparent) 100%);
+  background: radial-gradient(ellipse at 50% 50%, transparent 40%, var(--blood-50) 78%, var(--blood-88) 100%);
 }
 .fx-vignette.is-critical i { animation: throb 1.1s ease-in-out infinite; }
 .fx-hurt {
   inset: 0; opacity: 0;
-  background: radial-gradient(ellipse at 50% 50%, color-mix(in srgb, var(--blood) 14%, transparent) 0%, color-mix(in srgb, var(--blood) 78%, transparent) 100%);
+  background: radial-gradient(ellipse at 50% 50%, var(--blood-14) 0%, var(--blood-78) 100%);
 }
-.fx-dying { inset: 0; opacity: 0; background: color-mix(in srgb, var(--night) 60%, var(--blood)); transition: opacity 1.6s ease-in; }
+.fx-dying { inset: 0; opacity: 0; background: var(--blood-dark); transition: opacity 1.6s ease-in; }
 .is-dying .fx-dying { opacity: .55; }
 .is-dying .reticle, .is-dying .tip { visibility: hidden; }
+/* The report is read over the scene: the death wash lifts and the vignette (an inline opacity, frozen at full
+   strength because the HUD stops updating here) drops back to a frame. */
+[data-screen="gameover"] .fx-dying { opacity: 0; transition-duration: .8s; transition-timing-function: ease-out; }
+[data-screen="gameover"] .fx-vignette { opacity: .35 !important; }
+/* Both stay frozen behind the title screen. The vignette keeps the strength it last showed until the layer has
+   faded out (the delay is the length of that fade), or the frozen full-strength value would flash back for that
+   moment; the wash stays lifted so that the next run does not open under it. */
+[data-screen="title"] .fx-vignette { transition: opacity 0s .3s; }
+[data-screen="title"] .fx-dying { opacity: 0; }
 .arc { --d: calc(min(var(--app-w), var(--app-h)) * .54); top: 50%; left: 50%; width: var(--d); height: var(--d); margin: calc(var(--d) / -2) 0 0 calc(var(--d) / -2); opacity: 0; }
 .arc svg { display: block; width: 100%; height: 100%; fill: var(--blood-hot); filter: drop-shadow(0 0 .4rem var(--blood)); }
 
@@ -589,17 +677,22 @@ input[type="checkbox"]:focus-visible { outline: 2px solid var(--sodium); outline
 @keyframes blink { from { opacity: 1; } to { opacity: .35; } }
 
 /* ---------- title entrance: the one orchestrated moment ---------- */
+/* src/hud.js sets is-intro when the title screen arrives and drops it when the settings open, so that coming
+   back from them (which re-creates the boxes of the column) does not play the entrance again. */
 @keyframes brush-in { from { opacity: 0; clip-path: inset(0 0 100% 0); } to { opacity: 1; clip-path: inset(-10% -20% -10% -20%); } }
 @keyframes stamp-in { from { opacity: 0; transform: rotate(-4deg) scale(1.7); } to { opacity: 1; transform: rotate(-4deg) scale(1); } }
 @keyframes rise-in { from { opacity: 0; transform: translateY(.9rem); } to { opacity: 1; transform: none; } }
-[data-screen="title"] .menu.is-open .spine-title { animation: brush-in .9s cubic-bezier(.3, .6, .2, 1) both; }
-[data-screen="title"] .menu.is-open .seal { animation: stamp-in .28s cubic-bezier(.3, 1.4, .5, 1) .85s both; }
-[data-screen="title"] .menu.is-open .menu-main > *, [data-screen="title"] .menu.is-open .manual { animation: rise-in .6s cubic-bezier(.2, .7, .2, 1) both; }
-[data-screen="title"] .menu.is-open .menu-main > :nth-child(1) { animation-delay: .35s; }
-[data-screen="title"] .menu.is-open .menu-main > :nth-child(2) { animation-delay: .43s; }
-[data-screen="title"] .menu.is-open .menu-main > :nth-child(3) { animation-delay: .51s; }
-[data-screen="title"] .menu.is-open .menu-main > :nth-child(n + 4) { animation-delay: .62s; }
-[data-screen="title"] .menu.is-open .manual { animation-delay: .8s; }
+[data-screen="title"] .menu.is-open.is-intro .spine-title { animation: brush-in .9s cubic-bezier(.3, .6, .2, 1) both; }
+[data-screen="title"] .menu.is-open.is-intro .seal { animation: stamp-in .28s cubic-bezier(.3, 1.4, .5, 1) .85s both; }
+[data-screen="title"] .menu.is-open.is-intro .menu-main > *, [data-screen="title"] .menu.is-open.is-intro .manual { animation: rise-in .6s cubic-bezier(.2, .7, .2, 1) both; }
+[data-screen="title"] .menu.is-open.is-intro .menu-main > :nth-child(1) { animation-delay: .35s; }
+[data-screen="title"] .menu.is-open.is-intro .menu-main > :nth-child(2) { animation-delay: .43s; }
+[data-screen="title"] .menu.is-open.is-intro .menu-main > :nth-child(3) { animation-delay: .51s; }
+[data-screen="title"] .menu.is-open.is-intro .menu-main > :nth-child(n + 4) { animation-delay: .62s; }
+[data-screen="title"] .menu.is-open.is-intro .manual { animation-delay: .8s; }
+/* The last line rises from .9rem below its place, and for as long as that takes the column can scroll by that
+   much less its .2rem of bottom padding: here the ground under the action row only answers to more than that. */
+[data-screen="title"] .menu.is-open.is-intro .menu-main > .actions::before { animation-range: calc(100% - 1.2rem) calc(100% - .8rem); }
 
 /* ---------- touch devices: the bottom corners belong to the thumbs, the readouts move to the top edge ---------- */
 .is-touch { --pad: .6rem; --radar: 5.6rem; }
@@ -640,7 +733,7 @@ input[type="checkbox"]:focus-visible { outline: 2px solid var(--sodium); outline
   :root { --pad: .75rem; --radar: 6.2rem; }
   .menu { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) auto; gap: 1rem; padding: 1.4rem 1.1rem; }
   .menu-scrim {   /* the column now spans the full width, so the shade runs bottom-up instead of left-to-right */
-    background-image: linear-gradient(0deg, color-mix(in srgb, var(--night) 88%, transparent) 0%, color-mix(in srgb, var(--night) 66%, transparent) 58%, color-mix(in srgb, var(--night) 18%, transparent) 100%);
+    background-image: linear-gradient(0deg, var(--night-88) 0%, var(--well) 58%, var(--night-18) 100%);
   }
   .menu-frame { grid-template-columns: auto minmax(0, 1fr); gap: 0 1rem; }
   .spine { padding-right: 1rem; }
@@ -688,30 +781,78 @@ input[type="checkbox"]:focus-visible { outline: 2px solid var(--sodium); outline
   .is-touch .toast { justify-content: center; }
   .is-touch .coach { bottom: 26%; max-width: 94%; }
 }
-/* narrow and short at once (a small embedded frame): there is no room for the manual under the buttons */
-@media (max-width: 640px) and (max-height: 560px) {
+/* the narrowest phones: the two title lines are tracked tighter so that each stays on one line (the column needs
+   every line it has), and the start plate has no room for its key hint */
+@media (max-width: 340px) {
+  .eyebrow { letter-spacing: .2em; }
+  .name-en { letter-spacing: .18em; }
+  .btn kbd { display: none; }
+}
+/* square and portrait windows wider than a phone (side panels, tablets held upright): beside the spine there is
+   no width for the manual as a third column, so it goes under the menu as it does on a narrow screen */
+@media (min-width: 641px) and (max-aspect-ratio: 5/4) {
+  .menu { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) auto; gap: 1rem; }
+  /* The column reaches the right edge here too, so the shade runs bottom-up as on a narrow screen. Not behind the
+     report: it carries its own shadow, and the scene behind it is there to be seen. */
+  [data-screen]:not([data-screen="gameover"]) .menu-scrim {
+    background-image: linear-gradient(0deg, var(--night-88) 0%, var(--well) 58%, var(--night-18) 100%);
+  }
+}
+/* With the manual underneath, the spine (four glyphs and the seal: 4.7 times its font size) is sized from the
+   height that is left above it: the screen less the manual, the gap and the menu's own padding. */
+@media (max-width: 640px) and (min-height: 561px) {
+  :root { --fs-hero: min(calc((var(--app-h) - 16.5rem) * .2), calc(var(--app-w) * .25)); }
+}
+@media (min-width: 641px) and (max-aspect-ratio: 5/4) and (min-height: 561px) {
+  :root { --fs-hero: min(calc((var(--app-h) - 19rem) * .2), calc(var(--app-w) * .2)); }
+}
+/* a small frame or a phone on its side: there is no room for the manual, neither under the buttons nor beside them */
+@media (max-width: 760px) and (max-height: 560px) {
   .manual { display: none; }
 }
-/* short landscape (phones on their side): tighten the menus */
+/* short landscape (phones on their side): tighten the menus until a 300px-high screen shows each of them whole */
 @media (max-height: 460px) {
   .menu { padding: 1rem 1.4rem; gap: 1rem; }
   .menu-main { gap: .7rem; }
   .pitch { font-size: var(--fs-body); }
   .btn { min-height: 3.2rem; }
   .btn--go { min-height: 3.4rem; font-size: var(--fs-lead); }
-  .actions { display: grid; grid-template-columns: repeat(2, max-content); }
+  .actions { display: grid; grid-template-columns: repeat(2, max-content); align-self: stretch; }
+  .actions--row { margin-top: 0; }
   .field { min-height: 2.9rem; padding: .1rem 0; }
   .settings .btn { margin-top: .6rem; }
-  .stats { padding: .6rem 0; gap: .5rem 1.4rem; }
-  .report { gap: .6rem; }
+  .stats { padding: .45rem 0; gap: .4rem 1.4rem; }
+  .report { gap: .5rem; }
+  .report-score > div { flex-direction: row; align-items: baseline; gap: .7rem; }
   .report-total { font-size: var(--fs-display); }
+  .tally { line-height: 1.5; }
+}
+/* ... and wide enough to set things side by side: the report takes two rows, the switches share theirs */
+@media (max-height: 460px) and (min-width: 480px) {
+  .stats { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .settings { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 1.4rem; align-items: stretch; }
+  .field { grid-column: 1 / -1; }
+  .field--switch { grid-column: auto; }
+  /* With the auto-fire switch a touch page has one row more than a 300px-high screen holds. Packing the second
+     switch up beside the first saves it, at the price of a visual order that differs from the DOM order; a mouse
+     page has no row to save, so there the fields stay in the order the Tab key visits them. */
+  .is-touch .settings { grid-auto-flow: dense; }
+  .settings .btn { justify-self: start; align-self: end; }
+}
+/* (a narrow screen stacks the legend of the segmented row over its options; on its side there is width for one line) */
+@media (max-height: 460px) and (min-width: 480px) and (max-width: 640px) {
+  .field > legend { float: left; width: 5.6rem; margin-right: .6rem; line-height: max(2.5rem, var(--tap, 0px)); }
+}
+/* ... or so narrow that two buttons do not fit side by side */
+@media (max-height: 460px) and (max-width: 420px) {
+  .actions { display: flex; flex-flow: row wrap; }
 }
 
 @media (prefers-reduced-motion: reduce) {
   .menu, .menu.is-open, .btn, .btn::before, .combo, .toast, .pop, .wave-track i, .bar-ghost, .coach { transition-duration: .01s; transition-delay: 0s; }
   .btn:hover, .btn:active { transform: none; }
-  [data-screen="title"] .menu.is-open .spine-title, [data-screen="title"] .menu.is-open .seal,
-  [data-screen="title"] .menu.is-open .menu-main > *, [data-screen="title"] .menu.is-open .manual { animation: none; }
+  [data-screen="title"] .menu.is-open.is-intro .spine-title, [data-screen="title"] .menu.is-open.is-intro .seal,
+  [data-screen="title"] .menu.is-open.is-intro .menu-main > *, [data-screen="title"] .menu.is-open.is-intro .manual { animation: none; }
   .fx-vignette.is-critical i, .vitals.is-low .hp-icon, .ammo.is-low .ammo-mag, .chip.is-ending { animation: none; }
 }
 </style>
