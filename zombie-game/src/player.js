@@ -42,6 +42,8 @@ const BOB_ADS_DAMP = 0.65;         // fraction of the bob removed while aiming d
 const STRAFE_ROLL = 0.016;         // radians of lean at walk speed sideways
 const STRAFE_ROLL_RATE = 9;        // 1/s
 const SPRINT_FOV_RATE = 7;         // 1/s
+const NARROW_MIN_HFOV = 58;        // degrees; a narrow view (phone held upright) widens until it shows this much sideways
+const NARROW_MAX_FOV = 100;        // degrees; ...but the vertical field of view stops here, beyond it the edges stretch
 
 const LAND_DIP = 0.42;             // eye velocity gained per m/s of landing speed
 const LAND_DIP_STIFFNESS = 14;     // rad/s of the critically damped spring that brings the eye back
@@ -66,6 +68,7 @@ const DEATH_ROLL = 1.25;           // radians
 const DEATH_PITCH = 0.1;
 const DEATH_SIDE = 0.12;           // metres the head ends up toward the side it fell to
 
+const DEG2RAD = Math.PI / 180;
 const DEFAULT_START = { x: 0, z: 0, yaw: 0 };
 const NEUTRAL_INPUT = {
   moveX: 0, moveY: 0, lookX: 0, lookY: 0, sprint: false, ads: false, jumpPressed: false,
@@ -139,6 +142,9 @@ export function createPlayer(ctx) {
 
   let deathTime = 0;
   let deathSide = 1;        // +1: the body falls to its left, -1: to its right
+
+  let baseFov = cfg.fov;    // resting vertical field of view for the current aspect ratio
+  let baseFovAspect = 0;    // the aspect ratio it was worked out for
 
   // Solid colliders close enough to matter this frame (refilled every update, never reallocated).
   const near = [];
@@ -698,9 +704,18 @@ export function createPlayer(ctx) {
     camera.position.set(pos.x + Math.cos(player.yaw) * side, eyeY, pos.z - Math.sin(player.yaw) * side);
     camera.rotation.set(clamp(pitch, -VIEW_PITCH_LIMIT, VIEW_PITCH_LIMIT), yaw, roll);
 
-    let fov = cfg.fov + cfg.sprintFovAdd * sprintBlend;
+    if (camera.aspect !== baseFovAspect && camera.aspect > 0) {
+      // The configured field of view is vertical, so an upright screen would show only a sliver
+      // of the world side to side. Below the aspect ratio at which the horizontal view gets
+      // narrower than NARROW_MIN_HFOV, the vertical one grows to hold it there.
+      baseFovAspect = camera.aspect;
+      const needed = 2 * Math.atan(Math.tan(NARROW_MIN_HFOV * DEG2RAD * 0.5) / camera.aspect) / DEG2RAD;
+      baseFov = clamp(needed, cfg.fov, Math.max(cfg.fov, NARROW_MAX_FOV));
+    }
+    let fov = baseFov + cfg.sprintFovAdd * sprintBlend;
     if (ads > 0 && weapons.current && weapons.current.def && weapons.current.def.adsFov > 0) {
-      fov = lerp(fov, weapons.current.def.adsFov, ads);
+      // Sights zoom by the same ratio whatever the resting field of view is.
+      fov = lerp(fov, weapons.current.def.adsFov * baseFov / cfg.fov, ads);
     }
     if (camera.fov !== fov) {
       camera.fov = fov;
@@ -726,6 +741,11 @@ export function createPlayer(ctx) {
   });
   events.on('player:hurt', (e) => {
     if (e && e.amount > 0) addTrauma(clamp(0.3 + e.amount * 0.015, 0.3, 0.75));
+  });
+  // A paused game does not step the player, yet the frame behind the menu is still drawn: a
+  // screen turned over meanwhile gets its field of view here.
+  events.on('resize', () => {
+    if (ctx.state && ctx.state.mode === 'paused') placeCamera();
   });
 
   reset();

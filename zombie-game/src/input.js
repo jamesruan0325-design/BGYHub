@@ -30,8 +30,21 @@ const STICK_DEADZONE = 0.14;
 const STICK_SPRINT = 0.9;          // deflection past which the stick sprints
 const STICK_TRAVEL = 0.8;          // knob travel in button units
 const STICK_BASE_RADIUS = 1.1;     // base radius in button units (matches the stylesheet)
-const AUTO_FIRE_RANGE = 60;
+const AUTO_FIRE_RANGE = 60;        // metres; auto-fire and aim help reach no further (some weapons less, see assistRange)
 const AUTO_FIRE_HOLD = 0.12;       // seconds the trigger stays down after the target slips off the crosshair
+const AUTO_FIRE_CONE_WIDE = 2;     // a bloomed cone wider than this many target half-widths rests the trigger...
+const AUTO_FIRE_CONE_TIGHT = 1;    // ...until it is back to this many (or has no bloom left)
+const AIM_FRICTION = 0.45;         // share of the look speed taken off a slow drag while the crosshair is at a zombie
+const AIM_CHEST = 0.7;             // where the pitch pull aims: this far up the body cylinder
+const AIM_PULL_REACH = 0.6;        // the pull helps while the crosshair passes within this many body heights of that point
+const AIM_PULL_RATE = 0.6;         // rad/s
+const AIM_PULL_REST = 0.4;         // seconds the pull stays off after the thumb steered up or down itself
+const AIM_STEER_SLOPE = 0.5;       // a drag this steep (vertical over sideways travel) is such steering whichever way it goes
+const AIM_THUMB_PLAY = 0.45;       // px up and down from where a thumb rests that are a hand not keeping still, not steering;
+                                   // both ways together stay under one pixel, so a move of a whole one always counts
+const AIM_STILL = 0.001;           // the view has not moved up or down while its aim direction's y stays within this
+const AIM_AWAY_MAX = 1;            // seconds the pull waits for a zombie that swayed away from where the thumb aimed
+const MOUSE_ID = 'mouse';          // stands in for a touch identifier (those are numbers)
 
 /** Keys that are held (movement, sprint). Two keys can drive the same direction. */
 const HELD_CODES = [
@@ -156,9 +169,10 @@ function edgePush(n, zone) {
  * Held values live on the returned pad; one-shot presses and look deltas go into `raw`.
  * One dispatcher on the layer routes every touch by identifier, and each handler is idempotent
  * per touch, because browsers repeat a moving touch in the events of every touched target.
+ * `nearTarget` is written by the owner once per frame: the crosshair is at a zombie (aim friction).
  */
 function createTouchControls(root, raw) {
-  const pad = { moveX: 0, moveY: 0, sprint: false, fire: false, setVisible, layout, releaseAll };
+  const pad = { moveX: 0, moveY: 0, sprint: false, fire: false, nearTarget: false, setVisible, layout, releaseAll };
 
   const layer = document.createElement('div');
   layer.className = 'tc-layer';
@@ -171,10 +185,10 @@ function createTouchControls(root, raw) {
     (parent || layer).appendChild(el);
     return el;
   }
-  function addButton(role, label) {
+  function addButton(role, label, name) {
     const el = addPart(`tc-btn tc-${role}`, role);
     el.setAttribute('role', 'button');
-    el.setAttribute('aria-label', label);
+    el.setAttribute('aria-label', name || label);
     const icon = `<svg viewBox="0 0 24 24" aria-hidden="true">${ICONS[role]}</svg>`;
     el.innerHTML = role === 'pause' ? `<i>${icon}</i>` : `${icon}<span>${label}</span>`;
     return el;
@@ -190,7 +204,7 @@ function createTouchControls(root, raw) {
     { role: 'jump', el: addButton('jump', '跳跃'), id: null },
     { role: 'reload', el: addButton('reload', '换弹'), id: null },
     { role: 'grenade', el: addButton('grenade', '手雷'), id: null },
-    { role: 'swap', el: addButton('swap', '切枪'), id: null },
+    { role: 'swap', el: addButton('swap', '武器', '切换武器'), id: null },
     { role: 'pause', el: addButton('pause', '暂停'), id: null },
   ];
   root.appendChild(layer);
@@ -202,7 +216,10 @@ function createTouchControls(root, raw) {
   let originX = 0;        // stick centre, layer-local px
   let originY = 0;
   const lookDrag = { id: null, x: 0, y: 0, t: 0 };
+  const lookSpare = { id: null, x: 0, y: 0, t: 0 };   // the look finger before the current one, while it stays down
   const fireDrag = { id: null, x: 0, y: 0, t: 0 };
+  const mouseTouch = { identifier: MOUSE_ID, target: null, clientX: 0, clientY: 0 };
+  let mouseHeld = false;
 
   /** Re-measure after a resize/rotation: button unit and the layer's offset in the viewport. */
   function layout() {
@@ -276,19 +293,44 @@ function createTouchControls(root, raw) {
     drag.t = stamp;
   }
 
-  /** Look drag: 1:1 when slow, up to TOUCH_ACCEL_GAIN faster for flicks. */
+  /** Look drag: 1:1 when slow, up to TOUCH_ACCEL_GAIN faster for flicks, held back at a target. */
   function dragMove(drag, t, stamp) {
     const dx = t.clientX - drag.x;
     const dy = t.clientY - drag.y;
     if (dx === 0 && dy === 0) return;
     const speed = Math.hypot(dx, dy) * 1000 / Math.max(4, stamp - drag.t);
     const boost = clamp((speed - TOUCH_ACCEL_FROM) / TOUCH_ACCEL_SPAN, 0, 1);
-    const gain = TOUCH_RAD_PER_PX * (1 + TOUCH_ACCEL_GAIN * boost);
+    // Aim friction is for careful drags only. It fades out over the upper half of the unboosted
+    // speeds, so the gain has no step in it and turning away through a crowd is never held back.
+    const friction = pad.nearTarget ? AIM_FRICTION * clamp(2 - 2 * speed / TOUCH_ACCEL_FROM, 0, 1) : 0;
+    const gain = TOUCH_RAD_PER_PX * (1 + TOUCH_ACCEL_GAIN * boost) * (1 - friction);
     raw.lookX += dx * gain;
     raw.lookY += dy * gain;
+    raw.thumbY += dy;
     drag.x = t.clientX;
     drag.y = t.clientY;
     drag.t = stamp;
+  }
+
+  /** The newest finger in the look zone steers; the one it replaces waits as the spare. */
+  function lookStart(t, stamp) {
+    if (t.identifier === lookDrag.id || t.identifier === lookSpare.id) return;
+    if (lookDrag.id !== null) {
+      lookSpare.id = lookDrag.id;
+      lookSpare.x = lookDrag.x;
+      lookSpare.y = lookDrag.y;
+      lookSpare.t = lookDrag.t;
+    }
+    dragStart(lookDrag, t, stamp);
+  }
+
+  /** The steering finger lifted: a spare still on the glass carries on from where it is now. */
+  function lookEnd() {
+    lookDrag.id = lookSpare.id;
+    lookDrag.x = lookSpare.x;
+    lookDrag.y = lookSpare.y;
+    lookDrag.t = lookSpare.t;
+    lookSpare.id = null;
   }
 
   function fireEnd() {
@@ -302,53 +344,100 @@ function createTouchControls(root, raw) {
     return el ? el.dataset.tc : '';
   }
 
-  function onStart(e) {
-    e.preventDefault();
-    for (let i = 0; i < e.changedTouches.length; i++) {
-      const t = e.changedTouches[i];
-      const role = roleOf(t.target);
-      if (role === 'move') {
-        if (stickId === null) stickStart(t);
-      } else if (role === 'look') {
-        if (lookDrag.id === null) dragStart(lookDrag, t, e.timeStamp);
-      } else if (role === 'fire') {
-        if (fireDrag.id !== null) continue;
-        dragStart(fireDrag, t, e.timeStamp);
-        pad.fire = true;
-        raw.firePulse = true;
-        fireButton.classList.add('is-down');
-      } else {
-        for (let k = 0; k < taps.length; k++) {
-          const tap = taps[k];
-          if (tap.role !== role || tap.id === t.identifier) continue;
-          tap.id = t.identifier;
-          tap.el.classList.add('is-down');
-          if (role === 'swap') raw.switchDelta = 1;
-          else raw[role] = true;
-        }
+  /** A finger (or the mouse, see below) went down on the control under it. */
+  function touchDown(t, stamp) {
+    const role = roleOf(t.target);
+    if (role === 'move') {
+      if (stickId === null) stickStart(t);
+    } else if (role === 'look') {
+      lookStart(t, stamp);
+    } else if (role === 'fire') {
+      if (fireDrag.id !== null) return;
+      dragStart(fireDrag, t, stamp);
+      pad.fire = true;
+      raw.firePulse = true;
+      fireButton.classList.add('is-down');
+    } else {
+      for (let k = 0; k < taps.length; k++) {
+        const tap = taps[k];
+        if (tap.role !== role || tap.id === t.identifier) continue;
+        tap.id = t.identifier;
+        tap.el.classList.add('is-down');
+        if (role === 'swap') raw.switchDelta = 1;
+        else raw[role] = true;
       }
     }
   }
 
+  function touchMove(t, stamp) {
+    const id = t.identifier;
+    if (id === stickId) stickMove(t);
+    else if (id === lookDrag.id) dragMove(lookDrag, t, stamp);
+    else if (id === lookSpare.id) dragStart(lookSpare, t, stamp);   // only keeps track of where it is
+    else if (id === fireDrag.id) dragMove(fireDrag, t, stamp);
+  }
+
+  function touchUp(id) {
+    if (id === stickId) stickEnd();
+    else if (id === lookDrag.id) lookEnd();
+    else if (id === lookSpare.id) lookSpare.id = null;
+    else if (id === fireDrag.id) fireEnd();
+    else releaseTap(id);
+  }
+
+  function onStart(e) {
+    e.preventDefault();
+    for (let i = 0; i < e.changedTouches.length; i++) touchDown(e.changedTouches[i], e.timeStamp);
+  }
+
   function onMove(e) {
     e.preventDefault();
-    for (let i = 0; i < e.changedTouches.length; i++) {
-      const t = e.changedTouches[i];
-      if (t.identifier === stickId) stickMove(t);
-      else if (t.identifier === lookDrag.id) dragMove(lookDrag, t, e.timeStamp);
-      else if (t.identifier === fireDrag.id) dragMove(fireDrag, t, e.timeStamp);
-    }
+    for (let i = 0; i < e.changedTouches.length; i++) touchMove(e.changedTouches[i], e.timeStamp);
   }
 
   function onEnd(e) {
     e.preventDefault();
-    for (let i = 0; i < e.changedTouches.length; i++) {
-      const id = e.changedTouches[i].identifier;
-      if (id === stickId) stickEnd();
-      else if (id === lookDrag.id) lookDrag.id = null;
-      else if (id === fireDrag.id) fireEnd();
-      else releaseTap(id);
+    for (let i = 0; i < e.changedTouches.length; i++) touchUp(e.changedTouches[i].identifier);
+  }
+
+  // A mouse on a device that plays with touch controls (a tablet with a trackpad, a convertible
+  // laptop) works them like one more finger: press a button, press and drag to look or to move.
+  // Fingers raise pointer events as well, under their own pointer type: those are left to the
+  // touch handlers above.
+  function asTouch(e) {
+    mouseTouch.target = e.target;
+    mouseTouch.clientX = e.clientX;
+    mouseTouch.clientY = e.clientY;
+    return mouseTouch;
+  }
+
+  function onPointerDown(e) {
+    if (e.pointerType !== 'mouse' || e.button !== 0 || mouseHeld) return;
+    mouseHeld = true;
+    touchDown(asTouch(e), e.timeStamp);
+  }
+
+  /**
+   * Also the left button going down or up while another button is held: a browser sends
+   * pointerdown and pointerup for the first button down and the last one up only, and reports
+   * every change in between as a move.
+   */
+  function onPointerMove(e) {
+    if (e.pointerType !== 'mouse') return;
+    const left = (e.buttons & 1) !== 0;
+    if (!mouseHeld) {
+      if (left && e.button === 0 && layer.contains(e.target)) onPointerDown(e);
+    } else if (left) {
+      touchMove(asTouch(e), e.timeStamp);
+    } else {
+      onPointerUp(e);
     }
+  }
+
+  function onPointerUp(e) {
+    if (!mouseHeld || e.pointerType !== 'mouse') return;
+    mouseHeld = false;
+    touchUp(MOUSE_ID);
   }
 
   function releaseTap(id) {
@@ -363,6 +452,8 @@ function createTouchControls(root, raw) {
   function releaseAll() {
     if (stickId !== null) stickEnd();
     lookDrag.id = null;
+    lookSpare.id = null;
+    mouseHeld = false;
     fireEnd();
     for (let k = 0; k < taps.length; k++) {
       taps[k].id = null;
@@ -382,6 +473,11 @@ function createTouchControls(root, raw) {
   layer.addEventListener('touchmove', onMove, opts);
   layer.addEventListener('touchend', onEnd, opts);
   layer.addEventListener('touchcancel', onEnd, opts);
+  // The mouse may leave the layer, or the frame, with the button down: follow it on the window.
+  layer.addEventListener('pointerdown', onPointerDown);
+  window.addEventListener('pointermove', onPointerMove);
+  window.addEventListener('pointerup', onPointerUp);
+  window.addEventListener('pointercancel', onPointerUp);
 
   layout();
   return pad;
@@ -407,11 +503,12 @@ export function createInput(ctx) {
 
   /**
    * What the DOM reported since the last update(): look in radians (before sensitivity), one-shots.
-   * `firePulse` remembers a trigger press until it has been sampled, so a click or tap that is over
-   * before the next frame still fires.
+   * `thumbY` is how far the looking thumb itself went down the glass, in px. `firePulse` remembers
+   * a trigger press until it has been sampled, so a click or tap that is over before the next
+   * frame still fires.
    */
   const raw = {
-    lookX: 0, lookY: 0,
+    lookX: 0, lookY: 0, thumbY: 0,
     jump: false, reload: false, grenade: false, pause: false, firePulse: false,
     switchTo: null, switchDelta: 0,
   };
@@ -454,8 +551,19 @@ export function createInput(ctx) {
   let hint = null;              // the hint element while it is on screen
 
   let autoFireHold = 0;
+  let autoFireSettle = false;   // auto-fire is waiting for the cone to close again
+  let aimNear = false;          // touch: the crosshair is lined up with a zombie and passes close to it
+  let aimLatch = false;         // ...and its pitch is being eased onto that zombie's chest
+  let aimRest = 0;              // seconds that pull still stays off after the thumb steered the pitch
+  let aimThumbPlay = 0;         // px: where the thumb is within its play, in view terms (down +)
+  let aimThumbDir = 0;          // which way the thumb last steered the view out of that play: 1 down, -1 up...
+  let aimThumbRest = 0;         // ...and the seconds the pull may still not go against that
+  let aimHeld = null;           // the zombie the thumb last steered the crosshair onto...
+  let aimHeldY = 0;             // ...the y of the aim direction it left it at...
+  let aimAway = 0;              // ...and the seconds that zombie has now been out from under it
   const eye = new THREE.Vector3();
   const aim = new THREE.Vector3();
+  const toward = new THREE.Vector3();
 
   injectStyle();
   const root = findRoot(canvas);
@@ -477,7 +585,7 @@ export function createInput(ctx) {
   }
 
   function clearRaw() {
-    raw.lookX = 0; raw.lookY = 0;
+    raw.lookX = 0; raw.lookY = 0; raw.thumbY = 0;
     raw.jump = false; raw.reload = false; raw.grenade = false; raw.pause = false; raw.firePulse = false;
     raw.switchTo = null; raw.switchDelta = 0;
   }
@@ -497,6 +605,14 @@ export function createInput(ctx) {
     edgeArmed = false;
     exitHold = 0;
     autoFireHold = 0;
+    autoFireSettle = false;
+    aimNear = false;
+    aimLatch = false;
+    aimRest = 0;
+    aimThumbPlay = 0;
+    aimThumbRest = 0;
+    aimHeld = null;
+    if (pad) pad.nearTarget = false;
     wheelAcc = 0;
     wheelSmooth = false;
     wheelLatch = 0;
@@ -658,15 +774,17 @@ export function createInput(ctx) {
     if (!enabled) return;
     e.preventDefault();
     if (e.ctrlKey) return;              // pinch-zoom gesture on trackpads
-    const scale = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? 100 : 1;
-    const delta = e.deltaY * scale;
-    if (!delta) return;
-    const dir = delta > 0 ? 1 : -1;
+    // Every event keeps its gesture alive, also one without vertical travel (a swipe drifting
+    // sideways for a moment): the rest of that swipe must not count as a new one.
     if (e.timeStamp - wheelEventMs >= WHEEL_GESTURE_GAP_MS) {
       wheelSmooth = false;
       wheelLatch = 0;
     }
     wheelEventMs = e.timeStamp;
+    const scale = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? 100 : 1;
+    const delta = e.deltaY * scale;
+    if (!delta) return;
+    const dir = delta > 0 ? 1 : -1;
     // A notched wheel steps once per notch. A trackpad swipe is one long stream of small deltas
     // with inertia behind it; it steps once, then again only for a new swipe or a reversal.
     if (e.deltaMode !== 1 && Math.abs(delta) < WHEEL_SMOOTH_DELTA) wheelSmooth = true;
@@ -792,21 +910,152 @@ export function createInput(ctx) {
 
   // ---- per-frame ------------------------------------------------------------------------------
 
-  /** Touch auto-fire: is a zombie under the crosshair, with nothing solid in front of it? */
-  function crosshairOnZombie() {
+  /**
+   * How far touch auto-fire and aim help reach with a weapon: to the middle of its damage falloff,
+   * where a hit still pays for the round, and never beyond AUTO_FIRE_RANGE.
+   */
+  function assistRange(weapon) {
+    const def = weapon && weapon.def;
+    if (!def || !(def.range > 0)) return AUTO_FIRE_RANGE;
+    const reach = def.falloffEnd > def.falloffStart ? 0.5 * (def.falloffStart + def.falloffEnd) : def.range;
+    return Math.min(AUTO_FIRE_RANGE, def.range, reach);
+  }
+
+  /** Is there something solid on the way from the eye along the unit vector `dir`, closer than `dist`? */
+  function blocked(dir, dist) {
+    const world = ctx.world;
+    const wall = world && typeof world.raycast === 'function' ? world.raycast(eye, dir, dist) : null;
+    return !!wall && wall.dist < dist;
+  }
+
+  /**
+   * Touch only, once per frame: auto-fire, aim friction and the pitch pull all follow from what the
+   * crosshair is on or passing. Sets `autoFireHold` and `pad.nearTarget`; returns the pull as a
+   * look-down delta in radians. Only the on-screen controls are helped: with a locked pointer or
+   * a free cursor the mouse aims on its own and this is never called.
+   */
+  function updateAimHelp(dt) {
     const player = ctx.player;
     const zombies = ctx.zombies;
-    if (!player || !player.alive || !zombies || typeof zombies.raycast !== 'function') return false;
+    if (!player || !player.alive || !zombies || typeof zombies.raycast !== 'function') {
+      autoFireHold = 0;
+      aimNear = false;
+      aimLatch = false;
+      aimHeld = null;
+      pad.nearTarget = false;
+      return 0;
+    }
     player.getEyePosition(eye);
     player.getAimDirection(aim);
-    const weapon = ctx.weapons && ctx.weapons.current;
-    const range = weapon && weapon.def && weapon.def.range > 0 ? Math.min(AUTO_FIRE_RANGE, weapon.def.range) : AUTO_FIRE_RANGE;
+    const weapons = ctx.weapons;
+    const weapon = weapons && weapons.current;
+    const range = assistRange(weapon);
+
+    let onZombie = false;
     const hit = zombies.raycast(eye, aim, range);
-    if (!hit) return false;
-    const dist = hit.dist;
-    const world = ctx.world;
-    const wall = world && typeof world.raycast === 'function' ? world.raycast(eye, aim, dist) : null;
-    return !wall || wall.dist >= dist;
+    if (hit) {
+      const dist = hit.dist;              // the result is scratch: read it before the next ray cast
+      const zombie = hit.zombie;
+      const radius = zombie.radius;
+      if (!blocked(aim, dist)) {
+        onZombie = true;
+        // Where the thumb has just steered the pitch to is where the player wants it (see pitchPull).
+        if (aimRest > 0) {
+          aimHeld = zombie;
+          aimHeldY = aim.y;
+          aimAway = 0;
+        } else if (zombie === aimHeld && Math.abs(aim.y - aimHeldY) < AIM_STILL) {
+          aimAway = 0;
+        } else {
+          aimHeld = null;
+        }
+        // Holding the trigger makes the cone bloom. Once it is clearly wider than the target the
+        // trigger rests until the cone has closed again, so at range a wasteful spray becomes
+        // short bursts. A cone that is wide without bloom (pellets, walking) gains nothing from
+        // waiting and fires as it is.
+        const cone = weapon && weapon.bloom > 0 && typeof weapons.getSpread === 'function'
+          ? weapons.getSpread() * dist / radius : 0;
+        if (cone <= AUTO_FIRE_CONE_TIGHT) autoFireSettle = false;
+        else if (cone > AUTO_FIRE_CONE_WIDE) autoFireSettle = true;
+      }
+    }
+    if (ctx.settings.autoFire === false || (onZombie && autoFireSettle)) autoFireHold = 0;
+    else if (onZombie) autoFireHold = AUTO_FIRE_HOLD;
+    else if (autoFireHold > 0) autoFireHold -= dt;
+
+    const pull = pitchPull(dt, range, onZombie);
+    pad.nearTarget = onZombie || aimNear;
+    return pull;
+  }
+
+  /**
+   * The pitch half of the touch aim help. A thumb sweeps sideways and leaves the pitch where it
+   * is, so the crosshair often passes just over a zombie it is lined up with (a runner's lowered
+   * head, recoil climb). The pitch is then eased onto that zombie's chest. The yaw is never
+   * touched, and nothing happens while the crosshair rests on a zombie (a head the thumb picked
+   * stays picked) or while the thumb steers the pitch itself. Expects `eye` and `aim` to be current.
+   */
+  function pitchPull(dt, range, onZombie) {
+    aimNear = false;
+    const list = ctx.zombies.list;
+    const flat = Math.hypot(aim.x, aim.z);
+    if (!list || flat < 0.2) {            // looking almost straight up or down: no sideways aim to speak of
+      aimLatch = false;
+      return 0;
+    }
+    // The nearest zombie whose body the crosshair's vertical line crosses.
+    let target = null;
+    let reach = range;
+    for (let i = 0; i < list.length; i++) {
+      const z = list[i];
+      if (!z || !z.alive || z.state === 'rising') continue;    // still climbing out: mostly underground
+      const dx = z.pos.x - eye.x;
+      const dz = z.pos.z - eye.z;
+      const along = (dx * aim.x + dz * aim.z) / flat;
+      if (along <= z.radius || along >= reach) continue;
+      if (Math.abs(dx * aim.z - dz * aim.x) > z.radius * flat) continue;
+      target = z;
+      reach = along;
+    }
+    if (!target) {
+      aimLatch = false;
+      return 0;
+    }
+    // The resting pitch, without the recoil kick that settles by itself: where the aim comes to
+    // rest is what gets corrected.
+    const pitch = ctx.player.pitch;
+    const chestY = target.pos.y + AIM_CHEST * (target.height - 2 * (target.def ? target.def.headRadius : 0));
+    if (Math.abs(eye.y + Math.tan(pitch) * reach - chestY) > AIM_PULL_REACH * target.height) {
+      aimLatch = false;
+      return 0;
+    }
+    toward.set(target.pos.x - eye.x, chestY - eye.y, target.pos.z - eye.z);
+    const dist = toward.length();
+    if (blocked(toward.multiplyScalar(1 / dist), dist)) {
+      aimLatch = false;
+      return 0;
+    }
+    aimNear = true;
+    const error = Math.atan2(chestY - eye.y, reach) - pitch;
+    // However shallow the drag, a thumb that is taking the view away from the chest is steering
+    // as well: the pull would only undo what it does.
+    if (aimThumbRest > 0 && (aimThumbDir > 0) === (error > 0)) aimRest = Math.max(aimRest, aimThumbRest);
+    if (aimRest > 0) {
+      aimLatch = false;
+      return 0;
+    }
+    // The pull starts on a miss and then runs on to the chest: stopping at the first hit would
+    // leave the crosshair on the rim of the body, where half the cone still goes past. A view
+    // the thumb steered onto this zombie and that has not moved up or down since did not miss,
+    // though: the zombie swayed out from under it, and the pull waits a moment for it to sway back.
+    if (!onZombie) {
+      if (target === aimHeld && aimAway < AIM_AWAY_MAX && Math.abs(aim.y - aimHeldY) < AIM_STILL) aimAway += dt;
+      else aimLatch = true;
+    }
+    if (!aimLatch) return 0;
+    const step = Math.min(Math.abs(error), AIM_PULL_RATE * dt);
+    if (step >= Math.abs(error)) aimLatch = false;
+    return error > 0 ? -step : step;
   }
 
   /** Start of frame: fold everything recorded since the last frame into `state`. */
@@ -822,13 +1071,36 @@ export function createInput(ctx) {
     let fire = mouseFire || raw.firePulse;
     let pushX = 0;
     let pushY = 0;
+    let pull = 0;
+    const sensitivity = +ctx.settings.sensitivity;
+    const sens = sensitivity > 0 ? sensitivity : 1;
+    const flip = ctx.settings.invertY ? -1 : 1;
 
     if (pad) {
       mx += pad.moveX;
       my += pad.moveY;
       sprint = sprint || pad.sprint;
-      if (ctx.settings.autoFire !== false && crosshairOnZombie()) autoFireHold = AUTO_FIRE_HOLD;
-      else if (autoFireHold > 0) autoFireHold -= dt;
+      // A thumb on the glass is never perfectly still. Its travel up or down is steering once it
+      // leaves the play of a resting hand; from the end of the play every bit further the same way
+      // counts at once, however slowly it comes. Which way it went is kept: the pull never works
+      // against it (see pitchPull).
+      let steered = false;
+      if (raw.thumbY !== 0) {
+        aimThumbPlay += raw.thumbY * flip;
+        if (Math.abs(aimThumbPlay) > AIM_THUMB_PLAY) {
+          aimThumbDir = aimThumbPlay > 0 ? 1 : -1;
+          aimThumbPlay = aimThumbDir * AIM_THUMB_PLAY;
+          aimThumbRest = AIM_PULL_REST;
+          steered = true;
+        }
+      }
+      if (!steered && aimThumbRest > 0) aimThumbRest -= dt;
+      // Steering that is more than a sideways sweep is the thumb setting the pitch: the pull keeps out.
+      if (steered && Math.abs(raw.lookY) >= AIM_STEER_SLOPE * Math.abs(raw.lookX)) aimRest = AIM_PULL_REST;
+      else if (aimRest > 0) aimRest -= dt;
+      pull = updateAimHelp(dt);
+      // Inside the play the thumb still moves the view a little, and where it left the aim with it.
+      if (aimHeld && !steered && raw.lookY !== 0) aimHeldY -= raw.lookY * sens * flip * Math.hypot(aim.x, aim.z);
       fire = fire || pad.fire || autoFireHold > 0;
     } else if (!locked) {
       if (!hintShown && !lockPending && !exitPending) showFallbackHint();
@@ -836,7 +1108,10 @@ export function createInput(ctx) {
         if (edgeArmed) {
           // Resting the cursor in an edge zone keeps turning, faster toward the very edge. The
           // cursor only travels as far as the frame, so this is what reaches the rest of the range.
-          pushX = edgePush(cursorNX, EDGE_ZONE) * EDGE_TURN_RATE * dt;
+          // A lowered sensitivity leaves the turn alone, or the only way to turn right round would
+          // crawl. A raised one speeds it up, but only by its square root: the turn is stopped by
+          // eye, and in proportion it would run past the mark by far more than pulling back undoes.
+          pushX = edgePush(cursorNX, EDGE_ZONE) * EDGE_TURN_RATE * Math.sqrt(Math.max(1, sens)) * dt;
           pushY = edgePush(cursorNY, EDGE_PITCH_ZONE) * EDGE_PITCH_RATE * dt;
         }
       } else if (exitHold > 0) {
@@ -853,11 +1128,10 @@ export function createInput(ctx) {
     state.fire = fire;
     state.ads = mouseAds;
 
-    const sensitivity = +ctx.settings.sensitivity;
-    const sens = sensitivity > 0 ? sensitivity : 1;
-    // The edge push is a turn rate, not hand movement: the sensitivity setting must not slow it down.
+    // The edge push is a turn rate that has taken what it wants from the sensitivity setting.
+    // The pull is a correction in world terms: neither the sensitivity nor an inverted axis applies.
     state.lookX = raw.lookX * sens + pushX;
-    state.lookY = (raw.lookY * sens + pushY) * (ctx.settings.invertY ? -1 : 1);
+    state.lookY = (raw.lookY * sens + pushY) * flip + pull;
 
     state.jumpPressed = raw.jump;
     state.reloadPressed = raw.reload;
