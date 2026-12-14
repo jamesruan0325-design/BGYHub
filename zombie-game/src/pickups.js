@@ -529,22 +529,29 @@ export function createPickups(ctx) {
     });
   }
 
-  // Shader warm-up: one throwaway object per material variant, drawn once out of sight, so
-  // nothing has to compile when the first drop appears in the middle of a fight.
-  function prime(object) {
-    object.position.y = -20;                     // under the ground
-    object.scale.setScalar(0.01);
-    object.frustumCulled = false;
-    object.onAfterRender = () => ctx.scene.remove(object);
-    ctx.scene.add(object);
+  // One hidden sample of every model and of every material. The game's shader warm-up shows all
+  // hidden objects for one throwaway frame, so nothing is left to compile or to upload when a
+  // drop or a crate first appears in the middle of a fight, nor after the renderer has changed
+  // its set-up (shadows switched off, a restored context).
+  const samples = new THREE.Group();
+  samples.visible = false;
+  samples.position.y = -20;                      // under the ground
+  samples.scale.setScalar(0.01);
+  for (const kind of LOOT_KINDS) {
+    const look = assets.loot[kind];
+    samples.add(
+      new THREE.Mesh(look.lit, assets.litMaterial), new THREE.Mesh(look.glow, assets.glowMaterial),
+      new THREE.Mesh(assets.flat, look.disc), new THREE.Mesh(assets.upright, look.shaft), new THREE.Sprite(look.halo),
+    );
   }
-  prime(new THREE.Mesh(firstLook.lit, assets.litMaterial));
-  prime(new THREE.Mesh(firstLook.glow, assets.glowMaterial));
-  prime(new THREE.Mesh(assets.flat, firstLook.disc));
-  prime(new THREE.Mesh(assets.flat, firstLook.shaft));
-  prime(new THREE.Sprite(firstLook.halo));
-  prime(new THREE.Mesh(assets.flat, firstCrate.accent));
-  prime(new THREE.Mesh(assets.flat, firstCrate.stencil));
+  for (const key in assets.crate.kinds) {
+    const look = assets.crate.kinds[key];
+    samples.add(
+      new THREE.Mesh(assets.crate.accent, look.accent), new THREE.Mesh(assets.crate.stencil, look.stencil),
+      new THREE.Mesh(assets.flat, look.ring), new THREE.Mesh(assets.upright, look.beacon), new THREE.Sprite(look.halo),
+    );
+  }
+  ctx.scene.add(samples);
 
   function removeFromList(record) {
     const i = list.indexOf(record);

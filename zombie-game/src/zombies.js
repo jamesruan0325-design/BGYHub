@@ -12,7 +12,7 @@
 import * as THREE from 'three';
 import {
   TAU, clamp, clamp01, damp, smoothstep, angleDelta, wrapAngle,
-  explosionFalloff, raySphere, rayCylinderY, rayAABB, resolveCircleAABB,
+  explosionFalloff, blastCoverHeight, blastSheltered, raySphere, rayCylinderY, rayAABB, resolveCircleAABB,
 } from './mathutil.js';
 
 const HALF_PI = Math.PI / 2;
@@ -42,6 +42,14 @@ const PERSONAL_SPACE_RATE = 6;    // 1/s
 const KNOCK_DECAY = 6;
 const KNOCK_MAX = 7;
 const FLASH_TIME = 0.12;
+// A hit turns the whole body white, and a body close up fills much of the picture, so rapid fire
+// must not make it strobe. Bullets flash a body at most once per FLASH_REST: on the very rounds
+// whose muzzle light flashes, which is rationed in the same way (MUZZLE_REFLASH in effects.js,
+// the same number), so that the two together flash no more often than either alone. A round
+// fired sooner leaves a faint glow on the body it hits, steady for as long as the hits keep coming.
+const FLASH_REST = 0.34;
+const FLASH_GLOW = 0.2;           // flash level of that glow: too faint to be a flash itself, even by muzzle light
+const FLASH_GLOW_HOLD = 0.16;     // s the glow outlasts a hit (longer than the pistol's and the rifle's cycle)
 const GROAN_RANGE = 30;
 const GROAN_TIME = 0.9;
 const SPITTER_HOLD_RANGE = 11;    // spitters with a clear view stop advancing inside this range
@@ -53,6 +61,7 @@ const CHUNK_GRAVITY = 17;
 const FALL_TIME = 0.6;
 const SINK_TIME = 2;
 const EXPLODER_CHAIN_DELAY = 0.14; // exploders killed by a blast go off a beat later
+const EXPLODER_SCRAPS = 12;       // loose pieces thrown in place of an exploder's burst belly and shoulders
 const STUCK_WINDOW = 1;           // seconds per progress sample
 const STUCK_SIDESTEP_AFTER = 2;   // samples without progress before trying to go around
 const STUCK_FLIP_AFTER = 4;       // ...before trying the other side
@@ -65,6 +74,8 @@ const BESIDE_MARGIN = 1;          // m beyond its attack range within which a zo
 const WAY_TURNED = 0.5;           // cosine of the turn from which the way to its prey counts as swung round
 const BARREL_SLIP = 0.5;          // share of a stride into a drum that is turned into a slide round it
 const BARREL_HEAD_ON = 0.1;       // below this sideways share of its heading a zombie has to pick a side
+const BARREL_GIVE_UP = 0.45;      // sideways share of its heading, against the side it took, from which its stride outdoes the slide: sin(atan(BARREL_SLIP))
+const BARREL_SIDE_HOLD = 0.5;     // s a zombie remembers the side it took after it last leant on a drum
 const BOSS_SPECIAL_GAP = 1.4;     // breathing room between two boss abilities
 const SLAM_COVER_HEIGHT = 1.8;    // only cover the player cannot see over stops the slam's shockwave
 const SLAM_COVER_SPREAD = 0.35;   // m to either side that must be covered too: a post or a trunk is no shelter
@@ -225,12 +236,19 @@ const MIRROR_BONE = {
   [B_ARM_L]: B_ARM_R, [B_FORE_L]: B_FORE_R, [B_LEG_L]: B_LEG_R, [B_SHIN_L]: B_SHIN_R,
 };
 
+// The offset (0..2) and the angles about x, y and z (3..5) of the joint that setBone builds next.
+// They go through this array because numbers handed to a function of setBone's size as arguments
+// are left behind as garbage: six a joint, fourteen joints a body, every frame.
+const JOINT = new Float64Array(6);
+
 /**
- * BONES[dst] = BONES[src] * translate(ox, oy, oz) * rotY(ry) * rotX(rx) * rotZ(rz).
- * Most joints are pure hinges about X, so that case skips four of the six trig calls.
+ * BONES[dst] = BONES[src] * translate(ox, oy, oz) * rotY(ry) * rotX(rx) * rotZ(rz), the six taken
+ * from JOINT. Most joints are pure hinges about X, so that case skips four of the six trig calls.
  */
-function setBone(dst, src, ox, oy, oz, rx, ry, rz) {
+function setBone(dst, src) {
   const B = BONES;
+  const ox = JOINT[0]; const oy = JOINT[1]; const oz = JOINT[2];
+  const rx = JOINT[3]; const ry = JOINT[4]; const rz = JOINT[5];
   const cx = Math.cos(rx);
   const sx = Math.sin(rx);
   let r00 = 1; let r01 = 0; let r02 = 0;
@@ -295,7 +313,8 @@ const DARK = linear(0x2c2a2e);
 
 /** Local matrix translate * rotY * rotX * rotZ * scale as 12 floats. */
 function writeLocal(out, o, p) {
-  setBone(B_ROOT, B_IDENTITY, p[3], p[4], p[5], p[9], p[10], p[11]);
+  for (let i = 0; i < 3; i++) { JOINT[i] = p[3 + i]; JOINT[3 + i] = p[9 + i]; }
+  setBone(B_ROOT, B_IDENTITY);
   for (let c = 0; c < 3; c++) {
     const s = p[6 + c];
     out[o + c * 3] = BONES[c * 3] * s;
@@ -1042,21 +1061,35 @@ function buildBones(z) {
   const dropR = d.thigh * Math.cos(hipR) + d.shin * Math.cos(hipR - P[P_KNEE_R]);
   const hipY = (dropL > dropR ? dropL : dropR) + d.foot;
 
-  setBone(B_ROOT, B_IDENTITY, z.pos.x, z.pos.y + P[P_Y], z.pos.z, P[P_PITCH], z.yaw, P[P_ROLL]);
+  const J = JOINT;
+  J[0] = z.pos.x; J[1] = z.pos.y + P[P_Y]; J[2] = z.pos.z; J[3] = P[P_PITCH]; J[4] = z.yaw; J[5] = P[P_ROLL];
+  setBone(B_ROOT, B_IDENTITY);
   const s = z.scale;
   for (let i = 0; i < 9; i++) BONES[i] *= s;
-  setBone(B_PELVIS, B_ROOT, 0, hipY, 0, -P[P_HIP_LEAN], P[P_HIP_YAW], -P[P_HIP_ROLL]);
-  setBone(B_CHEST, B_PELVIS, 0, d.waist, 0, -P[P_LEAN], P[P_TWIST], -P[P_SWAY]);
-  setBone(B_HEAD, B_CHEST, 0, d.chest, 0, -P[P_NOD], P[P_LOOK], -P[P_TILT]);
-  setBone(B_JAW, B_HEAD, 0, d.jawY, d.jawZ, -P[P_JAW], 0, 0);
-  setBone(B_ARM_L, B_CHEST, -d.shoulderHalf, d.shoulderY, 0, P[P_ARM_L], 0, -P[P_ARM_L_OUT]);
-  setBone(B_FORE_L, B_ARM_L, 0, -d.upperArm, 0, P[P_ELBOW_L], 0, 0);
-  setBone(B_ARM_R, B_CHEST, d.shoulderHalf, d.shoulderY, 0, P[P_ARM_R], 0, P[P_ARM_R_OUT]);
-  setBone(B_FORE_R, B_ARM_R, 0, -d.upperArm, 0, P[P_ELBOW_R], 0, 0);
-  setBone(B_LEG_L, B_PELVIS, -d.hipHalf, 0, 0, hipL, 0, -P[P_LEG_L_OUT]);
-  setBone(B_SHIN_L, B_LEG_L, 0, -d.thigh, 0, -P[P_KNEE_L], 0, 0);
-  setBone(B_LEG_R, B_PELVIS, d.hipHalf, 0, 0, hipR, 0, P[P_LEG_R_OUT]);
-  setBone(B_SHIN_R, B_LEG_R, 0, -d.thigh, 0, -P[P_KNEE_R], 0, 0);
+  J[0] = 0; J[1] = hipY; J[2] = 0; J[3] = -P[P_HIP_LEAN]; J[4] = P[P_HIP_YAW]; J[5] = -P[P_HIP_ROLL];
+  setBone(B_PELVIS, B_ROOT);
+  J[0] = 0; J[1] = d.waist; J[2] = 0; J[3] = -P[P_LEAN]; J[4] = P[P_TWIST]; J[5] = -P[P_SWAY];
+  setBone(B_CHEST, B_PELVIS);
+  J[0] = 0; J[1] = d.chest; J[2] = 0; J[3] = -P[P_NOD]; J[4] = P[P_LOOK]; J[5] = -P[P_TILT];
+  setBone(B_HEAD, B_CHEST);
+  J[0] = 0; J[1] = d.jawY; J[2] = d.jawZ; J[3] = -P[P_JAW]; J[4] = 0; J[5] = 0;
+  setBone(B_JAW, B_HEAD);
+  J[0] = -d.shoulderHalf; J[1] = d.shoulderY; J[2] = 0; J[3] = P[P_ARM_L]; J[4] = 0; J[5] = -P[P_ARM_L_OUT];
+  setBone(B_ARM_L, B_CHEST);
+  J[0] = 0; J[1] = -d.upperArm; J[2] = 0; J[3] = P[P_ELBOW_L]; J[4] = 0; J[5] = 0;
+  setBone(B_FORE_L, B_ARM_L);
+  J[0] = d.shoulderHalf; J[1] = d.shoulderY; J[2] = 0; J[3] = P[P_ARM_R]; J[4] = 0; J[5] = P[P_ARM_R_OUT];
+  setBone(B_ARM_R, B_CHEST);
+  J[0] = 0; J[1] = -d.upperArm; J[2] = 0; J[3] = P[P_ELBOW_R]; J[4] = 0; J[5] = 0;
+  setBone(B_FORE_R, B_ARM_R);
+  J[0] = -d.hipHalf; J[1] = 0; J[2] = 0; J[3] = hipL; J[4] = 0; J[5] = -P[P_LEG_L_OUT];
+  setBone(B_LEG_L, B_PELVIS);
+  J[0] = 0; J[1] = -d.thigh; J[2] = 0; J[3] = -P[P_KNEE_L]; J[4] = 0; J[5] = 0;
+  setBone(B_SHIN_L, B_LEG_L);
+  J[0] = d.hipHalf; J[1] = 0; J[2] = 0; J[3] = hipR; J[4] = 0; J[5] = P[P_LEG_R_OUT];
+  setBone(B_LEG_R, B_PELVIS);
+  J[0] = 0; J[1] = -d.thigh; J[2] = 0; J[3] = -P[P_KNEE_R]; J[4] = 0; J[5] = 0;
+  setBone(B_SHIN_R, B_LEG_R);
 
   const B = BONES;
   const hy = d.neck;
@@ -1089,6 +1122,7 @@ function makeRecord() {
     speed: 0, damageMul: 1, modHp: 1, modSpeed: 1, modBossHp: 1, mass: 1, stopDist: 1, arriveDist: ARRIVE_DIST,
     stateT: 0, sub: SUB_NONE, struck: false,
     vel: 0, kvx: 0, kvz: 0, fx: 0, fz: -1, sepX: 0, sepZ: 0, blocked: false, press: 0, queue: 0, flank: 1,
+    drumSide: 0, drumHold: 0,
     prevX: 0, prevZ: 0, fwdSpeed: 0, wantMove: false,
     atkCd: 0, spitCd: 0, chargeCd: 0, slamCd: 0, specialCd: 0, summonsDone: 0, summonQueue: 0,
     los: true, losT: 0, sidestep: 0, stuckT: 0, stuckN: 0, stuckHeld: 0, stuckPush: 0, stuckX: 0, stuckZ: 0,
@@ -1097,7 +1131,7 @@ function makeRecord() {
     // animation
     animT: 0, phase: 0, move: 0, aggro: 0, sprint: 0, seedA: 0, seedB: 0,
     act: ACT_NONE, actT: 0, actWind: 1, actStrike: 0, actRecover: 0.3, actW: 0, acting: false,
-    flinch: 0, flinchX: 0, flinchZ: 0, flash: 0, groan: 0, pulse: 0, heat: 0,
+    flinch: 0, flinchX: 0, flinchZ: 0, flash: 0, flashHold: 0, shot: false, groan: 0, pulse: 0, heat: 0,
     riseT: 0, riseDepth: 0, deathT: 0, fallDir: 1, headless: false, fuse: 0,
     // hit testing
     headX: 0, headY: 0, headZ: 0, bodyTop: 0, boundR: 1,
@@ -1200,6 +1234,8 @@ export function createZombies(ctx) {
   const hitDir = new THREE.Vector3();
   const eventPos = new THREE.Vector3();
   const blastPos = new THREE.Vector3();
+  const coverFrom = new THREE.Vector3();
+  const coverRay = new THREE.Vector3();
   const camPos = new THREE.Vector3();
   const rayHit = { zombie: null, dist: 0, point: new THREE.Vector3(), headshot: false };
   const damageResult = { killed: false };   // scratch return value of damage()
@@ -1207,6 +1243,9 @@ export function createZombies(ctx) {
   let nextId = 1;
   let epoch = 0;              // bumped by reset(); loops that emit events bail out when it changes
   let radiusDepth = 0;        // > 0 while damageRadius is running (see kill())
+  let flashWait = 0;          // s until a round may flash a body again (see FLASH_REST)
+  let roundFired = false;     // a round has been fired since the last update
+  let roundFlashes = false;   // the last round fired flashes the bodies it hit
   let blastX = 0;
   let blastY = 0;
   let blastZ = 0;
@@ -1257,6 +1296,8 @@ export function createZombies(ctx) {
     activeGlobs = 0;
     activeMounds = 0;
     api.boss = null;
+    flashWait = 0;
+    roundFired = false;
     epoch += 1;
     for (let g = 0; g < GEOM_COUNT; g++) {
       meshes[g].count = 0;
@@ -1351,6 +1392,7 @@ export function createZombies(ctx) {
 
     z.blocked = false; z.press = 0; z.queue = 0;
     z.flank = rng() < 0.5 ? -1 : 1;
+    z.drumSide = 0; z.drumHold = 0;
     z.sepX = 0; z.sepZ = 0; z.fwdSpeed = 0; z.wantMove = false;
     z.atkCd = 0;
     z.spitCd = def.spit ? 1 + rng() * 2 : 0;
@@ -1366,7 +1408,7 @@ export function createZombies(ctx) {
     z.move = 0; z.aggro = 1; z.sprint = 0;
     z.seedA = Math.random() * 2 - 1;
     z.seedB = Math.random() * 2 - 1;
-    z.flinch = 0; z.flinchX = 0; z.flinchZ = 0; z.flash = 0; z.groan = 0;
+    z.flinch = 0; z.flinchX = 0; z.flinchZ = 0; z.flash = 0; z.flashHold = 0; z.shot = false; z.groan = 0;
     z.pulse = Math.random() * TAU; z.heat = 0;
     z.deathT = 0; z.fallDir = 1; z.headless = false; z.fuse = 0;
     paint(rig, z.col);
@@ -1473,8 +1515,11 @@ export function createZombies(ctx) {
     }
 
     const stop = z.stopDist;
+    // Prey within reach but behind cover cannot be hit through it: the zombie keeps coming,
+    // the way round.
+    const hidden = dist <= def.attackRange + MELEE_SLACK && playerBehindCover(z);
     wishYaw = faceYaw;
-    if (nav && dist > stop + 0.6 && !(z.los && dist < DIRECT_RANGE)) {
+    if (nav && (hidden || (dist > stop + 0.6 && !(z.los && dist < DIRECT_RANGE)))) {
       nav.sampleDir(z.pos.x, z.pos.z, navDir);
       if (navDir.x !== 0 || navDir.z !== 0) wishYaw = Math.atan2(-navDir.x, -navDir.z);
     }
@@ -1484,9 +1529,9 @@ export function createZombies(ctx) {
     z.wayNow = wishYaw;
     // Queueing behind another zombie: ease off, stop leaning on it, and try to flow around.
     z.queue = damp(z.queue, z.blocked ? 1 : 0, 8, dt);
-    if (dist > stop) {
+    if (dist > stop || hidden) {
       wishSpeed = z.speed * (1 - 0.5 * z.queue) * clamp01(1 - z.press / QUEUE_SLACK)
-        * clamp((dist - stop) / z.arriveDist, 0.12, 1);
+        * (hidden ? 1 : clamp((dist - stop) / z.arriveDist, 0.12, 1));
       wishYaw += z.flank * 0.7 * z.queue + z.sidestep;
       z.wantMove = !(z.queue > QUEUE_HELD && dist < CROWD_RANGE);
     }
@@ -1511,7 +1556,7 @@ export function createZombies(ctx) {
       }
     }
 
-    if (z.atkCd <= 0 && dist <= def.attackRange * MELEE_TRIGGER && Math.abs(angleDelta(z.yaw, faceYaw)) < MELEE_ARC && canReachUp(z)) {
+    if (!hidden && z.atkCd <= 0 && dist <= def.attackRange * MELEE_TRIGGER && Math.abs(angleDelta(z.yaw, faceYaw)) < MELEE_ARC && canReachUp(z)) {
       startMelee(z);
     }
   }
@@ -1526,7 +1571,9 @@ export function createZombies(ctx) {
         z.struck = true;
         z.atkCd = def.attackCooldown;
         if (def.explode) { detonations.push(z); return; }
-        if (hasTarget && dist <= def.attackRange + MELEE_SLACK && Math.abs(angleDelta(z.yaw, faceYaw)) < MELEE_ARC && canReachUp(z)) {
+        // Stepping behind cover during the wind-up dodges the blow, as it does the boss's slam.
+        if (hasTarget && dist <= def.attackRange + MELEE_SLACK && Math.abs(angleDelta(z.yaw, faceYaw)) < MELEE_ARC && canReachUp(z)
+          && !playerBehindCover(z)) {
           const p = ctx.player;
           p.damage(def.damage * z.damageMul, z.pos, 'melee');
           if (def.knockback && dist > 1e-3) p.knockback(dx / dist, dz / dist, def.knockback);
@@ -1566,6 +1613,11 @@ export function createZombies(ctx) {
     if (len < 1e-3) return false;
     const ux = dx / len;
     const uz = dz / len;
+    // The lines are level and short: nearly every collider is ruled out by where it stands.
+    const loX = Math.min(z.pos.x, tgtX) - SLAM_COVER_SPREAD;
+    const hiX = Math.max(z.pos.x, tgtX) + SLAM_COVER_SPREAD;
+    const loZ = Math.min(z.pos.z, tgtZ) - SLAM_COVER_SPREAD;
+    const hiZ = Math.max(z.pos.z, tgtZ) + SLAM_COVER_SPREAD;
     for (let side = -1; side <= 1; side++) {
       const ox = z.pos.x - uz * side * SLAM_COVER_SPREAD;
       const oz = z.pos.z + ux * side * SLAM_COVER_SPREAD;
@@ -1573,7 +1625,31 @@ export function createZombies(ctx) {
       for (let i = 0; i < cols.length && !blocked; i++) {
         const c = cols[i];
         if (!c.bullets || c.active === false) continue;
-        blocked = rayAABB(ox, SLAM_COVER_HEIGHT, oz, ux, 0, uz, c, len) >= 0;
+        if (c.minY > SLAM_COVER_HEIGHT || c.maxY < SLAM_COVER_HEIGHT || c.minX > hiX || c.maxX < loX || c.minZ > hiZ || c.maxZ < loZ) continue;
+        // What is left is a level line against the box's footprint: rayAABB's slab test, spelt
+        // out here because this runs every frame for each zombie within reach, and the numbers
+        // handed to rayAABB as arguments would be left behind as garbage.
+        let near = 0;
+        let far = len;
+        if (Math.abs(ux) < 1e-9) {
+          if (ox < c.minX || ox > c.maxX) continue;
+        } else {
+          const inv = 1 / ux;
+          const a = (c.minX - ox) * inv;
+          const b = (c.maxX - ox) * inv;
+          near = Math.max(near, Math.min(a, b));
+          far = Math.min(far, Math.max(a, b));
+        }
+        if (Math.abs(uz) < 1e-9) {
+          if (oz < c.minZ || oz > c.maxZ) continue;
+        } else {
+          const inv = 1 / uz;
+          const a = (c.minZ - oz) * inv;
+          const b = (c.maxZ - oz) * inv;
+          near = Math.max(near, Math.min(a, b));
+          far = Math.min(far, Math.max(a, b));
+        }
+        blocked = near <= far;
       }
       if (!blocked) return false;
     }
@@ -1717,7 +1793,7 @@ export function createZombies(ctx) {
   /** Timers, state machine, turning and the intended move of one living zombie. */
   function think(z, dt) {
     z.animT += dt;
-    if (z.flash > 0) z.flash = Math.max(0, z.flash - dt / FLASH_TIME);
+    fadeFlash(z, dt);
     z.flinch *= Math.exp(-5 * dt);
     if (z.groan > 0) z.groan -= dt;
     z.prevX = z.pos.x;
@@ -1935,10 +2011,16 @@ export function createZombies(ctx) {
     pos.z = bz + nz * min;
     const into = -(z.fx * nx + z.fz * nz);
     if (into <= 0) return;
-    // (-nz, nx) is the way round on the left of a zombie that faces the drum. It keeps going
-    // the way it is already slipping; only a head-on one falls back on its own preferred side.
+    // (-nz, nx) is the way round on the left of a zombie that faces the drum. It takes the side
+    // its heading leans to, a head-on one its own preferred side, and keeps to it for as long as
+    // it leans on the drum: the way to its prey can lead back across the middle, and a zombie
+    // that chose again there would shuffle to and fro in front of the drum. It changes sides
+    // only when its heading would carry it round the other way against the slide.
     const along = z.fz * nx - z.fx * nz;
-    const side = along > BARREL_HEAD_ON ? 1 : (along < -BARREL_HEAD_ON ? -1 : z.flank);
+    let side = z.drumSide;
+    if (side === 0 || along * side < -BARREL_GIVE_UP) side = along > BARREL_HEAD_ON ? 1 : (along < -BARREL_HEAD_ON ? -1 : z.flank);
+    z.drumSide = side;
+    z.drumHold = BARREL_SIDE_HOLD;
     const slip = side * BARREL_SLIP * into * z.vel * dt;
     pos.x -= nz * slip;
     pos.z += nx * slip;
@@ -1952,6 +2034,10 @@ export function createZombies(ctx) {
     if (!(pos.x === pos.x && pos.z === pos.z)) { pos.x = z.prevX; pos.z = z.prevZ; }   // NaN guard
     const freeX = pos.x;     // where it would stand if the world did not push back
     const freeZ = pos.z;
+    if (z.drumHold > 0) {
+      z.drumHold -= dt;
+      if (z.drumHold <= 0) z.drumSide = 0;
+    }
     let drumX = 0;           // the drums' share of that push: they turn a zombie aside, not hold it
     let drumZ = 0;
     if (world) {
@@ -2147,9 +2233,17 @@ export function createZombies(ctx) {
         const ux = stepX / len;
         const uy = stepY / len;
         const uz = stepZ / len;
+        // A step is short: nearly every box is ruled out by where it stands, before the ray test.
+        const loX = Math.min(g.x, g.x + stepX);
+        const hiX = Math.max(g.x, g.x + stepX);
+        const loY = Math.min(g.y, g.y + stepY);
+        const hiY = Math.max(g.y, g.y + stepY);
+        const loZ = Math.min(g.z, g.z + stepZ);
+        const hiZ = Math.max(g.z, g.z + stepZ);
         for (let k = 0; k < cols.length; k++) {
           const c = cols[k];
           if (!c.bullets || c.active === false) continue;
+          if (c.minX > hiX || c.maxX < loX || c.minY > hiY || c.maxY < loY || c.minZ > hiZ || c.maxZ < loZ) continue;
           const t = rayAABB(g.x, g.y, g.z, ux, uy, uz, c, len);
           if (t >= 0 && (hitT < 0 || t < hitT)) hitT = t;
         }
@@ -2235,9 +2329,12 @@ export function createZombies(ctx) {
     const rig = z.rig;
     const B = BONES;
     const L = rig.local;
+    // What swells on an exploder is what bursts: it comes apart in scraps, not as a whole ball
+    // tumbling out of the fireball in front of the camera.
+    const burst = !!z.def.explode;
     for (let i = 0; i < rig.count; i++) {
       const flags = rig.flags[i];
-      if (!(flags & F_GIB) || (z.headless && (flags & F_HEAD))) continue;
+      if (!(flags & F_GIB) || (z.headless && (flags & F_HEAD)) || (burst && (flags & F_SWELL))) continue;
       const c = takeChunk();
       const g = rig.geom[i];
       const b = rig.bone[i];
@@ -2266,9 +2363,13 @@ export function createZombies(ctx) {
       launchChunk(c, ox, oy, oz, power, z.kvx, z.kvz);
     }
     const cy = z.pos.y + z.height * 0.55;
-    for (let i = 0; i < 4; i++) {
+    const skin = C_SKIN * 3;
+    for (let i = burst ? EXPLODER_SCRAPS : 4; i > 0; i--) {
+      const flesh = burst && (i & 1) === 1;      // every other scrap of a burst body is skin
       spawnBit(G_BLOB, z.pos.x + (Math.random() - 0.5) * z.radius, cy + (Math.random() - 0.5) * 0.5, z.pos.z + (Math.random() - 0.5) * z.radius,
-        (0.09 + Math.random() * 0.08) * z.scale, GORE[0], GORE[1], GORE[2], ox, oy, oz, power, z.kvx, z.kvz);
+        ((burst ? 0.1 : 0.09) + Math.random() * (burst ? 0.1 : 0.08)) * z.scale,
+        flesh ? z.col[skin] * 0.9 : GORE[0], flesh ? z.col[skin + 1] * 0.85 : GORE[1], flesh ? z.col[skin + 2] * 0.85 : GORE[2],
+        ox, oy, oz, power, z.kvx, z.kvz);
     }
   }
 
@@ -2356,6 +2457,42 @@ export function createZombies(ctx) {
     corpses.push(z);
   }
 
+  // Every round counts, hit or miss: the muzzle light flashes either way.
+  events.on('weapon:fire', () => { roundFired = true; });
+
+  /**
+   * Once per update, before any body is faded: does the round fired since the last update flash
+   * what it hit? The wait is counted down by the same steps and in the same order as the muzzle
+   * light's in effects.js, whose update comes later in the frame, so both decide alike on every
+   * round and never drift apart.
+   */
+  function settleRound(dt) {
+    if (flashWait > 0) flashWait -= dt;
+    if (!roundFired) return;
+    roundFired = false;
+    roundFlashes = flashWait <= 0;
+    if (roundFlashes) flashWait = FLASH_REST;
+  }
+
+  /** Turns a bullet hit into a flash or a glow, then fades the flash; it rests at the glow while that is held. */
+  function fadeFlash(z, dt) {
+    if (z.shot) {
+      z.shot = false;
+      if (roundFlashes) {
+        z.flash = 1;
+      } else {
+        if (z.flash < FLASH_GLOW) z.flash = FLASH_GLOW;
+        z.flashHold = FLASH_GLOW_HOLD;
+      }
+    }
+    let floor = 0;
+    if (z.flashHold > 0) {
+      z.flashHold -= dt;
+      floor = Math.min(z.flash, FLASH_GLOW);
+    }
+    if (z.flash > floor) z.flash = Math.max(floor, z.flash - dt / FLASH_TIME);
+  }
+
   function damage(z, amount, info) {
     damageResult.killed = false;
     if (!z || !z.alive || !(amount > 0)) return damageResult;
@@ -2368,7 +2505,12 @@ export function createZombies(ctx) {
     else hitPoint.set(z.pos.x, z.pos.y + z.height * 0.55, z.pos.z);
 
     z.health -= amount;
-    z.flash = 1;
+    if (source === 'bullet') {
+      z.shot = true;            // flash or glow: the next update tells (see settleRound)
+      roundFired = true;
+    } else {
+      z.flash = 1;
+    }
     // Which way the blow pushes, in the zombie's own frame (for flinch and fall direction).
     z.flinchZ = -(hitDir.x * z.fx + hitDir.z * z.fz);
     z.flinchX = -hitDir.x * z.fz + hitDir.z * z.fx;
@@ -2416,6 +2558,9 @@ export function createZombies(ctx) {
     const px = position.x;
     const py = position.y;
     const pz = position.z;
+    // NaN where there is no world to give cover, or none can be had from this blast.
+    const world = ctx.world;
+    const coverY = world && typeof world.raycast === 'function' ? blastCoverHeight(world, px, py, pz, coverFrom, coverRay) : NaN;
     const source = (info && info.source) || 'explosion';
     const weaponId = info ? info.weaponId : undefined;
     const blow = { point: hitPoint, dir: hitDir, headshot: false, source, weaponId };
@@ -2427,13 +2572,15 @@ export function createZombies(ctx) {
       if (i >= list.length) continue;
       const z = list[i];
       // Distance to the nearest point of the body's axis, so tall bodies are judged fairly.
-      const ny = clamp(py, z.pos.y, z.pos.y + z.bodyTop + z.def.headRadius);
+      const top = z.pos.y + z.bodyTop + z.def.headRadius;
+      const ny = clamp(py, z.pos.y, top);
       const dx = z.pos.x - px;
       const dy = ny - py;
       const dz = z.pos.z - pz;
       const d = Math.sqrt(dx * dx + dy * dy + dz * dz);
       const falloff = explosionFalloff(d, radius);
       if (falloff <= 0) continue;
+      if (blastSheltered(world, px, coverY, pz, z.pos.x, z.pos.z, z.radius, (z.pos.y + top) * 0.5, top, coverFrom, coverRay)) continue;
       blastX = px; blastY = Math.min(py, z.pos.y + 0.3); blastZ = pz;
       hitPoint.set(z.pos.x, ny, z.pos.z);
       if (d > 1e-3) hitDir.set(dx / d, 0.25, dz / d).normalize();
@@ -2468,7 +2615,7 @@ export function createZombies(ctx) {
       if (c.fuse > 0) continue;
       c.deathT += dt;
       c.animT += dt;
-      if (c.flash > 0) c.flash = Math.max(0, c.flash - dt / FLASH_TIME);
+      fadeFlash(c, dt);
       c.flinch *= Math.exp(-5 * dt);
       if (c.act !== ACT_NONE) {
         c.actW = damp(c.actW, 0, 12, dt);
@@ -2791,6 +2938,7 @@ export function createZombies(ctx) {
   }
 
   function update(dt) {
+    settleRound(dt);
     if (dt > 0) simulate(dt > 0.1 ? 0.1 : dt);
     render();
   }

@@ -5,7 +5,7 @@ import { CONFIG } from './config.js';
 import { createEvents } from './events.js';
 import { createScore } from './score.js';
 import { loadJSON, saveJSON } from './storage.js';
-import { angleDelta, clamp, damp, explosionFalloff, lerp, rayAABB, smoothstep } from './mathutil.js';
+import { angleDelta, blastCoverHeight, blastSheltered, clamp, damp, explosionFalloff, lerp, rayAABB, smoothstep } from './mathutil.js';
 import { createInput } from './input.js';
 import { createWorld } from './world.js';
 import { createNav } from './nav.js';
@@ -51,8 +51,10 @@ const OVER_ELEVATION = 0.5;       // rad above the horizon, seen from the body
 const OVER_DISTANCE = 8.5;        // metres from the body, less where the world is in the way
 const OVER_MIN_DISTANCE = 0.1;
 const OVER_CLEARANCE = 0.35;      // metres kept between the camera and anything solid
-const OVER_PROBE_STEP = 0.06;     // rad from one probe ray to the next: the camera's own and two either side of it
-const OVER_PULL_RATE = 4;         // 1/s the camera closes in at; it backs off at OVER_RELEASE_RATE
+const OVER_PROBE_STEP = 0.06;     // rad from one probe ray to the next: the camera's own and OVER_PROBES either side of it
+const OVER_PROBES = 3;            // a lead of two seconds and more on the orbit, enough to close in gently
+const OVER_LEAD_SHARE = 0.5;      // the outermost probes pull by this share of what is in their way: they only start the move in
+const OVER_PULL_RATE = 2.5;       // 1/s the camera closes in at; it backs off at OVER_RELEASE_RATE
 const OVER_RELEASE_RATE = 1.2;
 const OVER_LIFT_BELOW = 4.5;      // closer than this the camera also rises, to look down past the horde
 const OVER_LIFT = 0.8;            // metres of height per metre closer
@@ -68,6 +70,7 @@ const OVER_SLANT = Math.hypot(1, Math.tan(OVER_ELEVATION) + (OVER_PIVOT_HEIGHT -
 const TEXT_BOOT_FAILED = '游戏启动失败，请刷新页面重试；若仍无法运行，请换用新版 Chrome、Edge 或 Safari。';
 const TEXT_RUN_FAILED = '游戏运行出错，请刷新页面重试。';
 const TEXT_CONTEXT_LOST = '画面中断，正在恢复…若长时间未恢复，请刷新页面重试。';
+const NOTICE_COMPACT_BELOW = 320; // CSS px of window height under which the notice plate is set smaller
 
 function showFatal(message) {
   let el = document.getElementById('fatal');
@@ -92,12 +95,18 @@ function showNotice(message) {
     el = document.createElement('div');
     el.id = 'notice';
     el.setAttribute('role', 'status');
-    el.style.cssText = 'position:fixed;top:calc(.9rem + env(safe-area-inset-top, 0px));left:50%;transform:translateX(-50%);' +
-      'width:max-content;max-width:92%;padding:.4rem 1rem;background:var(--slate, #1b2730);' +
+    el.style.cssText = 'position:fixed;left:50%;transform:translateX(-50%);' +
+      'width:max-content;max-width:92%;background:var(--slate, #1b2730);' +
       'border-left:3px solid var(--sodium, #f1a43a);color:var(--sodium, #f1a43a);font-weight:500;letter-spacing:.08em;' +
       'text-align:center;word-break:keep-all;text-wrap:balance;pointer-events:none;z-index:900';
     document.body.appendChild(el);
   }
+  // In a very short window the game-over score sits close under the top edge: there the plate is
+  // set small enough to end above it. A phone on its side has room for the full-size plate.
+  const compact = window.innerHeight < NOTICE_COMPACT_BELOW;
+  el.style.top = `calc(${compact ? '.3rem' : '.9rem'} + env(safe-area-inset-top, 0px))`;
+  el.style.padding = compact ? '.25rem .8rem' : '.4rem 1rem';
+  el.style.fontSize = compact ? '.85em' : '';
   el.textContent = message;
   el.hidden = false;
 }
@@ -232,10 +241,20 @@ function boot() {
   // ---- shared combat helper ---------------------------------------------------------------
   const tmpV = new THREE.Vector3();
   const tmpV2 = new THREE.Vector3();
+  const blastFrom = new THREE.Vector3();
+  const blastRay = new THREE.Vector3();
+
+  /** True when the world shelters the player from a blast at `centre` (see mathutil.blastSheltered). */
+  function playerSheltered(centre) {
+    const fromY = blastCoverHeight(world, centre.x, centre.y, centre.z, blastFrom, blastRay);
+    player.getEyePosition(tmpV);
+    return blastSheltered(world, centre.x, fromY, centre.z, tmpV.x, tmpV.z, player.radius,
+      tmpV.y - CONFIG.player.eyeHeight * 0.5, tmpV.y, blastFrom, blastRay);
+  }
 
   /**
    * Resolve an explosion: visuals/sound via the 'explosion' event, then damage to zombies,
-   * barrels and the player (linear falloff, see mathutil.explosionFalloff).
+   * barrels and the player (linear falloff, see mathutil.explosionFalloff; none behind cover).
    * @param {THREE.Vector3} position
    * @param {{radius:number, damage:number, source:'grenade'|'barrel'|'exploder', weaponId?:string,
    *          playerDamage?:number, zombieDamage?:number}} opts
@@ -253,7 +272,7 @@ function boot() {
       player.getEyePosition(tmpV);
       tmpV.y -= CONFIG.player.eyeHeight * 0.5;   // measure to the body centre
       const f = explosionFalloff(tmpV.distanceTo(pos), radius);
-      if (f > 0) player.damage(playerDamage * f, pos, 'explosion');
+      if (f > 0 && !playerSheltered(pos)) player.damage(playerDamage * f, pos, 'explosion');
     }
   };
 
@@ -493,8 +512,11 @@ function boot() {
   let perfTime = 0;
   let perfFrames = 0;
   let perfStrikes = 0;
-  /** The resolution step on trial: what it replaced, and the frame rate it has to beat. */
-  const trial = { active: false, fps: 0, pixelRatio: 0, particles: 0 };
+  /**
+   * The resolution step on trial: what it replaced, the frame rate it has to beat, and whether a
+   * step that shows no gain is followed by one more before both are taken back.
+   */
+  const trial = { active: false, fps: 0, pixelRatio: 0, particles: 0, further: false };
 
   function resetAdaptiveQuality() {
     autoQualityLocked = settings.quality !== 'auto';
@@ -508,14 +530,16 @@ function boot() {
   /**
    * One step: supersampling goes first (down to one buffer pixel per CSS pixel), then shadows, then
    * resolution below native. Steps start from the ratio actually in use, so each one changes the picture.
-   * A resolution step is on trial until the next sample (see trackPerformance). The shadow step is
-   * not: putting shadows back would recompile every lit material a second time.
+   * A resolution step is on trial until the next sample, below native until the one after that if
+   * need be (see trackPerformance). The shadow step is not: putting shadows back would recompile
+   * every lit material a second time.
    */
   function stepDownQuality(fps) {
     const q = ctx.quality;
     const native = Math.min(1, window.devicePixelRatio || 1);
     let ratio = 0;
     let particles = q.particles;
+    let further = false;
     if (!scalingLocked && viewRatio > native * 1.01) {
       ratio = Math.max(native, viewRatio - 0.5);
     } else if (q.shadows) {
@@ -524,12 +548,14 @@ function boot() {
     } else if (!scalingLocked && viewRatio > native * MIN_RENDER_SCALE * 1.01) {
       ratio = Math.max(native * MIN_RENDER_SCALE, viewRatio * 0.8);
       particles = Math.min(particles, 0.45);
+      further = true;
     } else {
       autoQualityLocked = true;
       return;
     }
     if (ratio > 0) {
       trial.active = true;
+      trial.further = further;
       trial.fps = fps;
       trial.pixelRatio = q.pixelRatio;
       trial.particles = q.particles;
@@ -548,8 +574,18 @@ function boot() {
     perfTime = 0;
     perfFrames = 0;
     if (trial.active) {
-      trial.active = false;
       if (fps < trial.fps * PERF_STEP_GAIN) {
+        // One sample can hide what fewer pixels buy: frames that wait for the display's refresh get
+        // no shorter until a step reaches the next refresh down, and a horde that grew during the
+        // sample eats the gain. Below native the next step is tried as well before giving up.
+        const floor = Math.min(1, window.devicePixelRatio || 1) * MIN_RENDER_SCALE;
+        if (trial.further && viewRatio > floor * 1.01) {
+          trial.further = false;
+          ctx.quality.pixelRatio = Math.max(floor, viewRatio * 0.8);
+          applyQuality();
+          return;
+        }
+        trial.active = false;
         // Fewer pixels bought nothing (a capped frame rate, or a busy main thread): take them back
         // and leave resolution alone from here on.
         ctx.quality.pixelRatio = trial.pixelRatio;
@@ -559,6 +595,7 @@ function boot() {
         applyQuality();
         return;
       }
+      trial.active = false;
     }
     if (fps < PERF_MIN_FPS) {
       perfStrikes += 1;
@@ -753,14 +790,17 @@ function boot() {
   }
 
   /**
-   * How far out a camera at `angle` may sit: the shortest of its own ray and two either side,
-   * so that it has pulled in by the time an obstacle comes round. Its own ray is cast last and
-   * stays in overRay.
+   * How far out a camera at `angle` may sit: the shortest of its own ray and those either side,
+   * so that it has pulled in by the time an obstacle comes round. The outermost rays count for
+   * part only, or the camera would close in on things it merely passes or turns back from. Its
+   * own ray is cast last and stays in overRay.
    */
   function overRoom(angle) {
     let room = OVER_DISTANCE;
-    for (let i = 1; i <= 2; i++) {
-      room = Math.min(room, overReach(angle - i * OVER_PROBE_STEP), overReach(angle + i * OVER_PROBE_STEP));
+    for (let i = 1; i <= OVER_PROBES; i++) {
+      let near = Math.min(overReach(angle - i * OVER_PROBE_STEP), overReach(angle + i * OVER_PROBE_STEP));
+      if (i === OVER_PROBES) near += (OVER_DISTANCE - near) * (1 - OVER_LEAD_SHARE);
+      room = Math.min(room, near);
     }
     return Math.max(OVER_MIN_DISTANCE, Math.min(room, overReach(angle)));
   }

@@ -197,6 +197,51 @@ export function rayCylinderY(ox, oy, oz, dx, dy, dz, cx, cz, r, y0, y1, maxDist 
 }
 
 // ---------------------------------------------------------------------------------------
+// Cover from an explosion, the same rule for every body. `world` is anything with the game
+// world's raycast(origin, dir, maxDist, skipTag); `from` and `dir` are scratch {x,y,z} objects.
+// ---------------------------------------------------------------------------------------
+
+const BLAST_LIFT = 0.3;           // m above its centre that cover is judged from: a kerb beside a grenade on the ground shelters nobody
+const BLAST_IGNORES = 'barrel';   // drums are no cover: they go up with the blast
+
+/**
+ * The height that cover from a blast centred on (x, y, z) is judged from: lifted, but not into a
+ * ceiling. NaN for a blast that starts inside a collider, which nothing shelters from.
+ */
+export function blastCoverHeight(world, x, y, z, from, dir) {
+  from.x = x; from.y = y; from.z = z;
+  dir.x = 0; dir.y = 1; dir.z = 0;
+  const roof = world.raycast(from, dir, BLAST_LIFT, BLAST_IGNORES);
+  if (!roof) return y + BLAST_LIFT;
+  return roof.dist > 0 ? y + roof.dist * 0.5 : NaN;
+}
+
+/**
+ * True when the world shelters an upright body at (tx, tz) from a blast judged from (x, fromY, z),
+ * fromY being that blast's blastCoverHeight: the lines to the body's middle and to its top, down
+ * its centre and along both of its edges, are all cut by something that stops a bullet. The lines
+ * run side by side, as from a fireball as wide as the body: a lamp post or a trunk leaves the
+ * edges in sight and a gap narrower than the body leaves the centre in sight, so neither shelters.
+ */
+export function blastSheltered(world, x, fromY, z, tx, tz, radius, midY, topY, from, dir) {
+  if (!(fromY === fromY)) return false;     // NaN: this blast leaves no cover
+  const dx = tx - x;
+  const dz = tz - z;
+  const flat = Math.sqrt(dx * dx + dz * dz);
+  const edge = flat > 1e-3 ? radius / flat : 0;
+  for (let i = 0; i < 6; i++) {
+    const side = ((i % 3) - 1) * edge;
+    const dy = (i < 3 ? topY : midY) - fromY;
+    const reach = Math.sqrt(flat * flat + dy * dy);
+    if (reach < 1e-3) return false;
+    from.x = x + dz * side; from.y = fromY; from.z = z - dx * side;
+    dir.x = dx / reach; dir.y = dy / reach; dir.z = dz / reach;
+    if (!world.raycast(from, dir, reach, BLAST_IGNORES)) return false;
+  }
+  return true;
+}
+
+// ---------------------------------------------------------------------------------------
 // 2D (XZ-plane) collision of circles against axis-aligned boxes {minX,maxX,minZ,maxZ}.
 // ---------------------------------------------------------------------------------------
 

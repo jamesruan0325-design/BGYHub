@@ -2310,9 +2310,9 @@ export function createWorld(ctx) {
   /**
    * Nearest hit of a ray against the ground plane and every `bullets && active` collider.
    * The returned object (and its vectors) is reused by the next call. `collider` is the record
-   * that was hit, or null for the ground.
+   * that was hit, or null for the ground. Colliders tagged `skipTag` (optional) are left out.
    */
-  function raycast(origin, dir, maxDist) {
+  function raycast(origin, dir, maxDist, skipTag) {
     let best = maxDist;
     let found = false;
     hit.collider = null;
@@ -2326,7 +2326,7 @@ export function createWorld(ctx) {
     }
     for (let i = 0; i < colliders.length; i++) {
       const c = colliders[i];
-      if (!c.bullets || !c.active) continue;
+      if (!c.bullets || !c.active || (skipTag && c.tag === skipTag)) continue;
       const t = rayAABB(origin.x, origin.y, origin.z, dir.x, dir.y, dir.z, c, best, tmpNormal);
       if (t < 0 || t > best) continue;
       best = t;
@@ -2359,7 +2359,8 @@ export function createWorld(ctx) {
       { x: -9, z: 7.5 }, { x: -9.3, z: 12.2 },                            // forecourt, behind the west barrier
       { x: 22.5, z: 9.2 }, { x: 27, z: 9.4 }, { x: 24.8, z: 13.2 },       // unloaded beside the tanker
       { x: 11, z: -31 }, { x: 10.2, z: -26.4 },                           // mouth of the container yard
-      { x: -31.5, z: 9.5 }, { x: -9.2, z: -20.2 }, { x: -24.6, z: -32.4 }, { x: -23, z: 30.5 }, { x: 24.8, z: 33.4 },
+      { x: -27, z: 8.3 },                                                 // in the lee of the wreck on blocks, out of the lane beside it
+      { x: -9.2, z: -20.2 }, { x: -24.6, z: -32.4 }, { x: -23, z: 30.5 }, { x: 24.8, z: 33.4 },
     ],
     titleShot: { radius: 31, height: 10, lookY: 2 },
     raycast,
