@@ -5,6 +5,7 @@ import {
   TAU, clamp, clamp01, lerp, invLerp, smoothstep, damp, wrapAngle, angleDelta,
   mulberry32, randRange, randInt, pick, weightedPick, explosionFalloff, damageFalloff,
   rayAABB, raySphere, rayCylinderY, circleIntersectsAABB, resolveCircleAABB,
+  blastCoverHeight, blastSheltered,
 } from '../src/mathutil.js';
 import { CONFIG } from '../src/config.js';
 
@@ -610,4 +611,131 @@ test('mathutil: resolveCircleAABB always ends clear of the box with a unit norma
     if (ml > 1e-9) assert.ok(near(mx / ml, n.x, 1e-6) && near(mz / ml, n.z, 1e-6));
   }
   assert.ok(moved > 1000);
+});
+
+// ---- cover from explosions ----------------------------------------------------------------
+
+/**
+ * A stand-in for the game world: the ground plane and a few boxes, the nearest hit winning, as
+ * world.raycast() answers. It remembers the skipTag of every call.
+ */
+function stubWorld(boxes = []) {
+  const world = {
+    skipTags: [],
+    raycast(origin, dir, maxDist, skipTag) {
+      world.skipTags.push(skipTag);
+      let best = maxDist;
+      let found = false;
+      if (dir.y < -1e-6 && origin.y >= 0) {
+        const t = -origin.y / dir.y;
+        if (t <= best) { best = t; found = true; }
+      }
+      for (const box of boxes) {
+        if (skipTag && box.tag === skipTag) continue;
+        const t = rayAABB(origin.x, origin.y, origin.z, dir.x, dir.y, dir.z, box, best);
+        if (t < 0 || t > best) continue;
+        best = t;
+        found = true;
+      }
+      return found ? { dist: best } : null;
+    },
+  };
+  return world;
+}
+
+const slab = (minX, maxX, minZ, maxZ, minY, maxY, tag = 'container') => ({ minX, maxX, minY, maxY, minZ, maxZ, tag });
+const coverFrom = { x: 0, y: 0, z: 0 };
+const coverDir = { x: 0, y: 0, z: 0 };
+const BLAST_Y = 0.12;                       // a grenade lying on the ground at the origin
+const BODY = {                              // the player standing 4 m east of it
+  x: 4, z: 0, radius: CONFIG.player.radius, midY: CONFIG.player.eyeHeight / 2, topY: CONFIG.player.eyeHeight,
+};
+const WALL = slab(1.8, 2.2, -3, 3, 0, 2.6);
+
+const coverHeight = (world, y = BLAST_Y) => blastCoverHeight(world, 0, y, 0, coverFrom, coverDir);
+
+/** Is `body` sheltered from the blast at the origin, judged the way ctx.explode judges it? */
+function shelteredBy(boxes, body = BODY) {
+  const world = stubWorld(boxes);
+  return blastSheltered(world, 0, coverHeight(world), 0, body.x, body.z, body.radius, body.midY, body.topY, coverFrom, coverDir);
+}
+
+test('mathutil: blast cover: nothing shelters on open ground', () => {
+  const world = stubWorld();
+  assert.ok(near(coverHeight(world), BLAST_Y + 0.3), 'cover is judged from 0.3 m above the blast');
+  assert.equal(shelteredBy([]), false);
+  assert.equal(shelteredBy([slab(1.8, 2.2, 5, 11, 0, 2.6)]), false, 'a wall off to one side is no cover');
+  assert.equal(shelteredBy([slab(5.8, 6.2, -3, 3, 0, 2.6)]), false, 'nor is one behind the body');
+});
+
+test('mathutil: blast cover: a full wall shelters, on six lines', () => {
+  assert.equal(shelteredBy([WALL]), true);
+  const world = stubWorld([WALL]);
+  const fromY = coverHeight(world);
+  world.skipTags.length = 0;
+  assert.equal(blastSheltered(world, 0, fromY, 0, BODY.x, BODY.z, BODY.radius, BODY.midY, BODY.topY, coverFrom, coverDir), true);
+  assert.equal(world.skipTags.length, 6, 'middle and top of the body, down its centre and along both edges');
+  // The lines go to the body's top: a wall they clear is no cover, however near the body stands.
+  assert.equal(shelteredBy([slab(3.0, 3.4, -3, 3, 0, 0.86)]), false);
+  assert.equal(shelteredBy([slab(0.3, 0.7, -3, 3, 0, 0.86)]), true, 'the same wall close to the blast cuts them all');
+  // ... and to its middle: a beam those lines pass under is no cover either.
+  assert.equal(shelteredBy([slab(1.8, 2.2, -3, 3, 0.8, 2.6)]), false);
+});
+
+test('mathutil: blast cover: a post narrower than the body does not shelter', () => {
+  assert.equal(shelteredBy([slab(1.85, 2.15, -0.15, 0.15, 0, 7)]), false);
+  assert.equal(shelteredBy([slab(1.8, 2.2, -3, 0.2, 0, 2.6)]), false, 'nor a wall that ends short of one edge');
+  const pylon = slab(1.75, 2.25, -0.8, 0.8, 0, 7);
+  assert.equal(shelteredBy([pylon]), true, 'a pylon wider than the body does');
+  const boss = CONFIG.zombies.boss;
+  assert.ok(boss.radius > 0.8);
+  assert.equal(shelteredBy([pylon], { x: 4, z: 0, radius: boss.radius, midY: boss.height / 2, topY: boss.height }), false,
+    'the same pylon is narrower than the boss');
+});
+
+test('mathutil: blast cover: a gap narrower than the body does not shelter', () => {
+  const left = slab(1.8, 2.2, -3, -0.3, 0, 2.6);
+  const right = slab(1.8, 2.2, 0.3, 3, 0, 2.6);
+  assert.equal(shelteredBy([left, right]), false);
+  assert.equal(shelteredBy([left, right, slab(1.8, 2.2, -0.3, 0.3, 0, 2.6)]), true, 'the gap filled in');
+});
+
+test('mathutil: blast cover: a low kerb beside the blast does not shelter', () => {
+  // From the grenade's own height every line to the body would run into this kerb.
+  const kerb = slab(0.15, 0.45, -3, 3, 0, 0.25);
+  const world = stubWorld([kerb]);
+  assert.ok(near(coverHeight(world), BLAST_Y + 0.3), 'a kerb beside the blast is no ceiling');
+  assert.equal(blastSheltered(world, 0, BLAST_Y, 0, BODY.x, BODY.z, BODY.radius, BODY.midY, BODY.topY, coverFrom, coverDir), true);
+  assert.equal(shelteredBy([kerb]), false);
+});
+
+test('mathutil: blast cover: under a ceiling within 0.3 m the height stops halfway to it', () => {
+  // A shelf 0.2 m above the blast, too short to reach between the blast and the body.
+  const shelf = slab(-0.2, 0.2, -1, 1, BLAST_Y + 0.2, 0.6);
+  assert.ok(near(coverHeight(stubWorld([shelf])), BLAST_Y + 0.1));
+  assert.equal(shelteredBy([shelf]), false, 'the lines start under the shelf, not inside it');
+  assert.equal(shelteredBy([shelf, WALL]), true);
+  assert.ok(near(coverHeight(stubWorld([slab(-0.2, 0.2, -1, 1, BLAST_Y + 0.3, 0.6)])), BLAST_Y + 0.15), 'a ceiling exactly 0.3 m up counts');
+  assert.ok(near(coverHeight(stubWorld([slab(-0.2, 0.2, -1, 1, BLAST_Y + 0.5, 0.9)])), BLAST_Y + 0.3), 'one higher up does not');
+});
+
+test('mathutil: blast cover: a blast that starts inside a collider leaves no cover', () => {
+  const around = slab(-0.5, 0.5, -0.5, 0.5, 0, 2);
+  assert.ok(Number.isNaN(coverHeight(stubWorld([around]))));
+  assert.equal(shelteredBy([around]), false);
+  assert.equal(shelteredBy([around, WALL]), false, 'not even a wall that would shelter from a blast in the open');
+  const world = stubWorld([WALL]);
+  assert.equal(blastSheltered(world, 0, NaN, 0, BODY.x, BODY.z, BODY.radius, BODY.midY, BODY.topY, coverFrom, coverDir), false);
+});
+
+test('mathutil: blast cover: drums are no cover, the tag is passed to every ray', () => {
+  const drum = slab(1.5, 2.5, -1, 1, 0, 2, 'barrel');
+  assert.equal(shelteredBy([drum]), false);
+  assert.equal(shelteredBy([{ ...drum, tag: 'container' }]), true, 'the same box as part of the world');
+  assert.ok(near(coverHeight(stubWorld([slab(-0.4, 0.4, -0.4, 0.4, BLAST_Y + 0.1, 1, 'barrel')])), BLAST_Y + 0.3), 'nor a ceiling');
+  const world = stubWorld([WALL]);
+  const fromY = coverHeight(world);
+  blastSheltered(world, 0, fromY, 0, BODY.x, BODY.z, BODY.radius, BODY.midY, BODY.topY, coverFrom, coverDir);
+  assert.equal(world.skipTags.length, 7);
+  assert.ok(world.skipTags.every((tag) => tag === 'barrel'));
 });

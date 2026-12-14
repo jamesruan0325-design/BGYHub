@@ -41,7 +41,11 @@ const MUZZLE_MAX_FROM_EYE = 3;        // a reported muzzle farther than this fro
 // the fade.
 // MUZZLE_REFLASH stays below CONFIG.switchTime, so the first shot from a gun that has just been
 // drawn always flashes.
-const MUZZLE_REFLASH = 0.34;
+// zombies.js imports the number for the white flash of a body that is hit, which it rations on
+// the same rounds: settleRound() there repeats the count kept in createLights() below (count the
+// frame's time off the wait, then let a round fired flash if nothing is left of it). Change the
+// order of that count in both places or in neither.
+export const MUZZLE_REFLASH = 0.34;
 const MUZZLE_GLOW_HOLD = 0.12;        // the glow stays level this long after a shot (longer than the rifle's cycle)…
 const MUZZLE_GLOW_FADE = 0.2;         // …and then dies away over this long
 // On a screen narrower than MUZZLE_FULL_ASPECT the lit ground at the player's feet fills more of

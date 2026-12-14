@@ -324,6 +324,38 @@ async function desktopPass(page, errors) {
   check('resume button resumes', st.mode === 'playing' && running, `mode=${st.mode}`);
   check('the pointer lock is held again after resuming', st.locked && st.lockHeld && st.look === 'pointerlock', `look=${st.look} locked=${st.locked}`);
 
+  // --- cover from a blast ------------------------------------------------------------------
+  // In one call, so that no frame passes: the same blast at the same distance, once with a container
+  // between it and the player and once on open ground. The player is back in place before play goes on.
+  stage = 'blast cover';
+  const blast = await page.evaluate(() => {
+    const g = window.__game;
+    const { player, world } = g.ctx;
+    const box = world.colliders.find((c) => c.tag === 'container' && c.minY === 0 && c.active);
+    if (!box) return null;
+    const alongX = box.maxX - box.minX > box.maxZ - box.minZ;
+    const mid = alongX ? (box.minX + box.maxX) / 2 : (box.minZ + box.maxZ) / 2;
+    const near = (alongX ? box.maxZ : box.maxX) + 1.2;      // the player, 1.2 m off one long side
+    const far = (alongX ? box.minZ : box.minX) - 1.2;       // the blast, as far off the other
+    const was = { x: player.pos.x, y: player.pos.y, z: player.pos.z, health: player.health, god: g.debug.god };
+    const hurtBy = (px, pz, bx, bz) => {
+      player.pos.set(px, 0, pz);
+      player.health = player.maxHealth;
+      g.ctx.explode({ x: bx, y: 0.2, z: bz }, { radius: 7, damage: 120, source: 'grenade' });
+      return player.maxHealth - player.health;
+    };
+    g.debug.god = false;
+    const behind = alongX ? hurtBy(mid, near, mid, far) : hurtBy(near, mid, far, mid);
+    const start = world.playerStart;
+    const open = hurtBy(start.x, start.z, start.x, start.z - (near - far));
+    g.debug.god = was.god;
+    player.pos.set(was.x, was.y, was.z);
+    player.health = was.health;
+    return { behind, open };
+  });
+  check('a container between them shelters the player from a blast', !!blast && blast.behind === 0 && blast.open > 0,
+    blast ? `damage behind the container ${blast.behind}, on open ground ${blast.open.toFixed(1)}` : 'no container on the ground');
+
   // --- death → game over → restart ---------------------------------------------------------
   stage = 'death';
   const died = await page.evaluate(() => {

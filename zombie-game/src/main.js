@@ -71,6 +71,8 @@ const TEXT_BOOT_FAILED = '游戏启动失败，请刷新页面重试；若仍无
 const TEXT_RUN_FAILED = '游戏运行出错，请刷新页面重试。';
 const TEXT_CONTEXT_LOST = '画面中断，正在恢复…若长时间未恢复，请刷新页面重试。';
 const NOTICE_COMPACT_BELOW = 320; // CSS px of window height under which the notice plate is set smaller
+const NOTICE_NARROW_BELOW = 480;  // CSS px of window width under which it already is so ...
+const NOTICE_NARROW_COMPACT_BELOW = 420;  // ... in a window lower than this
 
 function showFatal(message) {
   let el = document.getElementById('fatal');
@@ -101,14 +103,32 @@ function showNotice(message) {
       'text-align:center;word-break:keep-all;text-wrap:balance;pointer-events:none;z-index:900';
     document.body.appendChild(el);
   }
-  // In a very short window the game-over score sits close under the top edge: there the plate is
-  // set small enough to end above it. A phone on its side has room for the full-size plate.
-  const compact = window.innerHeight < NOTICE_COMPACT_BELOW;
-  el.style.top = `calc(${compact ? '.3rem' : '.9rem'} + env(safe-area-inset-top, 0px))`;
-  el.style.padding = compact ? '.25rem .8rem' : '.4rem 1rem';
-  el.style.fontSize = compact ? '.85em' : '';
+  fitNotice(el);
   el.textContent = message;
   el.hidden = false;
+}
+
+/**
+ * In a very short window the game-over score sits close under the top edge: there the plate is
+ * set small and tight enough to end above its digits. A phone on its side has room for the
+ * full-size plate. A narrow window is short for it sooner: the full-size plate takes two lines
+ * there, and the report under it, with fewer columns, starts higher up. The small plate's type
+ * follows the width, so that it is still one line in a window 360px wide. Narrower than that it
+ * takes two, and in a window lower than some 370px the second lies on the top of the digits.
+ */
+function fitNotice(el) {
+  const compact = window.innerHeight < NOTICE_COMPACT_BELOW
+    || (window.innerWidth < NOTICE_NARROW_BELOW && window.innerHeight < NOTICE_NARROW_COMPACT_BELOW);
+  el.style.top = `calc(${compact ? '.15rem' : '.9rem'} + env(safe-area-inset-top, 0px))`;
+  el.style.padding = compact ? '.1rem .8rem' : '.4rem 1rem';
+  el.style.fontSize = compact ? 'clamp(.75em, 3vw, .85em)' : '';
+  el.style.lineHeight = compact ? '1.3' : '';
+}
+
+/** The window was resized or turned: a plate that is up is fitted to the new size. */
+function refitNotice() {
+  const el = document.getElementById('notice');
+  if (el && !el.hidden) fitNotice(el);
 }
 
 function hideNotice() {
@@ -504,7 +524,10 @@ function boot() {
     camera.updateProjectionMatrix();
     events.emit('resize', { width: w, height: h });
   }
-  window.addEventListener('resize', () => resize(false));
+  window.addEventListener('resize', () => {
+    resize(false);
+    refitNotice();
+  });
 
   // ---- adaptive quality (only when the setting is 'auto') ---------------------------------
   let autoQualityLocked = settings.quality !== 'auto';

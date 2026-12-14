@@ -296,7 +296,7 @@ const TOUCH_MANUAL = [
   ['左半屏', '拖动摇杆移动，推到底冲刺'],
   ['右半屏', '滑动转动视角'],
   ['开火键', '按住射击，按住时也能拖动视角'],
-  ['自动开火', '有效射程内对准感染者自动射击'],
+  ['自动开火', '射程内对准感染者自动射击'],
 ];
 // An entry marked 'more' is one the smallest windows leave out: they have room for the first steps only.
 const KEYBOARD_COACH = [
@@ -1472,6 +1472,10 @@ export function createHud(ctx) {
   // A document the user has not acted on yet may not move the focus by script: a sandboxed frame refuses
   // it, with an error on the console each time. Until then a request is only remembered, and the first key
   // pressed carries it out (see the document's key handler below). A pointer goes where it points instead.
+  // Such a frame refuses again later, whenever the focus is with the page around it and the last key or
+  // click is some seconds old (the game pausing itself as the player clicks outside, say). That request
+  // waits for the focus to come back to the frame.
+  const framed = window.self !== window.top;
   let gestureSeen = false;        // a key or pointer went down; for browsers without navigator.userActivation
   let focusWanted = null;         // the control a request made too early was for
 
@@ -1480,9 +1484,16 @@ export function createHud(ctx) {
     return activation ? activation.hasBeenActive : gestureSeen;
   }
 
+  function mayFocus() {
+    if (!userHasActed()) return false;
+    if (!framed || document.hasFocus()) return true;
+    const activation = navigator.userActivation;
+    return !!activation && activation.isActive;
+  }
+
   function focusOn(node) {
     focusWanted = null;
-    if (userHasActed()) node.focus(focusOpts);
+    if (mayFocus()) node.focus(focusOpts);
     else focusWanted = node;
   }
 
@@ -1770,10 +1781,19 @@ export function createHud(ctx) {
       e.stopPropagation();          // as inside the menu: gameplay never sees the key that left it
       return;
     }
+    if (key === ' ' && !e.repeat && !e.ctrlKey && !e.metaKey && !e.altKey && view === 'main' && focusWanted && focusWanted === primaryButton[screen] && mayFocus()) {
+      // Space on the button the screen wanted focused presses it, as it would have with the focus there.
+      // Gameplay never sees the press that started the run: it would be a jump.
+      focusOn(focusWanted);
+      primaryButton[screen].click();
+      e.preventDefault();
+      e.stopPropagation();
+      return;
+    }
     if (key !== 'Enter' && key !== 'Tab' && key !== 'ArrowDown' && key !== 'ArrowUp') {
       // Any other key still makes good the focus the screen asked for before it was allowed (Esc is the
       // one key browsers do not count as the user acting, so it can leave the request standing).
-      if (focusWanted && userHasActed()) focusOn(focusWanted);
+      if (focusWanted && mayFocus()) focusOn(focusWanted);
       return;
     }
     const target = view === 'settings' ? settingInputs.sensitivity : primaryButton[screen];
@@ -1795,6 +1815,13 @@ export function createHud(ctx) {
   }
   // A pointer on the menu has chosen its own place: a key after it must not pull the focus elsewhere.
   menu.addEventListener('pointerdown', () => { focusWanted = null; });
+  // The focus is back in the frame: a request that waited for it is carried out, unless the way back
+  // (Tab from the page around) has already put the focus on a control of the menu.
+  if (framed) {
+    window.addEventListener('focus', () => {
+      if (focusWanted && screen && !menu.contains(document.activeElement) && mayFocus()) focusOn(focusWanted);
+    });
+  }
 
   // ---- start-up ---------------------------------------------------------------------------------
   // Promote the parked font stylesheet (see index.html) once it has loaded.

@@ -65,7 +65,8 @@ const KEY_TO_CODE = {
 };
 
 const STYLE_ID = 'touch-controls-style';
-// The free-cursor hint is two short lines: what is the matter (or what would mend it), and how to turn.
+// The free-cursor hint is two short lines of text: what is the matter (or what would mend it), and how
+// to turn. Where the page leaves it too little width (see its stylesheet) the longer one wraps.
 const HINT_UNLOCKED = '鼠标未锁定';
 const HINT_RELOCK = '点击画面可重新锁定鼠标';
 const HINT_EDGES = '光标停在画面边缘持续转动';
@@ -100,7 +101,7 @@ const STYLE = `
 .tc-btn{position:absolute;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:1px;
   width:var(--tc-u);height:var(--tc-u);box-sizing:border-box;border-radius:50%;pointer-events:auto;touch-action:none;
   color:rgb(var(--tc-ink));background:rgba(var(--tc-plate),.56);border:1.5px solid rgba(var(--tc-ink),.6);
-  box-shadow:0 2px 10px rgba(0,0,0,.4);font:700 10px/1 inherit;letter-spacing:.12em;
+  box-shadow:0 2px 10px rgba(0,0,0,.4);letter-spacing:.12em;
   transition:transform .07s ease,background-color .07s ease,border-color .07s ease}
 .tc-btn svg{display:block;width:40%;height:40%;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
 .tc-btn span{margin-right:-.12em;text-shadow:0 1px 2px rgba(0,0,0,.8)}

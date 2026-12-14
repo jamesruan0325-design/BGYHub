@@ -1315,6 +1315,31 @@ function createGrenades(ctx, geometry) {
     live -= 1;
   }
 
+  /**
+   * A grenade released within a radius of `c` can meet one of its faces with its centre nearer
+   * than a radius (see move()): part of it, up to half, is inside the box, and on a top it would
+   * settle and roll like that. It is set back to one radius off the face, where a sweep from
+   * outside the skin would have stopped it. Not where that place is taken: under the ground,
+   * outside the arena or within a radius of another collider. There it stays as it is, which is
+   * never inside a solid.
+   */
+  function seat(p, c, nx, ny, nz, r) {
+    const world = ctx.world;
+    const x = nx > 0 ? c.maxX + r : nx < 0 ? c.minX - r : p.x;
+    const y = ny > 0 ? c.maxY + r : ny < 0 ? c.minY - r : p.y;
+    const z = nz > 0 ? c.maxZ + r : nz < 0 ? c.minZ - r : p.z;
+    if (y < r) return;
+    const bounds = world.bounds;
+    if (bounds && (x > bounds.maxX - r || x < bounds.minX + r || z > bounds.maxZ - r || z < bounds.minZ + r)) return;
+    const colliders = world.colliders;
+    for (let i = 0; i < colliders.length; i++) {
+      const o = colliders[i];
+      if (o === c || !o.bullets || !o.active) continue;
+      if (x > o.minX - r && x < o.maxX + r && y > o.minY - r && y < o.maxY + r && z > o.minZ - r && z < o.maxZ + r) return;
+    }
+    p.set(x, y, z);
+  }
+
   /** Move one grenade through `dt`, bouncing off whatever it meets on the way. */
   function move(g, dt) {
     const p = g.mesh.position;
@@ -1345,6 +1370,7 @@ function createGrenades(ctx, geometry) {
       let nx = 0;
       let ny = 0;
       let nz = 0;
+      let near = null;   // the collider whose face is met with the centre nearer to it than a radius
 
       // Ground plane (the grenade's centre stops one radius above it).
       if (dy < 0) {
@@ -1378,17 +1404,19 @@ function createGrenades(ctx, geometry) {
               // whatever the thrower leans on goes over it. Only the box itself can still be hit,
               // and has to be looked for: the skin is thinner than one frame of flight.
               const tt = rayAABB(p.x, p.y, p.z, dx, dy, dz, c, best, normal);
-              if (tt >= 0 && tt < best) { best = tt; hit = true; nx = normal.x; ny = normal.y; nz = normal.z; }
+              if (tt >= 0 && tt < best) { best = tt; hit = true; nx = normal.x; ny = normal.y; nz = normal.z; near = c; }
               continue;
             }
-            if (dx * fx < 0) { best = 0; hit = true; nx = fx; ny = 0; nz = 0; }
-            else if (dz * fz < 0) { best = 0; hit = true; nx = 0; ny = 0; nz = fz; }
-            else if (dy * fy < 0) { best = 0; hit = true; nx = 0; ny = fy; nz = 0; }
+            // Off a side or an underside the bounce takes it out of the skin. On a top it would fall
+            // back and settle where it is, so there it is first set clear of the face (see seat()).
+            if (dx * fx < 0) { best = 0; hit = true; nx = fx; ny = 0; nz = 0; near = null; }
+            else if (dz * fz < 0) { best = 0; hit = true; nx = 0; ny = 0; nz = fz; near = null; }
+            else if (dy * fy < 0) { best = 0; hit = true; nx = 0; ny = fy; nz = 0; near = fy > 0 ? c : null; }
             continue;
           }
           const tt = rayAABB(p.x, p.y, p.z, dx, dy, dz, box, best, normal);
           if (tt < 0 || tt >= best) continue;
-          best = tt; hit = true; nx = normal.x; ny = normal.y; nz = normal.z;
+          best = tt; hit = true; nx = normal.x; ny = normal.y; nz = normal.z; near = null;
         }
       }
 
@@ -1397,6 +1425,7 @@ function createGrenades(ctx, geometry) {
       p.z += dz * best;
       if (!hit) break;
       left *= 1 - best / reach;
+      if (near) seat(p, near, nx, ny, nz, r);
       p.x += nx * GRENADE_SKIN;
       p.y += ny * GRENADE_SKIN;
       p.z += nz * GRENADE_SKIN;

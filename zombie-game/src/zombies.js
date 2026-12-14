@@ -14,6 +14,7 @@ import {
   TAU, clamp, clamp01, damp, smoothstep, angleDelta, wrapAngle,
   explosionFalloff, blastCoverHeight, blastSheltered, raySphere, rayCylinderY, rayAABB, resolveCircleAABB,
 } from './mathutil.js';
+import { MUZZLE_REFLASH } from './effects.js';
 
 const HALF_PI = Math.PI / 2;
 
@@ -43,11 +44,10 @@ const KNOCK_DECAY = 6;
 const KNOCK_MAX = 7;
 const FLASH_TIME = 0.12;
 // A hit turns the whole body white, and a body close up fills much of the picture, so rapid fire
-// must not make it strobe. Bullets flash a body at most once per FLASH_REST: on the very rounds
-// whose muzzle light flashes, which is rationed in the same way (MUZZLE_REFLASH in effects.js,
-// the same number), so that the two together flash no more often than either alone. A round
-// fired sooner leaves a faint glow on the body it hits, steady for as long as the hits keep coming.
-const FLASH_REST = 0.34;
+// must not make it strobe. Bullets flash a body at most once per MUZZLE_REFLASH: on the very
+// rounds whose muzzle light flashes, which effects.js rations by that number in the same way, so
+// that the two together flash no more often than either alone. A round fired sooner leaves a
+// faint glow on the body it hits, steady for as long as the hits keep coming.
 const FLASH_GLOW = 0.2;           // flash level of that glow: too faint to be a flash itself, even by muzzle light
 const FLASH_GLOW_HOLD = 0.16;     // s the glow outlasts a hit (longer than the pistol's and the rifle's cycle)
 const GROAN_RANGE = 30;
@@ -1243,7 +1243,7 @@ export function createZombies(ctx) {
   let nextId = 1;
   let epoch = 0;              // bumped by reset(); loops that emit events bail out when it changes
   let radiusDepth = 0;        // > 0 while damageRadius is running (see kill())
-  let flashWait = 0;          // s until a round may flash a body again (see FLASH_REST)
+  let flashWait = 0;          // s until a round may flash a body again (see MUZZLE_REFLASH)
   let roundFired = false;     // a round has been fired since the last update
   let roundFlashes = false;   // the last round fired flashes the bodies it hit
   let blastX = 0;
@@ -2463,15 +2463,18 @@ export function createZombies(ctx) {
   /**
    * Once per update, before any body is faded: does the round fired since the last update flash
    * what it hit? The wait is counted down by the same steps and in the same order as the muzzle
-   * light's in effects.js, whose update comes later in the frame, so both decide alike on every
-   * round and never drift apart.
+   * light's (muzzleWait in effects.js, whose update comes later in the frame), so both decide
+   * alike on every round and never drift apart. That holds while main.js updates both once a
+   * frame. Its fast-forward for tests (debug.timeScale above 1) steps this several times a frame
+   * and the effects once, with the frame's whole time: at any speed above 1 the two can flash on
+   * different rounds.
    */
   function settleRound(dt) {
     if (flashWait > 0) flashWait -= dt;
     if (!roundFired) return;
     roundFired = false;
     roundFlashes = flashWait <= 0;
-    if (roundFlashes) flashWait = FLASH_REST;
+    if (roundFlashes) flashWait = MUZZLE_REFLASH;
   }
 
   /** Turns a bullet hit into a flash or a glow, then fades the flash; it rests at the glow while that is held. */
