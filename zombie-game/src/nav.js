@@ -459,10 +459,15 @@ export function createNav({ bounds, colliders, cellSize = 1, agentRadius = 0.5 }
 
   /**
    * A random open cell centre that has a path to the target and lies within
-   * [minDist, maxDist] of (px, pz), preferring cells the player cannot see. When the band
-   * holds no hidden cell the search widens in this order: hidden cells of a relaxed band,
-   * visible cells of the band, visible cells of the relaxed band, any cell at least half of
-   * minDist away, and finally the farthest reachable cell. Null only when nothing is reachable.
+   * [minDist, maxDist] of (px, pz), preferring cells that are hidden from that point on this
+   * grid: the straight line between the two crosses a blocked cell. "Hidden" is no more than
+   * that. Every solid prop blocks cells, whatever its height, so behind a car, a barrier or a
+   * lamp post a zombie can still come up in plain view; its climb out of the ground is what
+   * makes that acceptable. Hiding spawns from the eye would take the few props a player cannot
+   * see over, and would herd every spawn behind them. When the band holds no hidden cell the
+   * search widens in this order: hidden cells of a relaxed band, visible cells of the band,
+   * visible cells of the relaxed band, any cell at least half of minDist away, and finally the
+   * farthest reachable cell. Null only when nothing is reachable.
    */
   function pickSpawn(px, pz, opts) {
     const rng = (opts && opts.rng) || Math.random;
@@ -472,8 +477,9 @@ export function createNav({ bounds, colliders, cellSize = 1, agentRadius = 0.5 }
     if (goal < 0) updateTarget(px, pz);     // no field yet: judge reachability toward the player
     if (goal < 0) return null;
 
-    // Visibility is judged like hasLineOfSight does: a player inside an obstacle's margin
-    // looks out from the nearest open cell. Every sight line below ends at that point.
+    // "Visible" below is what hasLineOfSight calls it, a clear line on the grid, and a player
+    // inside an obstacle's margin looks out from the nearest open cell as there. Every sight
+    // line below ends at that point.
     snapToOpen(px, pz);
     seg[2] = snap[0];
     seg[3] = snap[1];

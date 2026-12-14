@@ -80,16 +80,19 @@ export const CONFIG = {
       damage: 12, attackRange: 1.35, attackWindup: 0.42, attackCooldown: 1.15,
       radius: 0.38, height: 1.8, headRadius: 0.2, scale: 1, score: 100, staggerChance: 0.5,
     },
+    // Even the slowest runner gains on a player who walks (walkSpeed), and even the fastest one
+    // at waves.speedMulMax stays under sprintSpeed: runners have to be shot, or outrun for as long
+    // as the stamina lasts, never simply backed away from.
     runner: {
-      id: 'runner', name: '疾行者', health: 60, speed: 5.3, speedJitter: 0.5,
-      damage: 9, attackRange: 1.3, attackWindup: 0.26, attackCooldown: 0.8,
+      id: 'runner', name: '疾行者', health: 60, speed: 5.9, speedJitter: 0.3,
+      damage: 8, attackRange: 1.3, attackWindup: 0.26, attackCooldown: 0.8,
       radius: 0.34, height: 1.7, headRadius: 0.19, scale: 0.94, score: 150, staggerChance: 0.8,
     },
     spitter: {
       id: 'spitter', name: '喷吐者', health: 85, speed: 1.9, speedJitter: 0.2,
       damage: 10, attackRange: 1.3, attackWindup: 0.45, attackCooldown: 1.3,
       radius: 0.38, height: 1.8, headRadius: 0.22, scale: 1, score: 200, staggerChance: 0.6,
-      spit: { minRange: 5, maxRange: 22, windup: 0.7, cooldown: 3.4, speed: 15, damage: 11, splashRadius: 1.6 },
+      spit: { minRange: 5, maxRange: 22, windup: 0.7, cooldown: 4.4, speed: 15, damage: 9, splashRadius: 1.6 },
     },
     exploder: {
       id: 'exploder', name: '爆裂者', health: 70, speed: 3.3, speedJitter: 0.3,
@@ -109,9 +112,12 @@ export const CONFIG = {
       damage: 38, attackRange: 3.0, attackWindup: 0.7, attackCooldown: 1.7,
       radius: 1.1, height: 3.9, headRadius: 0.4, scale: 2.15, score: 3000, staggerChance: 0,
       knockback: 10, boss: true,
-      charge: { minRange: 8, maxRange: 28, telegraph: 0.9, speed: 10.5, duration: 1.4, damage: 34, cooldown: 7 },
+      // The run covers maxRange (speed × duration) and is far faster than a player walking
+      // backwards, so backing off from a close charge does not get out of its way: stepping aside
+      // during the telegraph does.
+      charge: { minRange: 8, maxRange: 22, telegraph: 0.9, speed: 13.5, duration: 1.7, damage: 34, cooldown: 7 },
       slam: { range: 5, telegraph: 0.75, radius: 6.5, damage: 26, cooldown: 6 },   // jump to dodge
-      summon: { atHealthFractions: [0.66, 0.33], type: 'runner', count: 4 },
+      summon: { atHealthFractions: [0.66, 0.33], type: 'runner', count: 3 },
     },
   },
   zombie: {
@@ -128,16 +134,24 @@ export const CONFIG = {
     firstDelay: 3.5,
     intermission: 9,
     countBase: 8, countLinear: 4, countQuad: 0.4, countMax: 160,
-    concurrentBase: 10, concurrentPerWave: 3,
+    // How many are alive at once swamps a player sooner than a wave's total does, so this grows
+    // slowly. It also does not exceed quality.*.maxZombies up to wave 7 on low and wave 13 on
+    // medium: that far every preset plays the same game.
+    concurrentBase: 10, concurrentPerWave: 2,
     spawnIntervalBase: 1.25, spawnIntervalDecay: 0.9, spawnIntervalMin: 0.22,
     spawnBurst: 3,                       // zombies released per spawn tick grows up to this
-    hpPerWave: 0.05, speedPerWave: 0.015, speedMulMax: 1.3, damagePerWave: 0.04,
-    bossEvery: 5, bossCountMul: 0.7, bossAtSpawnFraction: 0.4, bossHealthPerTier: 0.6,
+    hpPerWave: 0.05, speedPerWave: 0.015, speedMulMax: 1.25, damagePerWave: 0.04,
+    // A boss wave is the boss with company, not a full wave with a boss on top: the count
+    // formula is cut by bossCountMul and the number alive at once by bossConcurrentMul, and the
+    // boss comes out once bossAtSpawnFraction of the others have. The boss grows by
+    // bossHealthPerTier per appearance, so each fight with it lasts longer, and the others press
+    // for all that time: a full crowd around the second boss leaves no way through.
+    bossEvery: 5, bossCountMul: 0.55, bossConcurrentMul: 0.67, bossAtSpawnFraction: 0.75, bossHealthPerTier: 0.6,
     // weight(n) = min(max, base + perWave * (n - from)) for n >= from, else 0
     mix: {
       walker:   { from: 1, base: 10,  perWave: 0,    max: 10 },
-      runner:   { from: 3, base: 2,   perWave: 0.6,  max: 7 },
-      spitter:  { from: 4, base: 1.5, perWave: 0.3,  max: 4 },
+      runner:   { from: 3, base: 1,   perWave: 0.6,  max: 7 },
+      spitter:  { from: 4, base: 1.5, perWave: 0.2,  max: 3 },
       brute:    { from: 5, base: 0.6, perWave: 0.2,  max: 2.5 },
       exploder: { from: 6, base: 1,   perWave: 0.3,  max: 3.5 },
     },
@@ -161,7 +175,9 @@ export const CONFIG = {
     crateCollectRadius: 2.2,
   },
 
-  barrels: { health: 30, radius: 6, damage: 280, playerDamageMul: 0.3, chainDelay: 0.18, respawnEveryWaves: 3 },
+  // playerDamageMul: three drums stand close enough to go off as one chain, and a full-health
+  // player in the middle of it has to walk away from that.
+  barrels: { health: 30, radius: 6, damage: 280, playerDamageMul: 0.16, chainDelay: 0.18, respawnEveryWaves: 3 },
 
   score: {
     headshotMul: 1.5,

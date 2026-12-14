@@ -43,8 +43,8 @@ test('waves: total follows the count formula; boss waves are scaled by bossCount
   assert.equal(d.composeWave(1).total, 8);
   assert.equal(d.composeWave(2).total, 12);
   assert.equal(d.composeWave(3).total, 18);     // 8 + 8 + 1.6 = 17.6
-  assert.equal(d.composeWave(5).total, 21);     // round(30.4) = 30, × 0.7
-  assert.equal(d.composeWave(10).total, 53);    // round(76.4) = 76, × 0.7 = 53.2
+  assert.equal(d.composeWave(5).total, 17);     // round(30.4) = 30, × 0.55 = 16.5
+  assert.equal(d.composeWave(10).total, 42);    // round(76.4) = 76, × 0.55 = 41.8
   let previous = 0;
   for (let n = 1; n <= 40; n++) {
     const w = d.composeWave(n);
@@ -84,7 +84,7 @@ test('waves: types unlock on their `from` wave; waves 1-2 are walkers only', () 
       else assert.ok(w.counts[type] >= 1, `${type} should appear on wave ${n} (unlocked on ${W.mix[type].from})`);
     }
   }
-  assert.equal(d.composeWave(3).counts.runner, 3);
+  assert.equal(d.composeWave(3).counts.runner, 2);
   assert.equal(d.composeWave(4).counts.spitter, 3);
   assert.equal(d.composeWave(5).counts.brute, 1);
   assert.equal(d.composeWave(6).counts.exploder, 2);
@@ -147,7 +147,8 @@ test('waves: difficulty multipliers, pacing and concurrency follow CONFIG.waves'
     assert.ok(near(w.speedMul, Math.min(W.speedMulMax, 1 + W.speedPerWave * (n - 1))), `speedMul wave ${n}`);
     assert.ok(near(w.damageMul, 1 + W.damagePerWave * (n - 1)), `damageMul wave ${n}`);
     assert.ok(near(w.spawnInterval, Math.max(W.spawnIntervalMin, W.spawnIntervalBase * W.spawnIntervalDecay ** (n - 1))), `interval wave ${n}`);
-    assert.equal(w.concurrent, W.concurrentBase + W.concurrentPerWave * n);
+    const crowd = W.concurrentBase + W.concurrentPerWave * n;
+    assert.equal(w.concurrent, w.isBoss ? Math.round(crowd * W.bossConcurrentMul) : crowd, `concurrent wave ${n}`);
     assert.equal(w.burst, Math.min(W.spawnBurst, 1 + Math.floor((n - 1) / 3)));
     if (w.isBoss) assert.ok(near(w.bossHpMul, 1 + W.bossHealthPerTier * (n / W.bossEvery - 1)), `bossHpMul wave ${n}`);
     assert.ok(w.bossHpMul >= 1);
@@ -160,6 +161,20 @@ test('waves: difficulty multipliers, pacing and concurrency follow CONFIG.waves'
   assert.ok(near(d.composeWave(5).bossHpMul, 1));
   assert.ok(near(d.composeWave(10).bossHpMul, 1.6));
   assert.ok(near(d.composeWave(15).bossHpMul, 2.2));
+  assert.equal(d.composeWave(5).concurrent, 13);     // 20 × 0.67 = 13.4
+  assert.equal(d.composeWave(10).concurrent, 20);    // 30 × 0.67 = 20.1
+});
+
+test('waves: a boss wave is thinner than the wave before it, in total and in how many live at once', () => {
+  const d = createWaveDirector(W, mulberry32(1));
+  for (let n = W.bossEvery; n <= 40; n += W.bossEvery) {
+    const boss = d.composeWave(n);
+    const before = d.composeWave(n - 1);
+    assert.ok(boss.total < before.total, `wave ${n}: ${boss.total} against ${before.total} the wave before`);
+    assert.ok(boss.concurrent < before.concurrent, `wave ${n}: ${boss.concurrent} at once against ${before.concurrent} the wave before`);
+    // The boss and at least one other still fit.
+    assert.ok(boss.concurrent >= 2, `wave ${n}`);
+  }
 });
 
 test('waves: composeWave is pure', () => {
@@ -181,6 +196,66 @@ test('waves: composeWave is pure', () => {
   // Out-of-range input is treated as wave 1 instead of producing nonsense.
   assert.deepEqual(d.composeWave(0), d.composeWave(1));
   assert.deepEqual(d.composeWave(2.7), d.composeWave(2));
+});
+
+// ---- tuning the multipliers act on --------------------------------------------------------
+
+test('tuning: a runner outpaces a walking player from its first wave on and never keeps up with a sprint', () => {
+  const d = createWaveDirector(W, mulberry32(1));
+  const { speed, speedJitter } = CONFIG.zombies.runner;
+  const { walkSpeed, sprintSpeed } = CONFIG.player;
+  const slowest = (speed - speedJitter) * d.composeWave(W.mix.runner.from).speedMul;
+  // 0.4 m/s faster at the least: a 20 m head start is gone in under a minute, not a stalemate.
+  assert.ok(slowest > walkSpeed + 0.4, `the slowest runner of wave ${W.mix.runner.from} does ${slowest} m/s against a walk of ${walkSpeed}`);
+  for (let n = 1; n <= 60; n++) {
+    const fastest = (speed + speedJitter) * d.composeWave(n).speedMul;
+    assert.ok(fastest < sprintSpeed, `wave ${n}: the fastest runner does ${fastest} m/s against a sprint of ${sprintSpeed}`);
+  }
+});
+
+test('tuning: the boss charge catches a player who backs off from close by, and reaches as far as it may start', () => {
+  const { charge } = CONFIG.zombies.boss;
+  const reach = charge.speed * charge.duration;
+  // The player starts walking away the moment the telegraph begins.
+  const fled = CONFIG.player.walkSpeed * (charge.telegraph + charge.duration);
+  assert.ok(reach > charge.minRange + fled, `the run covers ${reach} m, a player backing off from minRange is ${charge.minRange + fled} m away`);
+  assert.ok(reach >= charge.maxRange, 'a charge started at maxRange can arrive');
+  assert.ok(charge.minRange < charge.maxRange);
+});
+
+test('tuning: up to wave 7 one hit never kills a full-health player, nor do two different blasts or boss moves in a row', () => {
+  const d = createWaveDirector(W, mulberry32(1));
+  const Z = CONFIG.zombies;
+  const full = CONFIG.player.maxHealth;
+  const drum = CONFIG.barrels.damage * CONFIG.barrels.playerDamageMul;      // not scaled by the wave
+  assert.ok(CONFIG.grenade.damage * CONFIG.grenade.selfDamageMul < full, 'a grenade at the thrower\'s own feet');
+  for (let n = 1; n <= 7; n++) {
+    const mul = d.composeWave(n).damageMul;
+    for (const type of Object.keys(Z)) assert.ok(Z[type].damage * mul < full, `wave ${n}: a ${type} hit`);
+    assert.ok(Z.spitter.spit.damage * mul < full, `wave ${n}: acid`);
+    const hits = {
+      exploder: Z.exploder.explode.playerDamage * mul,
+      drum,
+      charge: Z.boss.charge.damage * mul,
+      slam: Z.boss.slam.damage * mul,
+    };
+    const names = Object.keys(hits);
+    for (let i = 0; i < names.length; i++) {
+      for (let j = i + 1; j < names.length; j++) {
+        const sum = hits[names[i]] + hits[names[j]];
+        assert.ok(sum < full, `wave ${n}: ${names[i]} then ${names[j]} take ${sum} hp`);
+      }
+    }
+  }
+});
+
+test('tuning: the smaller presets hold as many zombies as the wave plan asks for up to waves 7 and 13, and on the first two boss waves', () => {
+  const d = createWaveDirector(W, mulberry32(1));
+  const { low, medium, high } = CONFIG.quality;
+  for (let n = 1; n <= 7; n++) assert.ok(d.composeWave(n).concurrent <= low.maxZombies, `low, wave ${n}`);
+  for (let n = 1; n <= 13; n++) assert.ok(d.composeWave(n).concurrent <= medium.maxZombies, `medium, wave ${n}`);
+  for (const n of [W.bossEvery, 2 * W.bossEvery]) assert.ok(d.composeWave(n).concurrent <= low.maxZombies, `low, boss wave ${n}`);
+  assert.ok(low.maxZombies <= medium.maxZombies && medium.maxZombies <= high.maxZombies);
 });
 
 // ---- running the director -----------------------------------------------------------------
@@ -390,10 +465,10 @@ test('waves: the living population never exceeds min(wave concurrency, cap)', ()
     const { stats, spawnedByWave } = runDirector(d, { waves: 4, dt: 0.05, cap, life: () => 30 });
     const allowed = Math.min(cap, d.composeWave(4).concurrent);
     assert.ok(stats.maxAlive <= allowed, `cap ${cap}: ${stats.maxAlive} alive`);
-    assert.equal(stats.maxAlive, Math.min(cap, 22), `cap ${cap}: the limit should actually be reached`);
+    assert.equal(stats.maxAlive, allowed, `cap ${cap}: the limit should actually be reached`);
     for (let n = 1; n <= 4; n++) assert.equal(spawnedByWave[n].length, d.composeWave(n).total);
   }
-  // Wave 1 alone: its own limit (13) is above its size (8), a cap of 3 is what binds.
+  // Wave 1 alone: its own limit (12) is above its size (8), a cap of 3 is what binds.
   const d = createWaveDirector(W, mulberry32(2));
   const { stats } = runDirector(d, { waves: 1, cap: 3, life: () => 5 });
   assert.equal(stats.maxAlive, 3);
@@ -462,6 +537,28 @@ test('waves: the boss is released once bossAtSpawnFraction of the wave is out', 
     }
     for (const n of [1, 2, 3, 4, 6, 7, 8, 9]) assert.equal(spawnedByWave[n].includes('boss'), false);
   }
+});
+
+test('waves: the second boss waits for kills — its cue lies beyond what its wave lets live at once', () => {
+  const d = createWaveDirector(W, mulberry32(5));
+  const n = 2 * W.bossEvery;
+  runDirector(d, { waves: n - 1, life: () => 0.5 });
+  const spec = d.composeWave(n);
+  const cue = Math.round((spec.total - 1) * W.bossAtSpawnFraction);
+  assert.ok(cue > spec.concurrent, `cue ${cue}, ${spec.concurrent} alive at once`);
+  // Nobody dies: the wave fills up to its own limit and stops there, without the boss.
+  let res = tickToStart(d);
+  assert.equal(d.wave, n);
+  const out = [...res.spawns];
+  for (let i = 0; i < 400; i++) {
+    res = d.update(0.05, out.length, 48);
+    out.push(...res.spawns);
+  }
+  assert.equal(out.length, spec.concurrent);
+  assert.equal(out.includes('boss'), false);
+  // Once they die the rest follows, the boss in its place.
+  until(() => { res = d.update(0.05, 0, 48); out.push(...res.spawns); return out.includes('boss'); }, 'the boss to come out');
+  assert.equal(out.indexOf('boss'), cue);
 });
 
 test('waves: the spawn order is shuffled with the injected rng', () => {

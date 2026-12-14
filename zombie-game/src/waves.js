@@ -68,6 +68,7 @@ export function createWaveDirector(cfg, rng = Math.random) {
 
     // Bosses grow per appearance; between boss waves the tier of the latest boss applies.
     const tier = cfg.bossEvery > 0 ? Math.max(1, Math.floor(wave / cfg.bossEvery)) : 1;
+    const concurrent = cfg.concurrentBase + cfg.concurrentPerWave * wave;
     return {
       wave,
       total,
@@ -78,7 +79,8 @@ export function createWaveDirector(cfg, rng = Math.random) {
       damageMul: 1 + cfg.damagePerWave * k,
       bossHpMul: 1 + cfg.bossHealthPerTier * (tier - 1),
       spawnInterval: Math.max(cfg.spawnIntervalMin, cfg.spawnIntervalBase * Math.pow(cfg.spawnIntervalDecay, k)),
-      concurrent: cfg.concurrentBase + cfg.concurrentPerWave * wave,
+      // Around a boss fewer are alive at once as well, not only fewer in all.
+      concurrent: isBoss ? Math.max(1, Math.round(concurrent * cfg.bossConcurrentMul)) : concurrent,
       burst: Math.min(cfg.spawnBurst, 1 + Math.floor(k / 3)),
     };
   }
