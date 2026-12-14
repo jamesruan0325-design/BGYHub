@@ -9,7 +9,8 @@
     "watch": "node tools/build.mjs --watch",
     "serve": "node tools/serve.mjs",
     "test": "node --test",
-    "smoke": "node tools/smoke.mjs"
+    "smoke": "node tools/smoke.mjs",
+    "shot": "node tools/shot.mjs"
   },
   "devDependencies": {
     "esbuild": "^0.24.0",

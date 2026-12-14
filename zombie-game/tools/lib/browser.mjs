@@ -63,44 +63,137 @@ const POINTER_LOCK_SCRIPTS = {
 };
 
 /**
- * Open a URL and collect console output.
+ * Error lines that are no defect of the page: software-GL noise, and the optional web fonts
+ * (the sheet linked in index.html and the files it names) failing to arrive, which the page
+ * is built to do without.
+ */
+const NOT_DEFECTS = [/GPU stall due to ReadPixels/i, /Automatic fallback to software WebGL/i, /fonts\.g(oogleapis|static)\.com/i];
+
+/** The lines of a session's `errors` that count against the page. */
+export const realErrors = (lines) => lines.filter((line) => !NOT_DEFECTS.some((re) => re.test(line)));
+
+// How long the tools wait for what a page fetches besides its scripts, which for the game is the
+// web fonts alone. A font host that never answers would otherwise keep `load` from firing and
+// every screenshot from being taken.
+const FONT_WAIT_MS = 5000;
+
+/**
+ * Open a URL and collect console output. If anything fails on the way, the browser is closed
+ * again before the error is passed on.
  * pointerLock: 'emulate' | 'deny' | 'real', see POINTER_LOCK_SCRIPTS.
+ * mobile: a touch phone in landscape; its viewport is always 844x390, width and height are
+ * for the desktop page (page.setViewportSize() resizes either afterwards).
+ * `errors` holds every console error, page error and failed request; realErrors() leaves out
+ * the ones that are not the page's fault.
  * @returns {{browser, context, page, logs:string[], errors:string[], close:Function}}
  */
 export async function openPage(url, { width = 1280, height = 720, mobile = false, scale = 1, pointerLock = 'emulate' } = {}) {
-  const browser = await launchBrowser();
-  const context = await browser.newContext(mobile
-    ? { viewport: { width: 844, height: 390 }, deviceScaleFactor: scale, hasTouch: true, isMobile: true,
-        userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1' }
-    : { viewport: { width, height }, deviceScaleFactor: scale });
-  if (pointerLock !== 'real') {
-    const script = POINTER_LOCK_SCRIPTS[pointerLock];
-    if (!script) throw new Error(`unknown pointerLock mode: ${pointerLock}`);
-    await context.addInitScript(script);
+  if (pointerLock !== 'real' && !Object.hasOwn(POINTER_LOCK_SCRIPTS, pointerLock)) {
+    throw new Error(`unknown pointerLock mode: ${pointerLock}`);
   }
-  const page = await context.newPage();
-  const logs = [];
-  const errors = [];
-  page.on('console', (m) => {
-    const line = `[${m.type()}] ${m.text()}`;
-    logs.push(line);
-    if (m.type() === 'error') errors.push(line);
+  const browser = await launchBrowser();
+  try {
+    const context = await browser.newContext(mobile
+      ? { viewport: { width: 844, height: 390 }, deviceScaleFactor: scale, hasTouch: true, isMobile: true,
+          userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1' }
+      : { viewport: { width, height }, deviceScaleFactor: scale });
+    if (pointerLock !== 'real') await context.addInitScript(POINTER_LOCK_SCRIPTS[pointerLock]);
+    const page = await context.newPage();
+    const logs = [];
+    const errors = [];
+    page.on('console', (m) => {
+      const isError = m.type() === 'error';
+      // Chromium's own "Failed to load resource" does not say which resource: the location does.
+      const from = isError && m.location().url ? ` (${m.location().url})` : '';
+      const line = `[${m.type()}] ${m.text()}${from}`;
+      logs.push(line);
+      if (isError) errors.push(line);
+    });
+    page.on('pageerror', (e) => errors.push(`[pageerror] ${e.stack || e.message}`));
+    page.on('requestfailed', (r) => errors.push(`[requestfailed] ${r.url()} ${r.failure()?.errorText || ''}`));
+    await page.goto(url, { waitUntil: 'domcontentloaded' });
+    await page.waitForLoadState('load', { timeout: FONT_WAIT_MS }).catch((err) => {
+      if (err.name !== 'TimeoutError') throw err;
+    });
+    return { browser, context, page, logs, errors, close: () => browser.close() };
+  } catch (err) {
+    await browser.close().catch(() => {});
+    throw err;
+  }
+}
+
+// page.evaluate() has no time limit of its own: put to a page whose main thread is stuck in a
+// loop, it never comes back. So the two helpers below keep time on this side as well.
+const ANSWER_WAIT_MS = 5000;   // allowed on top of a wait that the page ends by itself
+const PULSE_MS = 5000;         // how often a watched page is asked whether it still answers
+
+/**
+ * Save a picture of the page. Playwright holds a screenshot back until every font the page has
+ * asked for is in, so font files still on their way get FONT_WAIT_MS; after that the page's
+ * pending fetches are cut off and the picture shows the fonts there are. A page that does not
+ * answer at all is not waited for beyond that: page.screenshot() then fails by its own time limit.
+ */
+export async function screenshot(page, file) {
+  const fontsSettled = page.evaluate((ms) => new Promise((done) => {
+    const cutOff = setTimeout(() => { window.stop(); done(); }, ms);
+    document.fonts.ready.then(() => { clearTimeout(cutOff); done(); });
+  }), FONT_WAIT_MS).catch(() => {});
+  let giveUp = null;
+  await Promise.race([fontsSettled, new Promise((done) => { giveUp = setTimeout(done, FONT_WAIT_MS + ANSWER_WAIT_MS); })]);
+  clearTimeout(giveUp);
+  await page.screenshot({ path: file });
+}
+
+/**
+ * Keep asking a page a trivial question. `hung` rejects once an answer is `hangMs` overdue; a
+ * page that is merely slow, or busy with something it awaits, still answers in between. Race the
+ * work on the page against `hung` and call stop() when the work is over.
+ * @returns {{hung: Promise<never>, stop: Function}}
+ */
+export function watchPage(page, hangMs = 60000) {
+  let pulse = null;
+  let alarm = null;
+  let stopped = false;
+  const hung = new Promise((_, reject) => {
+    const ask = () => {
+      alarm = setTimeout(() => reject(new Error(`the page has not answered for ${hangMs / 1000} s`)), hangMs);
+      page.evaluate(() => 0).catch(() => {}).then(() => {
+        clearTimeout(alarm);
+        if (!stopped) pulse = setTimeout(ask, PULSE_MS);
+      });
+    };
+    ask();
   });
-  page.on('pageerror', (e) => errors.push(`[pageerror] ${e.stack || e.message}`));
-  page.on('requestfailed', (r) => errors.push(`[requestfailed] ${r.url()} ${r.failure()?.errorText || ''}`));
-  await page.goto(url, { waitUntil: 'load' });
-  return { browser, context, page, logs, errors, close: () => browser.close() };
+  return { hung, stop() { stopped = true; clearTimeout(pulse); clearTimeout(alarm); } };
+}
+
+/**
+ * Start a static server on `root`, open its index.html and return the session; `cleanup` runs
+ * after the server has stopped. close() ends the browser and the server even when one of the
+ * steps fails, and so does a failure to open the page.
+ */
+async function openServed(root, query, opts, cleanup = () => {}) {
+  const srv = await startServer({ root });
+  const shutdown = async () => { await srv.close(); cleanup(); };
+  let session;
+  try {
+    session = await openPage(srv.url + 'index.html' + query, opts);
+  } catch (err) {
+    await shutdown();
+    throw err;
+  }
+  const close = async () => {
+    try { await session.close(); } finally { await shutdown(); }
+  };
+  return { ...session, server: srv, close };
 }
 
 /**
  * Serve the game folder and open index.html. Remember to call close().
  * ZG_ROOT (or opts.root) points at a private build made with `node tools/build.mjs --out <dir>`.
  */
-export async function openGame(opts = {}) {
-  const srv = await startServer({ root: opts.root || process.env.ZG_ROOT || ROOT });
-  const session = await openPage(srv.url + 'index.html' + (opts.query || ''), opts);
-  const close = async () => { await session.close(); await srv.close(); };
-  return { ...session, server: srv, close };
+export function openGame(opts = {}) {
+  return openServed(opts.root || process.env.ZG_ROOT || ROOT, opts.query || '', opts);
 }
 
 /**
@@ -110,15 +203,18 @@ export async function openGame(opts = {}) {
 export async function openHarness(entry, opts = {}) {
   const { build } = require('esbuild');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'zg-harness-'));
-  await build({
-    entryPoints: [path.resolve(entry)], outfile: path.join(dir, 'harness.js'), bundle: true,
-    format: 'iife', target: ['es2020'], sourcemap: 'inline', logLevel: 'warning',
-    nodePaths: [path.join(ROOT, 'node_modules')],
-  });
-  fs.writeFileSync(path.join(dir, 'index.html'),
-    '<!DOCTYPE html><html><head><meta charset="utf-8"><style>html,body{margin:0;height:100%;background:#000;overflow:hidden}canvas{display:block}</style></head><body><script src="harness.js"></script></body></html>');
-  const srv = await startServer({ root: dir });
-  const session = await openPage(srv.url + 'index.html', opts);
-  const close = async () => { await session.close(); await srv.close(); fs.rmSync(dir, { recursive: true, force: true }); };
-  return { ...session, server: srv, close };
+  const removeDir = () => fs.rmSync(dir, { recursive: true, force: true });
+  try {
+    await build({
+      entryPoints: [path.resolve(entry)], outfile: path.join(dir, 'harness.js'), bundle: true,
+      format: 'iife', target: ['es2020'], sourcemap: 'inline', logLevel: 'warning',
+      nodePaths: [path.join(ROOT, 'node_modules')],
+    });
+    fs.writeFileSync(path.join(dir, 'index.html'),
+      '<!DOCTYPE html><html><head><meta charset="utf-8"><style>html,body{margin:0;height:100%;background:#000;overflow:hidden}canvas{display:block}</style></head><body><script src="harness.js"></script></body></html>');
+  } catch (err) {
+    removeDir();
+    throw err;
+  }
+  return openServed(dir, '', opts, removeDir);
 }

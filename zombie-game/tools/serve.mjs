@@ -13,19 +13,29 @@ const TYPES = {
 
 export function startServer({ port = 0, root } = {}) {
   const base = path.resolve(root || path.join(path.dirname(fileURLToPath(import.meta.url)), '..'));
+  // With the separator, so a sibling folder whose name merely begins like the root's is outside it.
+  const inside = base.endsWith(path.sep) ? base : base + path.sep;
   const server = http.createServer((req, res) => {
-    let rel = decodeURIComponent((req.url || '/').split('?')[0]);
+    // A path that cannot be decoded, or holds a NUL (fs throws on those), would otherwise end the process.
+    let rel = null;
+    try { rel = decodeURIComponent((req.url || '/').split('?')[0]); } catch { /* answered below */ }
+    if (rel === null || rel.includes('\0')) { res.writeHead(400).end(); return; }
     if (rel.endsWith('/')) rel += 'index.html';
     const file = path.join(base, rel);
-    if (!file.startsWith(base)) { res.writeHead(403).end(); return; }
+    if (file !== base && !file.startsWith(inside)) { res.writeHead(403).end(); return; }
     fs.readFile(file, (err, data) => {
       if (err) { res.writeHead(404).end('not found'); return; }
       res.writeHead(200, { 'content-type': TYPES[path.extname(file)] || 'application/octet-stream', 'cache-control': 'no-store' });
       res.end(data);
     });
   });
+  // Connections still open are dropped, so close() settles even if a client never hung up.
+  const close = () => new Promise((done) => {
+    server.close(() => done());
+    server.closeAllConnections?.();
+  });
   return new Promise((resolve) => server.listen(port, '127.0.0.1', () => {
-    resolve({ server, port: server.address().port, url: `http://127.0.0.1:${server.address().port}/`, close: () => new Promise((r) => server.close(r)) });
+    resolve({ server, port: server.address().port, url: `http://127.0.0.1:${server.address().port}/`, close });
   }));
 }
 

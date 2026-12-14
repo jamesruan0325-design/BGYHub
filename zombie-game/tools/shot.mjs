@@ -1,12 +1,27 @@
 // Screenshot tool for visual checks.
-//   node tools/shot.mjs --game --out a.png [--wait 2000] [--eval "<js run in page>"] [--mobile]
-//   node tools/shot.mjs --entry path/to/harness.js --out a.png [--wait 1500] [--size 1280x720]
-// --eval may be repeated; each runs (awaited) in order after the first wait, then --wait again.
-// --logs also prints every console line. Prints console errors; exits 1 if any page error occurred.
-import { openGame, openHarness } from './lib/browser.mjs';
+//   node tools/shot.mjs --game --out a.png [options]
+//   node tools/shot.mjs --entry path/to/harness.js --out a.png [options]
+// Options:
+//   --size WxH             viewport, default 1280x720
+//   --mobile               a touch phone in landscape, 844x390 unless --size is given
+//   --pointer-lock <mode>  how the page's pointer-lock requests are answered (tools/lib/browser.mjs):
+//                          emulate (default) grants them in script: the picture of a locked mouse;
+//                          deny refuses them as a sandboxed frame does: the free-cursor look
+//   --hint                 with deny: keep the hint box the game shows for the first seconds of the
+//                          free-cursor look; it is left out of the picture otherwise
+//   --query "?a=b"         appended to the page URL (--game)
+//   --wait ms              pause after loading and after each --eval, default 1500
+//   --eval "<js>"          run in the page (awaited) before the shot; may be repeated, runs in order
+//   --logs                 also print every console line
+// Console and page errors are always printed. Exits 1 if there was one, if an --eval threw, or if
+// the page stopped answering (a minute without an answer, or a picture that cannot be taken).
+// The page's optional web fonts failing to load is not counted; the picture then has system fonts.
+import { openGame, openHarness, realErrors, screenshot, watchPage } from './lib/browser.mjs';
 
+const USAGE = 'usage: node tools/shot.mjs (--game | --entry file.js) --out file.png [--size WxH] [--mobile] ' +
+  '[--pointer-lock emulate|deny] [--hint] [--query "?a=b"] [--wait ms] [--eval js]... [--logs]';
 const args = process.argv.slice(2);
-const opt = { evals: [], wait: 1500, size: '1280x720' };
+const opt = { evals: [], wait: 1500, size: null, pointerLock: 'emulate' };
 for (let i = 0; i < args.length; i++) {
   const a = args[i];
   if (a === '--game') opt.game = true;
@@ -17,30 +32,50 @@ for (let i = 0; i < args.length; i++) {
   else if (a === '--size') opt.size = args[++i];
   else if (a === '--eval') opt.evals.push(args[++i]);
   else if (a === '--query') opt.query = args[++i];
+  else if (a === '--pointer-lock') opt.pointerLock = args[++i];
+  else if (a === '--hint') opt.hint = true;
   else if (a === '--logs') opt.logs = true;
-  else { console.error('unknown arg', a); process.exit(2); }
+  else { console.error(`unknown arg ${a}\n${USAGE}`); process.exit(2); }
 }
-if (!opt.out || (!opt.game && !opt.entry)) {
-  console.error('usage: node tools/shot.mjs (--game | --entry file.js) --out file.png [--wait ms] [--eval js]... [--size WxH] [--mobile]');
+const size = /^(\d+)x(\d+)$/.exec(opt.size || '1280x720');
+if (!opt.out || (!opt.game && !opt.entry) || !size || !(opt.wait >= 0) || opt.evals.includes(undefined) ||
+    (opt.pointerLock !== 'emulate' && opt.pointerLock !== 'deny')) {
+  console.error(USAGE);
   process.exit(2);
 }
-const [width, height] = opt.size.split('x').map(Number);
-const s = opt.game
-  ? await openGame({ width, height, mobile: opt.mobile, query: opt.query })
-  : await openHarness(opt.entry, { width, height, mobile: opt.mobile });
-try {
-  await s.page.waitForTimeout(opt.wait);
+const width = Number(size[1]);
+const height = Number(size[2]);
+const view = { width, height, mobile: opt.mobile, pointerLock: opt.pointerLock };
+
+async function takePicture(page) {
+  if (opt.mobile && opt.size) await page.setViewportSize({ width, height });
+  // The hint (built by src/input.js) would sit over the scene in nearly every picture of this mode.
+  if (opt.pointerLock === 'deny' && !opt.hint) await page.addStyleTag({ content: '#touch-root .tc-hint { visibility: hidden !important; }' });
+  await page.waitForTimeout(opt.wait);
   for (const js of opt.evals) {
-    const r = await s.page.evaluate(js);
+    const r = await page.evaluate(js);
     if (r !== undefined) console.log('eval →', JSON.stringify(r));
-    await s.page.waitForTimeout(opt.wait);
+    await page.waitForTimeout(opt.wait);
   }
-  await s.page.screenshot({ path: opt.out });
-  console.log('saved', opt.out);
-} finally {
-  if (opt.logs && s.logs.length) console.log('CONSOLE:\n' + s.logs.join('\n'));
-  if (s.errors.length) console.log('PAGE ERRORS:\n' + s.errors.join('\n'));
-  const failed = s.errors.length > 0;
-  await s.close();
-  process.exitCode = failed ? 1 : 0;
+  await screenshot(page, opt.out);
 }
+
+const s = opt.game ? await openGame({ ...view, query: opt.query }) : await openHarness(opt.entry, view);
+// A page stuck in a loop (its own, or an --eval's) answers none of the steps: the watch ends the wait.
+const watch = watchPage(s.page);
+let failed = false;
+try {
+  await Promise.race([takePicture(s.page), watch.hung]);
+  console.log('saved', opt.out);
+} catch (err) {
+  failed = true;
+  console.error(String((err && err.message) || err));
+} finally {
+  watch.stop();
+  if (opt.logs && s.logs.length) console.log('CONSOLE:\n' + s.logs.join('\n'));
+  const errors = realErrors(s.errors);
+  if (errors.length) console.log('PAGE ERRORS:\n' + errors.join('\n'));
+  failed = failed || errors.length > 0;
+  await s.close();
+}
+process.exitCode = failed ? 1 : 0;
