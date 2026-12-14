@@ -296,7 +296,7 @@ const TOUCH_MANUAL = [
   ['左半屏', '拖动摇杆移动，推到底冲刺'],
   ['右半屏', '滑动转动视角'],
   ['开火键', '按住射击，按住时也能拖动视角'],
-  ['自动开火', '准星对准感染者时自动射击'],
+  ['自动开火', '有效射程内对准感染者自动射击'],
 ];
 // An entry marked 'more' is one the smallest windows leave out: they have room for the first steps only.
 const KEYBOARD_COACH = [
@@ -313,7 +313,7 @@ const MANUAL_LOOK_ENTRY = 1;              // index of the look entry in KEYBOARD
 const COACH_LOOK_ENTRY = 2;               // ... and in KEYBOARD_COACH: the extra entry follows it
 
 const TIP_TEXT_KEYBOARD = ['', '弹匣将空 · 按 R 换弹', '弹匣已空 · 按 R 换弹', '弹药耗尽 · 按 1 换手枪', '换弹中'];
-const TIP_TEXT_TOUCH = ['', '弹匣将空 · 点换弹键', '弹匣已空 · 点换弹键', '弹药耗尽 · 请切换武器', '换弹中'];
+const TIP_TEXT_TOUCH = ['', '弹匣将空 · 点换弹键', '弹匣已空 · 点换弹键', '弹药耗尽 · 点武器键', '换弹中'];
 const TIP_TONE = ['', 'warn', 'bad', 'bad', ''];
 
 function manualMarkup(isTouch) {
@@ -1469,6 +1469,23 @@ export function createHud(ctx) {
   const primaryButton = { title: $('btn-start'), pause: $('btn-resume'), gameover: $('btn-again') };
   const screenTitles = { title: '尸潮之夜', pause: '暂停', gameover: '你倒下了' };
 
+  // A document the user has not acted on yet may not move the focus by script: a sandboxed frame refuses
+  // it, with an error on the console each time. Until then a request is only remembered, and the first key
+  // pressed carries it out (see the document's key handler below). A pointer goes where it points instead.
+  let gestureSeen = false;        // a key or pointer went down; for browsers without navigator.userActivation
+  let focusWanted = null;         // the control a request made too early was for
+
+  function userHasActed() {
+    const activation = navigator.userActivation;
+    return activation ? activation.hasBeenActive : gestureSeen;
+  }
+
+  function focusOn(node) {
+    focusWanted = null;
+    if (userHasActed()) node.focus(focusOpts);
+    else focusWanted = node;
+  }
+
   const settingInputs = {
     sensitivity: $('set-sensitivity'), volume: $('set-volume'), muted: $('set-muted'),
     invertY: $('set-invert-y'), autoFire: $('set-auto-fire'),
@@ -1590,13 +1607,13 @@ export function createHud(ctx) {
     menu.classList.remove('is-intro');
     setView('settings');
     showAllSettings();              // after the switch: the reload note is fitted to the panel as laid out
-    settingInputs.sensitivity.focus(focusOpts);
+    focusOn(settingInputs.sensitivity);
   }
 
   function closeSettings() {
     if (view !== 'settings') return;
     setView('main');
-    $('btn-settings').focus(focusOpts);
+    focusOn($('btn-settings'));
   }
 
   function fillTitle(data) {
@@ -1649,6 +1666,7 @@ export function createHud(ctx) {
   function showScreen(name, data) {
     screen = name === 'title' || name === 'pause' || name === 'gameover' ? name : null;
     root.dataset.screen = screen || 'play';
+    focusWanted = null;             // a request left over from the screen before belongs to that screen
     setView('main');
     for (let i = 0; i < screenParts.length; i++) {
       screenParts[i].node.hidden = !screen || screenParts[i].screens.indexOf(screen) < 0;
@@ -1665,10 +1683,10 @@ export function createHud(ctx) {
       reset();
       calmVitalsFx();
       fillTitle(data);
-      primaryButton.title.focus(focusOpts);
+      focusOn(primaryButton.title);
     } else if (screen === 'pause') {
       fillPause();
-      primaryButton.pause.focus(focusOpts);
+      focusOn(primaryButton.pause);
     } else if (screen === 'gameover') {
       reset();
       fillGameOver(data);
@@ -1677,7 +1695,7 @@ export function createHud(ctx) {
       menu.classList.add('is-arming');
       armTimer = setTimeout(() => {
         menu.classList.remove('is-arming');
-        if (screen === 'gameover' && view === 'main') primaryButton.gameover.focus(focusOpts);
+        if (screen === 'gameover' && view === 'main') focusOn(primaryButton.gameover);
       }, GAMEOVER_ARM_MS);
     } else {
       // Back to the fight: keys must not land on a button that is no longer visible.
@@ -1726,7 +1744,7 @@ export function createHud(ctx) {
       const buttons = Array.from(menu.querySelectorAll('button')).filter((b) => b.offsetParent !== null);
       const at = buttons.indexOf(e.target);
       if (at >= 0 && buttons.length > 1) {
-        buttons[(at + (e.key === 'ArrowDown' ? 1 : buttons.length - 1)) % buttons.length].focus(focusOpts);
+        focusOn(buttons[(at + (e.key === 'ArrowDown' ? 1 : buttons.length - 1)) % buttons.length]);
       }
       e.preventDefault();
     }
@@ -1752,12 +1770,31 @@ export function createHud(ctx) {
       e.stopPropagation();          // as inside the menu: gameplay never sees the key that left it
       return;
     }
-    if (key !== 'Enter' && key !== 'Tab' && key !== 'ArrowDown' && key !== 'ArrowUp') return;
+    if (key !== 'Enter' && key !== 'Tab' && key !== 'ArrowDown' && key !== 'ArrowUp') {
+      // Any other key still makes good the focus the screen asked for before it was allowed (Esc is the
+      // one key browsers do not count as the user acting, so it can leave the request standing).
+      if (focusWanted && userHasActed()) focusOn(focusWanted);
+      return;
+    }
     const target = view === 'settings' ? settingInputs.sensitivity : primaryButton[screen];
-    target.focus(focusOpts);
+    focusOn(target);
     if (key === 'Enter' && !e.repeat && view === 'main') target.click();
     e.preventDefault();
   });
+
+  // Where the browser does not say whether the user has acted, the first key or pointer going down is the
+  // sign; it is taken on the way down to the page, so the key handlers above already find it set.
+  if (!navigator.userActivation) {
+    const onGesture = () => {
+      gestureSeen = true;
+      window.removeEventListener('keydown', onGesture, true);
+      window.removeEventListener('pointerdown', onGesture, true);
+    };
+    window.addEventListener('keydown', onGesture, true);
+    window.addEventListener('pointerdown', onGesture, true);
+  }
+  // A pointer on the menu has chosen its own place: a key after it must not pull the focus elsewhere.
+  menu.addEventListener('pointerdown', () => { focusWanted = null; });
 
   // ---- start-up ---------------------------------------------------------------------------------
   // Promote the parked font stylesheet (see index.html) once it has loaded.

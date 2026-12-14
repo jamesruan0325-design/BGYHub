@@ -125,6 +125,7 @@ export async function openPage(url, { width = 1280, height = 720, mobile = false
 // page.evaluate() has no time limit of its own: put to a page whose main thread is stuck in a
 // loop, it never comes back. So the two helpers below keep time on this side as well.
 const ANSWER_WAIT_MS = 5000;   // allowed on top of a wait that the page ends by itself
+const PICTURE_WAIT_MS = 30000; // page.screenshot()'s time limit; stated here because the page is told when it ends
 const PULSE_MS = 5000;         // how often a watched page is asked whether it still answers
 
 /**
@@ -132,16 +133,24 @@ const PULSE_MS = 5000;         // how often a watched page is asked whether it s
  * asked for is in, so font files still on their way get FONT_WAIT_MS; after that the page's
  * pending fetches are cut off and the picture shows the fonts there are. A page that does not
  * answer at all is not waited for beyond that: page.screenshot() then fails by its own time limit.
+ * A page that was only busy gets round to the question late. The cut still helps then while the
+ * picture is being waited for (it is held back for the same fonts). Once that wait must be over
+ * too, the page leaves alone whatever it is fetching by then; it is told the moment as a time of
+ * day, browser and tool reading the same clock.
  */
 export async function screenshot(page, file) {
-  const fontsSettled = page.evaluate((ms) => new Promise((done) => {
-    const cutOff = setTimeout(() => { window.stop(); done(); }, ms);
+  const wait = FONT_WAIT_MS + ANSWER_WAIT_MS;
+  const fontsSettled = page.evaluate(({ ms, until }) => new Promise((done) => {
+    const cutOff = setTimeout(() => {
+      if (Date.now() < until) window.stop();
+      done();
+    }, ms);
     document.fonts.ready.then(() => { clearTimeout(cutOff); done(); });
-  }), FONT_WAIT_MS).catch(() => {});
+  }), { ms: FONT_WAIT_MS, until: Date.now() + wait + PICTURE_WAIT_MS }).catch(() => {});
   let giveUp = null;
-  await Promise.race([fontsSettled, new Promise((done) => { giveUp = setTimeout(done, FONT_WAIT_MS + ANSWER_WAIT_MS); })]);
+  await Promise.race([fontsSettled, new Promise((done) => { giveUp = setTimeout(done, wait); })]);
   clearTimeout(giveUp);
-  await page.screenshot({ path: file });
+  await page.screenshot({ path: file, timeout: PICTURE_WAIT_MS });
 }
 
 /**

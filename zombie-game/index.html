@@ -675,6 +675,10 @@ input[type="checkbox"]:focus-visible { outline: 2px solid var(--sodium); outline
 .coach.is-on { opacity: 1; }
 .coach span { display: inline-flex; align-items: center; gap: .4rem; }
 .coach em { color: var(--sodium); font-style: normal; font-weight: 700; }
+/* The note on the free-cursor look is not built here (src/input.js shows it in #touch-root for the first seconds of
+   a run played without the pointer lock, 36% down the left edge and at most two lines high), but it is one more plate
+   among these: it keeps their margin, and the layouts below that have something else in its place move it. */
+#touch-root .tc-hint { left: var(--pad); }
 
 /* full-screen feedback */
 .fx-vignette { inset: 0; opacity: 0; }
@@ -816,6 +820,10 @@ input[type="checkbox"]:focus-visible { outline: 2px solid var(--sodium); outline
   .boss-head { gap: .4rem; }
   .boss-warn { letter-spacing: .1em; }
   .announce, .toasts { top: 24%; }
+  /* The banners and toasts take the place of the note on the free-cursor look. It goes under the radar, set tight
+     enough for its two lines to end above a banner on a 640px-high screen. (A boss bar would lie there too, but
+     the note belongs to the first seconds of a run.) */
+  #touch-root .tc-hint { top: calc(var(--pad) + var(--radar) + .3rem); right: var(--pad); padding-block: 4px; line-height: 1.4; }
   .coach { left: var(--pad); right: var(--pad); bottom: calc(var(--pad) + 9.4rem); }
   /* the new-weapon plate would lie on the reload tip: it goes to the left edge, above the weapon slots */
   .unlock { left: var(--pad); right: auto; bottom: calc(var(--pad) + 9.6rem); border-right: 0; border-left: 3px solid var(--sodium); }
@@ -1010,6 +1018,7 @@ input[type="checkbox"]:focus-visible { outline: 2px solid var(--sodium); outline
    and that hint. */
 @media (orientation: landscape) and (max-height: 430px) {
   #hud-root:not(.is-touch) .hud { --pad: .75rem; --radar: 6.2rem; }
+  #touch-root .tc-hint { left: .75rem; }   /* outside the HUD, so the margin is repeated for it */
   #hud-root:not(.is-touch) .pops { height: 3.1rem; }
   #hud-root:not(.is-touch) .coach { gap: .2rem 1rem; padding: .3rem .8rem .35rem; }
 }

@@ -40,8 +40,9 @@ const AIM_PULL_REACH = 0.6;        // the pull helps while the crosshair passes 
 const AIM_PULL_RATE = 0.6;         // rad/s
 const AIM_PULL_REST = 0.4;         // seconds the pull stays off after the thumb steered up or down itself
 const AIM_STEER_SLOPE = 0.5;       // a drag this steep (vertical over sideways travel) is such steering whichever way it goes
-const AIM_THUMB_PLAY = 0.45;       // px up and down from where a thumb rests that are a hand not keeping still, not steering;
-                                   // both ways together stay under one pixel, so a move of a whole one always counts
+const AIM_THUMB_PLAY = 0.45;       // px up and down from where a thumb comes down that are a hand not keeping still, not
+                                   // steering. A thumb that has steered and turns round has the whole play to cross,
+                                   // twice this: still under one pixel, so a move of a whole one always counts
 const AIM_STILL = 0.001;           // the view has not moved up or down while its aim direction's y stays within this
 const AIM_AWAY_MAX = 1;            // seconds the pull waits for a zombie that swayed away from where the thumb aimed
 const MOUSE_ID = 'mouse';          // stands in for a touch identifier (those are numbers)
@@ -64,11 +65,15 @@ const KEY_TO_CODE = {
 };
 
 const STYLE_ID = 'touch-controls-style';
-const FALLBACK_HINT = '鼠标未锁定 · 移动鼠标转动视角，光标停在画面上下左右边缘可持续转动';
-const RELOCK_HINT = ' · 点击画面可重新锁定鼠标';
+// The free-cursor hint is two short lines: what is the matter (or what would mend it), and how to turn.
+const HINT_UNLOCKED = '鼠标未锁定';
+const HINT_RELOCK = '点击画面可重新锁定鼠标';
+const HINT_EDGES = '光标停在画面边缘持续转动';
 
 // The palette repeats the HUD's (slate plates, bone ink, sodium amber, dried blood) on purpose,
-// but nothing here depends on the page's own stylesheet.
+// but nothing here depends on the page's own stylesheet. The free-cursor hint lies at the left
+// edge, level with the crosshair in a low window, so it has to end short of the middle; the
+// page may move it to suit its HUD.
 const STYLE = `
 #touch-root{position:absolute;inset:0;z-index:10;pointer-events:none}
 .tc-layer{position:absolute;inset:0;overflow:hidden;pointer-events:none;touch-action:none;
@@ -116,9 +121,9 @@ const STYLE = `
 .tc-pause svg{width:20px;height:20px;stroke-width:3}
 .tc-pause.is-down{transform:none;background:none}
 .tc-pause.is-down i{background:rgba(var(--tc-amber),.5);border-color:rgb(var(--tc-amber))}
-.tc-hint{position:absolute;left:24px;top:36%;max-width:min(320px,60%);padding:7px 14px 7px 11px;
-  background:rgba(27,39,48,.88);border-left:3px solid #f1a43a;color:#ece4d0;
-  font:500 13px/1.55 inherit;letter-spacing:.06em;pointer-events:none;opacity:0;
+.tc-hint{position:absolute;left:24px;right:calc(50% + 30px);top:36%;box-sizing:border-box;width:fit-content;
+  padding:7px 14px 7px 11px;background:rgba(27,39,48,.88);border-left:3px solid #f1a43a;color:#ece4d0;
+  line-height:1.5;letter-spacing:.06em;white-space:pre-line;pointer-events:none;opacity:0;
   animation:tc-hint 9s ease both}
 @keyframes tc-hint{0%{opacity:0;transform:translateX(-8px)}5%{opacity:1;transform:none}90%{opacity:1}100%{opacity:0}}
 `;
@@ -229,6 +234,8 @@ function createTouchControls(root, raw) {
     const short = Math.min(rect.width || window.innerWidth, rect.height || window.innerHeight);
     unit = clamp(Math.round(short * 0.15), 56, 72);
     layer.style.setProperty('--tc-u', `${unit}px`);
+    // Also where the page's own stylesheet can read it: the HUD sets plates beside the controls.
+    if (root.parentElement) root.parentElement.style.setProperty('--tc-u', `${unit}px`);
   }
 
   function placeStick() {
@@ -322,6 +329,7 @@ function createTouchControls(root, raw) {
       lookSpare.t = lookDrag.t;
     }
     dragStart(lookDrag, t, stamp);
+    raw.thumbDown = true;
   }
 
   /** The steering finger lifted: a spare still on the glass carries on from where it is now. */
@@ -331,6 +339,7 @@ function createTouchControls(root, raw) {
     lookDrag.y = lookSpare.y;
     lookDrag.t = lookSpare.t;
     lookSpare.id = null;
+    if (lookDrag.id !== null) raw.thumbDown = true;
   }
 
   function fireEnd() {
@@ -354,6 +363,7 @@ function createTouchControls(root, raw) {
     } else if (role === 'fire') {
       if (fireDrag.id !== null) return;
       dragStart(fireDrag, t, stamp);
+      raw.thumbDown = true;
       pad.fire = true;
       raw.firePulse = true;
       fireButton.classList.add('is-down');
@@ -503,12 +513,13 @@ export function createInput(ctx) {
 
   /**
    * What the DOM reported since the last update(): look in radians (before sensitivity), one-shots.
-   * `thumbY` is how far the looking thumb itself went down the glass, in px. `firePulse` remembers
-   * a trigger press until it has been sampled, so a click or tap that is over before the next
-   * frame still fires.
+   * `thumbY` is how far the looking thumb itself went down the glass, in px, and `thumbDown` that
+   * a thumb began to steer the view (it came down, or took over from one that lifted). `firePulse`
+   * remembers a trigger press until it has been sampled, so a click or tap that is over before the
+   * next frame still fires.
    */
   const raw = {
-    lookX: 0, lookY: 0, thumbY: 0,
+    lookX: 0, lookY: 0, thumbY: 0, thumbDown: false,
     jump: false, reload: false, grenade: false, pause: false, firePulse: false,
     switchTo: null, switchDelta: 0,
   };
@@ -585,7 +596,7 @@ export function createInput(ctx) {
   }
 
   function clearRaw() {
-    raw.lookX = 0; raw.lookY = 0; raw.thumbY = 0;
+    raw.lookX = 0; raw.lookY = 0; raw.thumbY = 0; raw.thumbDown = false;
     raw.jump = false; raw.reload = false; raw.grenade = false; raw.pause = false; raw.firePulse = false;
     raw.switchTo = null; raw.switchDelta = 0;
   }
@@ -649,7 +660,7 @@ export function createInput(ctx) {
     const el = document.createElement('div');
     el.className = 'tc-hint';
     // A click can only bring the lock back where it has been granted before: never in a sandboxed frame.
-    el.textContent = everLocked && lockFailures < MAX_LOCK_FAILURES ? FALLBACK_HINT + RELOCK_HINT : FALLBACK_HINT;
+    el.textContent = `${everLocked && lockFailures < MAX_LOCK_FAILURES ? HINT_RELOCK : HINT_UNLOCKED}\n${HINT_EDGES}`;
     el.addEventListener('animationend', () => {
       if (hint === el) hint = null;
       el.remove();
@@ -1083,8 +1094,10 @@ export function createInput(ctx) {
       // A thumb on the glass is never perfectly still. Its travel up or down is steering once it
       // leaves the play of a resting hand; from the end of the play every bit further the same way
       // counts at once, however slowly it comes. Which way it went is kept: the pull never works
-      // against it (see pitchPull).
+      // against it (see pitchPull). The play is measured from where a thumb began to steer, not
+      // from where the touch before it happened to leave off.
       let steered = false;
+      if (raw.thumbDown) aimThumbPlay = 0;
       if (raw.thumbY !== 0) {
         aimThumbPlay += raw.thumbY * flip;
         if (Math.abs(aimThumbPlay) > AIM_THUMB_PLAY) {

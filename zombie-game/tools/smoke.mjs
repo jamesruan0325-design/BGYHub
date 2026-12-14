@@ -371,7 +371,7 @@ async function fallbackPass(page, errors) {
   check('a run starts although the lock is refused', st.mode === 'playing', `mode=${st.mode}`);
   check('look mode is the free-cursor fallback', st.look === 'fallback' && !st.locked && !st.lockHeld, `look=${st.look} locked=${st.locked}`);
   const hint = await page.evaluate(() => window.__smoke.hint);
-  check('a hint explains the free-cursor look', hint.length > 0, hint);
+  check('a hint explains the free-cursor look', hint.trim().length > 0, hint.replace(/\s+/g, ' '));
 
   stage = 'free-cursor mouse look';
   await page.mouse.move(cx, cy);

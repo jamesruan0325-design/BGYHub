@@ -1373,6 +1373,14 @@ function createGrenades(ctx, geometry) {
             const fx = p.x <= c.minX ? -1 : p.x >= c.maxX ? 1 : 0;
             const fy = p.y <= c.minY ? -1 : p.y >= c.maxY ? 1 : 0;
             const fz = p.z <= c.minZ ? -1 : p.z >= c.maxZ ? 1 : 0;
+            if (fx * fx + fy * fy + fz * fz > 1) {
+              // Past an edge it is in front of no face at all: a lob from just above the top edge of
+              // whatever the thrower leans on goes over it. Only the box itself can still be hit,
+              // and has to be looked for: the skin is thinner than one frame of flight.
+              const tt = rayAABB(p.x, p.y, p.z, dx, dy, dz, c, best, normal);
+              if (tt >= 0 && tt < best) { best = tt; hit = true; nx = normal.x; ny = normal.y; nz = normal.z; }
+              continue;
+            }
             if (dx * fx < 0) { best = 0; hit = true; nx = fx; ny = 0; nz = 0; }
             else if (dz * fz < 0) { best = 0; hit = true; nx = 0; ny = 0; nz = fz; }
             else if (dy * fy < 0) { best = 0; hit = true; nx = 0; ny = fy; nz = 0; }
@@ -1460,6 +1468,8 @@ export function createWeapons(ctx) {
     id, def: config.weapons[id], unlocked: false, mag: 0, reserve: 0, reloading: false, reloadLeft: 0,
     fireTimer: 0,    // seconds until the rpm allows the next round
     holdTimer: 0,    // semi-auto: seconds until a held trigger repeats
+    // Radians that firing has added to the cone. Other modules may read it (touch auto-fire rests the
+    // trigger by it), and a gun left alone comes back to exactly 0, not to a small remainder.
     bloom: 0,
     bloomHold: 0,    // seconds before bloom starts to recover
   }));
