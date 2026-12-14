@@ -28,6 +28,7 @@ const MOUND_CAP = 48;
 
 // ---- behaviour tuning that is not part of CONFIG -------------------------------------------
 const DIRECT_RANGE = 9;           // with line of sight inside this range zombies walk straight in
+const MELEE_TRIGGER = 0.92;       // fraction of its attack range at which a zombie starts a swing
 const MELEE_SLACK = 0.35;         // extra reach granted when the swing lands
 const MELEE_ARC = 1.0;            // half-angle (rad) in front of the zombie that a swing covers
 const LUNGE_SPEED = 1.6;          // forward shove (m/s, decays) as a swing lands
@@ -54,10 +55,19 @@ const SINK_TIME = 2;
 const EXPLODER_CHAIN_DELAY = 0.14; // exploders killed by a blast go off a beat later
 const STUCK_WINDOW = 1;           // seconds per progress sample
 const STUCK_SIDESTEP_AFTER = 2;   // samples without progress before trying to go around
-const STUCK_REEMERGE_AFTER = 6;   // ...before burrowing to a fresh spawn point
+const STUCK_FLIP_AFTER = 4;       // ...before trying the other side
+const STUCK_REEMERGE_AFTER = 6;   // samples of being held in place before burrowing to a fresh spawn point
+const STUCK_CLEAR_GAIN = 0.9;     // m of path gained that frees a sidestepping zombie (just short of a nav cell)
 const CROWD_RANGE = 9;            // inside this range a blocked zombie is queueing, not stuck
 const QUEUE_SLACK = 0.06;         // m of overlap with the zombie ahead at which a queueing one stops pushing
+const QUEUE_HELD = 0.3;           // queue level from which a zombie counts as held up by the one ahead
+const BESIDE_MARGIN = 1;          // m beyond its attack range within which a zombie counts as beside its prey
+const WAY_TURNED = 0.5;           // cosine of the turn from which the way to its prey counts as swung round
+const BARREL_SLIP = 0.5;          // share of a stride into a drum that is turned into a slide round it
+const BARREL_HEAD_ON = 0.1;       // below this sideways share of its heading a zombie has to pick a side
 const BOSS_SPECIAL_GAP = 1.4;     // breathing room between two boss abilities
+const SLAM_COVER_HEIGHT = 1.8;    // only cover the player cannot see over stops the slam's shockwave
+const SLAM_COVER_SPREAD = 0.35;   // m to either side that must be covered too: a post or a trunk is no shelter
 const MOUND_LINGER = 1.6;
 
 // =============================================================================================
@@ -1076,12 +1086,13 @@ function makeRecord() {
     radius: 0, height: 0, health: 0, maxHealth: 0, state: 'dead',
     // ---- private ----
     rig: null, scale: 1, col: new Float32Array(SLOT_COUNT * 3),
-    speed: 0, damageMul: 1, modHp: 1, modSpeed: 1, modBossHp: 1, mass: 1, stopDist: 1,
+    speed: 0, damageMul: 1, modHp: 1, modSpeed: 1, modBossHp: 1, mass: 1, stopDist: 1, arriveDist: ARRIVE_DIST,
     stateT: 0, sub: SUB_NONE, struck: false,
     vel: 0, kvx: 0, kvz: 0, fx: 0, fz: -1, sepX: 0, sepZ: 0, blocked: false, press: 0, queue: 0, flank: 1,
     prevX: 0, prevZ: 0, fwdSpeed: 0, wantMove: false,
     atkCd: 0, spitCd: 0, chargeCd: 0, slamCd: 0, specialCd: 0, summonsDone: 0, summonQueue: 0,
-    los: true, losT: 0, sidestep: 0, stuckT: 0, stuckN: 0, stuckX: 0, stuckZ: 0,
+    los: true, losT: 0, sidestep: 0, stuckT: 0, stuckN: 0, stuckHeld: 0, stuckPush: 0, stuckX: 0, stuckZ: 0,
+    wayYaw: 0, wayNow: 0, turned: false, queued: false, jammed: false,
     wanderT: 0, wanderX: 0, wanderZ: 0, wanderGo: false, groanT: 0,
     // animation
     animT: 0, phase: 0, move: 0, aggro: 0, sprint: 0, seedA: 0, seedB: 0,
@@ -1289,7 +1300,9 @@ export function createZombies(ctx) {
     z.act = ACT_NONE; z.acting = false; z.actW = 0;
     z.sub = SUB_NONE;
     z.bodyTop = 0;
-    z.stuckN = 0; z.stuckT = 0; z.sidestep = 0;
+    z.stuckN = 0; z.stuckHeld = 0; z.stuckT = 0; z.stuckPush = 0; z.sidestep = 0;
+    z.queued = false; z.jammed = false;
+    z.turned = false; z.wayYaw = 0; z.wayNow = 0;
     z.prevX = z.pos.x; z.prevZ = z.pos.z;
     addMound(z.pos.x, z.pos.z, z.radius, tuning.riseTime + MOUND_LINGER);
     computePose(z, tuning);
@@ -1325,6 +1338,9 @@ export function createZombies(ctx) {
     z.mass = def.radius * def.radius;
     const playerRadius = ctx.player && ctx.player.radius > 0 ? ctx.player.radius : cfg.player.radius;
     z.stopDist = Math.max(playerRadius + def.radius + 0.22, def.attackRange * 0.78);
+    // The slow-down has to end inside the distance at which a swing starts, or prey that keeps
+    // backing away is followed at its own pace and never attacked.
+    z.arriveDist = Math.min(ARRIVE_DIST, Math.max(0.05, def.attackRange * MELEE_TRIGGER - z.stopDist));
     z.boundR = def.height * 0.62 + def.radius;
     z.riseDepth = rig.dims.top * z.scale * 1.12;
 
@@ -1399,6 +1415,8 @@ export function createZombies(ctx) {
   function startMelee(z) {
     const def = z.def;
     z.state = 'attack';
+    z.stuckN = 0;            // a zombie that can reach its prey is where it wants to be
+    z.stuckHeld = 0;
     if (def.explode) startAction(z, ACT_SWELL, def.attackWindup, 0, 0.3);
     else startAction(z, ACT_MELEE, def.attackWindup, 0.15, 0.32);
     events.emit('zombie:attack', { zombie: z, type: z.type, position: z.pos });
@@ -1460,13 +1478,17 @@ export function createZombies(ctx) {
       nav.sampleDir(z.pos.x, z.pos.z, navDir);
       if (navDir.x !== 0 || navDir.z !== 0) wishYaw = Math.atan2(-navDir.x, -navDir.z);
     }
+    // The progress watchdog has to know when the way to the prey swings round between two of
+    // its samples.
+    if (Math.cos(wishYaw - z.wayYaw) < WAY_TURNED) z.turned = true;
+    z.wayNow = wishYaw;
     // Queueing behind another zombie: ease off, stop leaning on it, and try to flow around.
     z.queue = damp(z.queue, z.blocked ? 1 : 0, 8, dt);
     if (dist > stop) {
       wishSpeed = z.speed * (1 - 0.5 * z.queue) * clamp01(1 - z.press / QUEUE_SLACK)
-        * clamp((dist - stop) / ARRIVE_DIST, 0.12, 1);
+        * clamp((dist - stop) / z.arriveDist, 0.12, 1);
       wishYaw += z.flank * 0.7 * z.queue + z.sidestep;
-      z.wantMove = !(z.queue > 0.3 && dist < CROWD_RANGE);
+      z.wantMove = !(z.queue > QUEUE_HELD && dist < CROWD_RANGE);
     }
 
     if (def.boss) {
@@ -1489,7 +1511,7 @@ export function createZombies(ctx) {
       }
     }
 
-    if (z.atkCd <= 0 && dist <= def.attackRange * 0.92 && Math.abs(angleDelta(z.yaw, faceYaw)) < MELEE_ARC && canReachUp(z)) {
+    if (z.atkCd <= 0 && dist <= def.attackRange * MELEE_TRIGGER && Math.abs(angleDelta(z.yaw, faceYaw)) < MELEE_ARC && canReachUp(z)) {
       startMelee(z);
     }
   }
@@ -1531,6 +1553,33 @@ export function createZombies(ctx) {
     }
   }
 
+  /**
+   * True when cover stands between a zombie and the player. Low props do not count, and the
+   * cover has to be wide enough to hide behind.
+   */
+  function playerBehindCover(z) {
+    const cols = ctx.world ? ctx.world.colliders : null;
+    if (!cols) return false;
+    const dx = tgtX - z.pos.x;
+    const dz = tgtZ - z.pos.z;
+    const len = Math.sqrt(dx * dx + dz * dz);
+    if (len < 1e-3) return false;
+    const ux = dx / len;
+    const uz = dz / len;
+    for (let side = -1; side <= 1; side++) {
+      const ox = z.pos.x - uz * side * SLAM_COVER_SPREAD;
+      const oz = z.pos.z + ux * side * SLAM_COVER_SPREAD;
+      let blocked = false;
+      for (let i = 0; i < cols.length && !blocked; i++) {
+        const c = cols[i];
+        if (!c.bullets || c.active === false) continue;
+        blocked = rayAABB(ox, SLAM_COVER_HEIGHT, oz, ux, 0, uz, c, len) >= 0;
+      }
+      if (!blocked) return false;
+    }
+    return true;
+  }
+
   /** Boss ability selection while chasing. Returns true when an ability was started. */
   function bossDecide(z, dist) {
     const def = z.def;
@@ -1545,7 +1594,7 @@ export function createZombies(ctx) {
       return true;
     }
     const slam = def.slam;
-    if (slam && z.slamCd <= 0 && dist <= slam.range) {
+    if (slam && z.slamCd <= 0 && dist <= slam.range && !playerBehindCover(z)) {
       z.state = 'special';
       z.sub = SUB_SLAM_TELE;
       startAction(z, ACT_SLAM, slam.telegraph, 0.16, 0.5);
@@ -1586,10 +1635,10 @@ export function createZombies(ctx) {
         break;
       case SUB_CHARGE: {
         const c = def.charge;
-        turnMul = 0.3;                 // committed: it can barely steer, so a sidestep dodges it
+        turnMul = 0.12;                // committed: it can barely steer, so a sidestep dodges it
         accelMul = 3;
         wishSpeed = c.speed;
-        const reach = z.radius + (p ? p.radius || cfg.player.radius : 0) + 0.5;
+        const reach = z.radius + (p ? p.radius || cfg.player.radius : 0) + 0.3;
         if (hasTarget && !z.struck && dist < reach && canReachUp(z)) {
           z.struck = true;
           p.damage(c.damage * z.damageMul, z.pos, 'charge');
@@ -1611,8 +1660,9 @@ export function createZombies(ctx) {
           z.slamCd = s.cooldown;
           eventPos.copy(z.pos);
           events.emit('boss:slam', { position: eventPos, radius: s.radius });
-          // The shockwave travels along the ground: being airborne dodges it.
-          if (hasTarget && dist <= s.radius && p.onGround) {
+          // The shockwave travels along the ground: being airborne dodges it, and so does
+          // getting behind solid cover before it lands.
+          if (hasTarget && dist <= s.radius && p.onGround && !playerBehindCover(z)) {
             p.damage(s.damage * z.damageMul, z.pos, 'slam');
             if (dist > 1e-3) p.knockback(dx / dist, dz / dist, def.knockback * 0.8);
           }
@@ -1856,6 +1906,7 @@ export function createZombies(ctx) {
     const nav = ctx.nav;
     const p = nav && nav.pickSpawn ? nav.pickSpawn(tgtX, tgtZ, spawnOpts) : null;
     z.stuckN = 0;
+    z.stuckHeld = 0;
     if (!p) return;
     z.pos.set(p.x, 0, p.z);
     z.yaw = Math.atan2(-(tgtX - p.x), -(tgtZ - p.z));
@@ -1864,12 +1915,45 @@ export function createZombies(ctx) {
     events.emit('zombie:spawn', { zombie: z });
   }
 
+  /**
+   * Drums are round, and the nav grid does not know them, so paths lead straight through:
+   * push the body out along the line of centres so that it slides round. A zombie walking
+   * dead-centre into a drum would still be held, so part of its stride is turned sideways.
+   */
+  function resolveBarrel(z, c, dt) {
+    const pos = z.pos;
+    const bx = (c.minX + c.maxX) * 0.5;
+    const bz = (c.minZ + c.maxZ) * 0.5;
+    const min = z.radius + (c.maxX - c.minX) * 0.5;
+    let nx = pos.x - bx;
+    let nz = pos.z - bz;
+    const d2 = nx * nx + nz * nz;
+    if (d2 >= min * min) return;
+    const d = Math.sqrt(d2);
+    if (d > 1e-4) { nx /= d; nz /= d; } else { nx = -z.fx; nz = -z.fz; }
+    pos.x = bx + nx * min;
+    pos.z = bz + nz * min;
+    const into = -(z.fx * nx + z.fz * nz);
+    if (into <= 0) return;
+    // (-nz, nx) is the way round on the left of a zombie that faces the drum. It keeps going
+    // the way it is already slipping; only a head-on one falls back on its own preferred side.
+    const along = z.fz * nx - z.fx * nz;
+    const side = along > BARREL_HEAD_ON ? 1 : (along < -BARREL_HEAD_ON ? -1 : z.flank);
+    const slip = side * BARREL_SLIP * into * z.vel * dt;
+    pos.x -= nz * slip;
+    pos.z += nx * slip;
+  }
+
   /** World collision, gait bookkeeping and stuck detection after all pushes were applied. */
   function settle(z, dt) {
     if (z.state === 'rising') return;
     const world = ctx.world;
     const pos = z.pos;
     if (!(pos.x === pos.x && pos.z === pos.z)) { pos.x = z.prevX; pos.z = z.prevZ; }   // NaN guard
+    const freeX = pos.x;     // where it would stand if the world did not push back
+    const freeZ = pos.z;
+    let drumX = 0;           // the drums' share of that push: they turn a zombie aside, not hold it
+    let drumZ = 0;
     if (world) {
       const cols = world.colliders;
       const r = z.radius;
@@ -1878,7 +1962,16 @@ export function createZombies(ctx) {
           const c = cols[i];
           if (!c.solid || c.active === false || c.minY >= z.height || c.maxY <= 0.05) continue;
           if (pos.x + r <= c.minX || pos.x - r >= c.maxX || pos.z + r <= c.minZ || pos.z - r >= c.maxZ) continue;
-          resolveCircleAABB(pos, r, c);
+          // A charge is stopped by whatever it runs into, a drum included: no sliding round it.
+          if (c.tag === 'barrel' && z.sub !== SUB_CHARGE) {
+            const ax = pos.x;
+            const az = pos.z;
+            resolveBarrel(z, c, dt);
+            drumX += pos.x - ax;
+            drumZ += pos.z - az;
+          } else {
+            resolveCircleAABB(pos, r, c);
+          }
         }
       }
       const b = world.bounds;
@@ -1903,24 +1996,81 @@ export function createZombies(ctx) {
     if (z.phase > TAU) z.phase -= TAU;
     else if (z.phase < 0) z.phase += TAU;
 
-    // Progress watchdog.
-    if (z.state === 'chase' && z.wantMove) {
-      z.stuckT += dt;
-      if (z.stuckT >= STUCK_WINDOW) {
-        const sx = pos.x - z.stuckX;
-        const sz = pos.z - z.stuckZ;
-        const need = Math.max(0.25, z.speed * 0.2);
-        if (sx * sx + sz * sz < need * need) {
-          z.stuckN += 1;
-          if (z.stuckN >= STUCK_REEMERGE_AFTER) reEmerge(z);
-          else if (z.stuckN >= STUCK_SIDESTEP_AFTER) z.sidestep = (z.stuckN & 1 ? 1.3 : -1.3) * z.flank;
-        } else {
-          z.stuckN = 0;
-        }
-        z.stuckT = 0;
-        z.stuckX = pos.x;
-        z.stuckZ = pos.z;
+    // Progress watchdog: a zombie that wants to move and gets nowhere tries to go round, on one
+    // side and then on the other, and one that is held in place for long is sent underground.
+    if (z.state !== 'chase') return;
+    if (!z.wantMove) {
+      // Close to its prey a blocked zombie is queueing, not stuck: it starts over once the
+      // queue lets it go.
+      if (z.queue > QUEUE_HELD) {
+        z.stuckN = 0; z.stuckHeld = 0; z.stuckT = 0; z.stuckPush = 0;
+        z.queued = false; z.jammed = false;
+        z.stuckX = pos.x; z.stuckZ = pos.z;
+        z.turned = false; z.wayYaw = z.wayNow;
       }
+      return;
+    }
+    const wx = pos.x - freeX - drumX;
+    const wz = pos.z - freeZ - drumZ;
+    if (wx !== 0 || wz !== 0) z.stuckPush += Math.sqrt(wx * wx + wz * wz);
+    if (z.queue > QUEUE_HELD) z.queued = true;
+    z.stuckT += dt;
+    if (z.stuckT < STUCK_WINDOW) return;
+    z.stuckT = 0;
+    const nav = ctx.nav;
+    const need = Math.max(0.25, z.speed * 0.2);
+    // Held in place means that the world has pushed the zombie back by as much ground as it had
+    // to cover, or that it stood in a jam. One that gets nowhere without either is only turning
+    // on the spot after prey that circles it.
+    const jammed = z.queued;
+    const pressed = z.stuckPush >= need;
+    z.queued = false;
+    z.stuckPush = 0;
+    // Prey that dodges leads the zombie about: the way to it swung round during the sample.
+    const led = z.turned;
+    z.turned = false;
+    z.wayYaw = z.wayNow;
+    // A sidestep moves the zombie whether or not it leads anywhere. So once it is trying to
+    // get round an obstacle, only being nearer its prey along the path than the spot where it
+    // stuck counts as progress, and shuffling about in front of the obstacle does not. That
+    // measure needs a way that stays the same: ground gained on a path that has swung round
+    // says nothing. A jam of zombies is left to shuffle itself loose, and so is a zombie that
+    // has only just got out of one.
+    const rounding = z.stuckN >= STUCK_SIDESTEP_AFTER && pressed && !led && !jammed && !z.jammed && !!nav;
+    z.jammed = jammed;
+    let progress;
+    if (rounding) {
+      progress = nav.distanceTo(z.stuckX, z.stuckZ) - nav.distanceTo(pos.x, pos.z) >= STUCK_CLEAR_GAIN;
+    } else {
+      const sx = pos.x - z.stuckX;
+      const sz = pos.z - z.stuckZ;
+      progress = sx * sx + sz * sz >= need * need;
+    }
+    if (progress) {
+      z.stuckN = 0;
+      z.stuckHeld = 0;
+    } else {
+      z.stuckN += 1;
+      // A zombie that is led about gets nowhere because it is dodged, not because it is held.
+      z.stuckHeld = (pressed || jammed) && !led ? z.stuckHeld + 1 : 0;
+      // Sent underground only after being held all that time, and never from beside prey that
+      // has nothing to hide behind: it would vanish from in front of the player.
+      const tx = tgtX - pos.x;
+      const tz = tgtZ - pos.z;
+      const d2 = tx * tx + tz * tz;
+      const reach = z.def.attackRange + BESIDE_MARGIN;
+      if (z.stuckHeld >= STUCK_REEMERGE_AFTER && !(d2 < reach * reach && !playerBehindCover(z))) {
+        reEmerge(z);
+      } else {
+        // One side for a while, then the other, and round again: a slow turner that changes
+        // sides with every sample gets nowhere.
+        if (z.stuckN >= STUCK_REEMERGE_AFTER) z.stuckN = STUCK_SIDESTEP_AFTER;
+        if (z.stuckN >= STUCK_SIDESTEP_AFTER) z.sidestep = (z.stuckN < STUCK_FLIP_AFTER ? -1.3 : 1.3) * z.flank;
+      }
+    }
+    if (progress || !rounding) {
+      z.stuckX = pos.x;
+      z.stuckZ = pos.z;
     }
   }
 
@@ -2652,7 +2802,8 @@ export function createZombies(ctx) {
   function raycast(origin, dir, maxDist) {
     const ox = origin.x; const oy = origin.y; const oz = origin.z;
     const dx = dir.x; const dy = dir.y; const dz = dir.z;
-    let best = maxDist > 0 ? maxDist : Infinity;
+    const limit = maxDist > 0 ? maxDist : Infinity;
+    let best = limit;
     let found = null;
     let head = false;
     for (let i = 0; i < list.length; i++) {
@@ -2666,12 +2817,15 @@ export function createZombies(ctx) {
       if (along < -R || along - R > best) continue;
       if (cx * cx + cy * cy + cz * cz - along * along > R * R) continue;
 
+      // A ray that reaches the head never counts as a hit on the same zombie's body: the
+      // cylinder is far deeper than a big zombie's torso, so seen from close below it stands
+      // in front of the head.
       const hr = z.def.headRadius;
-      if (z.headY + hr > 0) {              // a head still underground cannot be hit
-        const t = raySphere(ox, oy, oz, dx, dy, dz, z.headX, z.headY, z.headZ, hr, best);
-        if (t >= 0 && t <= best) { best = t; found = z; head = true; }
-      }
-      if (z.bodyTop > 0) {
+      const tHead = z.headY + hr > 0       // a head still underground cannot be hit
+        ? raySphere(ox, oy, oz, dx, dy, dz, z.headX, z.headY, z.headZ, hr, limit) : -1;
+      if (tHead >= 0) {
+        if (tHead <= best) { best = tHead; found = z; head = true; }
+      } else if (z.bodyTop > 0) {
         const t = rayCylinderY(ox, oy, oz, dx, dy, dz, z.pos.x, z.pos.z, z.radius, z.pos.y, z.pos.y + z.bodyTop, best);
         if (t >= 0 && t < best) { best = t; found = z; head = false; }
       }
