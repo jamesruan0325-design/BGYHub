@@ -39,6 +39,7 @@ const COMBO_TIERS = [5, 10, 20];          // kill-chain lengths that escalate th
 const COMBO_END_SHOWN_FROM = 5;           // a broken chain this long gets a closing line
 const GAMEOVER_ARM_MS = 650;              // grace before the game-over buttons accept input
 const COUNT_HOLD_MS = 1100;               // a countdown numeral keeps the toasts out of the way this long
+const PHRASE_JOIN = ' · ';                // what joins the parts of a line that names several things
 
 const TIP_NONE = 0;
 const TIP_LOW = 1;
@@ -167,6 +168,23 @@ function setText(cell, value) {
   if (cell.v !== value) { cell.v = value; cell.el.textContent = value; }
 }
 
+/**
+ * Set a line whose parts are joined by " · ". Each part goes into a span of its own together with the dot that
+ * ends it (the style sheet keeps a span on one line), so where the line has to wrap it breaks after a dot.
+ */
+function setPhrases(node, line) {
+  if (line.indexOf(PHRASE_JOIN) < 0) { node.textContent = line; return; }
+  const parts = line.split(PHRASE_JOIN);
+  node.textContent = '';
+  for (let i = 0; i < parts.length; i++) {
+    const last = i === parts.length - 1;
+    const span = document.createElement('span');
+    span.textContent = last ? parts[i] : `${parts[i]} ·`;
+    node.appendChild(span);
+    if (!last) node.appendChild(document.createTextNode(' '));
+  }
+}
+
 function flagCell(node, className) { return { el: node, name: className, v: false }; }
 function setFlag(cell, on) {
   const next = !!on;
@@ -280,8 +298,19 @@ const TOUCH_MANUAL = [
   ['开火键', '按住射击，按住时也能拖动视角'],
   ['自动开火', '准星对准感染者时自动射击'],
 ];
-const KEYBOARD_COACH = [['WASD', '移动'], ['鼠标', '视角'], ['左键', '开火'], ['右键', '瞄准'], ['R', '换弹'], ['G', '手雷'], ['Shift', '冲刺']];
+// An entry marked 'more' is one the smallest windows leave out: they have room for the first steps only.
+const KEYBOARD_COACH = [
+  ['WASD', '移动'], ['Shift', '冲刺', 'more'], ['鼠标', '视角'], ['左键', '开火'],
+  ['右键', '瞄准', 'more'], ['R', '换弹', 'more'], ['G', '手雷', 'more'],
+];
 const TOUCH_COACH = [['左侧摇杆', '移动'], ['右侧滑动', '视角'], ['开火键', '射击']];
+// Where the mouse cannot be locked (src/input.js, mode 'fallback') the cursor turns the view only as far as the
+// frame reaches; resting it at an edge keeps turning. The card and the first-run hint say so in that mode
+// (the hint in an entry of its own, which narrow windows leave out as well).
+const FREE_LOOK_NOTE = '光标停在画面边缘持续转动';
+const FREE_LOOK_COACH = ['光标停在画面边缘', '持续转动'];
+const MANUAL_LOOK_ENTRY = 1;              // index of the look entry in KEYBOARD_MANUAL: the note belongs to it
+const COACH_LOOK_ENTRY = 2;               // ... and in KEYBOARD_COACH: the extra entry follows it
 
 const TIP_TEXT_KEYBOARD = ['', '弹匣将空 · 按 R 换弹', '弹匣已空 · 按 R 换弹', '弹药耗尽 · 按 1 换手枪', '换弹中'];
 const TIP_TEXT_TOUCH = ['', '弹匣将空 · 点换弹键', '弹匣已空 · 点换弹键', '弹药耗尽 · 请切换武器', '换弹中'];
@@ -291,12 +320,21 @@ function manualMarkup(isTouch) {
   if (isTouch) {
     return TOUCH_MANUAL.map(([where, what]) => `<div><dt>${where}</dt><dd>${what}</dd></div>`).join('');
   }
-  return KEYBOARD_MANUAL.map(([what, keys]) =>
-    `<div><dt>${keys.map((k) => `<kbd>${k}</kbd>`).join('')}</dt><dd>${what}</dd></div>`).join('');
+  return KEYBOARD_MANUAL.map(([what, keys], i) =>
+    `<div><dt>${keys.map((k) => `<kbd>${k}</kbd>`).join('')}</dt><dd>${what}</dd>${
+      i === MANUAL_LOOK_ENTRY ? `<dd class="keys-note" id="manual-look" hidden>${FREE_LOOK_NOTE}</dd>` : ''}</div>`).join('');
 }
 
-function coachMarkup(isTouch) {
-  return (isTouch ? TOUCH_COACH : KEYBOARD_COACH).map(([key, what]) => `<span><em>${key}</em>${what}</span>`).join('');
+function coachMarkup(isTouch, freeLook) {
+  let out = '';
+  const list = isTouch ? TOUCH_COACH : KEYBOARD_COACH;
+  for (let i = 0; i < list.length; i++) {
+    out += `<span${list[i][2] ? ' class="coach-more"' : ''}><em>${list[i][0]}</em>${list[i][1]}</span>`;
+    if (freeLook && !isTouch && i === COACH_LOOK_ENTRY) {
+      out += `<span class="coach-more coach-free"><em>${FREE_LOOK_COACH[0]}</em>${FREE_LOOK_COACH[1]}</span>`;
+    }
+  }
+  return out;
 }
 
 function slotsMarkup(config) {
@@ -398,7 +436,7 @@ function hudMarkup(config, isTouch) {
     <div class="hit-head" id="hud-hit-head"><i></i></div>
   </div>
   <div class="tip" id="hud-tip"><span id="hud-tip-text"></span><i id="hud-tip-bar"></i></div>
-  <div class="coach" id="hud-coach">${coachMarkup(isTouch)}</div>
+  <div class="coach" id="hud-coach">${coachMarkup(isTouch, false)}</div>
 </div>`;
 }
 
@@ -457,10 +495,6 @@ function menuMarkup(isTouch) {
           <input type="range" id="set-volume" min="0" max="1" step="0.01" value="0.8">
           <output class="num" id="out-volume" for="set-volume">80%</output>
         </div>
-        <div class="field field--switch">
-          <label for="set-muted">静音</label>
-          <input type="checkbox" id="set-muted" role="switch">
-        </div>
         <fieldset class="field field--seg" id="set-quality">
           <legend>画质</legend>
           <div class="seg">
@@ -471,6 +505,10 @@ function menuMarkup(isTouch) {
           </div>
           <p class="tally" id="set-quality-note" hidden>抗锯齿：重新载入后生效</p>
         </fieldset>
+        <div class="field field--switch">
+          <label for="set-muted">静音</label>
+          <input type="checkbox" id="set-muted" role="switch">
+        </div>
         <div class="field field--switch">
           <label for="set-invert-y">反转 Y 轴</label>
           <input type="checkbox" id="set-invert-y" role="switch">
@@ -572,6 +610,8 @@ export function createHud(ctx) {
   const countNum = $('hud-count-num');
   const unlockIcon = $('hud-unlock-icon');
   const unlockName = $('hud-unlock-name');
+  const coachEl = $('hud-coach');
+  const manualLook = $('manual-look');             // absent on a touch page
   const tipTexts = isTouch ? TIP_TEXT_TOUCH : TIP_TEXT_KEYBOARD;
 
   // ---- one-shot animations ----------------------------------------------------------------------
@@ -593,6 +633,9 @@ export function createHud(ctx) {
   /**
    * A fixed pool of rows that appear, hold and fade on their own clock. Rows keep their age order:
    * each sits in slot `--slot` (0 = oldest) and slides up by CSS transition when an older row leaves.
+   * A stack whose rows can differ in height (a toast may wrap) calls measure(): each row then also carries
+   * its own height (`--h`) and the summed height of the rows above it (`--above`), and the style sheet
+   * stacks by those.
    */
   function createStack(container, count, className, bodyMarkup, motion) {
     const rows = [];
@@ -603,12 +646,15 @@ export function createHud(ctx) {
         const row = rows[i];
         if (!row.active) continue;
         let slot = 0;
-        for (let j = 0; j < rows.length; j++) if (rows[j].active && rows[j].order < row.order) slot++;
-        if (row.slot !== slot) {
-          row.slot = slot;
-          // A row that has just appeared jumps to its slot; rows already on screen glide to theirs.
+        let above = 0;
+        for (let j = 0; j < rows.length; j++) {
+          if (rows[j].active && rows[j].order < row.order) { slot++; above += rows[j].height; }
+        }
+        if (row.slot !== slot || row.above !== above) {
+          // A row that has just appeared jumps to its place; rows already on screen glide to theirs.
           row.node.style.transition = row.fresh ? 'none' : '';
-          row.node.style.setProperty('--slot', slot);
+          if (row.slot !== slot) { row.slot = slot; row.node.style.setProperty('--slot', slot); }
+          if (row.above !== above) { row.above = above; row.node.style.setProperty('--above', `${above}px`); }
         }
         row.fresh = false;
       }
@@ -627,7 +673,7 @@ export function createHud(ctx) {
       container.appendChild(node);
       const row = {
         node, body: node.firstElementChild, parts: node.firstElementChild.children,
-        active: false, fresh: false, order: 0, slot: -1, anim: null,
+        active: false, fresh: false, order: 0, slot: -1, height: 0, above: 0, anim: null,
       };
       row.anim = oneShot(row.body, motion, calm);
       if (row.anim) row.anim.onfinish = () => release(row);
@@ -648,6 +694,16 @@ export function createHud(ctx) {
         layout();
         replay(row.anim);
         return row;
+      },
+      /** Read the heights of the rows on screen (a row was filled, or its column changed width) and restack them. */
+      measure() {
+        for (let i = 0; i < rows.length; i++) {
+          const row = rows[i];
+          if (!row.active) continue;
+          const height = Math.round(row.body.getBoundingClientRect().height * 10) / 10;
+          if (row.height !== height) { row.height = height; row.node.style.setProperty('--h', `${height}px`); }
+        }
+        layout();
       },
       clear() {
         for (let i = 0; i < rows.length; i++) { halt(rows[i].anim); rows[i].active = false; }
@@ -693,6 +749,7 @@ export function createHud(ctx) {
 
   let coachSeen = false;
   let coachLeft = 0;
+  let freeLook = false;           // the card and the hint describe the free-cursor look (input mode 'fallback')
   let announceUntil = 0;          // performance.now() time until which a banner or countdown is on screen
 
   // ---- feedback helpers -------------------------------------------------------------------------
@@ -701,7 +758,15 @@ export function createHud(ctx) {
     const row = toasts.push();
     row.node.dataset.tone = tone === 'warn' || tone === 'info' ? tone : 'good';
     row.parts[0].innerHTML = iconMarkup || '';
-    row.parts[1].textContent = String(message);
+    setPhrases(row.parts[1], String(message));
+    toasts.measure();
+  }
+
+  /** Banners and countdowns take width from the toast column on some layouts, so its lines may wrap anew. */
+  function setAnnouncing(on) {
+    if (flags.announcing.v === on) return;
+    setFlag(flags.announcing, on);
+    toasts.measure();
   }
 
   function pop(kind, amountText, tag) {
@@ -799,8 +864,35 @@ export function createHud(ctx) {
   }
 
   // ---- events → feedback ------------------------------------------------------------------------
+  /**
+   * The low-health layers follow the player on every frame of play. A screen that stops those updates (the title)
+   * or a run that starts from a death has to drop them itself, or the last state stays painted behind it.
+   */
+  function calmVitalsFx() {
+    setFlag(flags.dying, false);
+    setFlag(flags.critical, false);
+    if (vignetteQ !== 0) { vignetteQ = 0; vignetteEl.style.opacity = 0; }
+  }
+
+  /** The first-run hint gives way: it shares its place with the new-weapon plate and, on small screens, the chips. */
+  function endCoach() {
+    if (coachLeft <= 0) return;
+    coachLeft = 0;
+    setFlag(flags.coach, false);
+  }
+
+  /** The mode is known only once a run has asked for the mouse, and may change with every later request. */
+  function syncLookMode() {
+    const free = !!ctx.input && ctx.input.mode === 'fallback';
+    if (free === freeLook) return;
+    freeLook = free;
+    if (manualLook) manualLook.hidden = !free;
+    if (!isTouch) coachEl.innerHTML = coachMarkup(false, free);
+  }
+
   events.on('game:start', () => {
     reset();
+    calmVitalsFx();
     if (!coachSeen) {
       coachSeen = true;
       coachLeft = COACH_TIME;
@@ -872,6 +964,7 @@ export function createHud(ctx) {
     unlockIcon.innerHTML = ICON[def.id] || '';
     unlockName.textContent = def.name;
     replay(anim.unlock);
+    endCoach();
   });
 
   events.on('weapon:dryfire', () => replay(anim.dry));
@@ -891,6 +984,7 @@ export function createHud(ctx) {
     rootStyle.setProperty('--app-w', `${e.width}px`);
     rootStyle.setProperty('--app-h', `${e.height}px`);
     radar.dirty = true;
+    toasts.measure();
   });
 
   // ---- in-game polling --------------------------------------------------------------------------
@@ -1064,6 +1158,7 @@ export function createHud(ctx) {
     }
     updateChip(chipDouble, doubleLeft, doubleFor);
     updateChip(chipInfinite, infiniteLeft, infiniteFor);
+    if (doubleLeft > 0 || infiniteLeft > 0) endCoach();
   }
 
   function updateBoss(boss) {
@@ -1363,7 +1458,8 @@ export function createHud(ctx) {
     flushFeedback();
     const now = performance.now();
     updateArcs(player, now);
-    setFlag(flags.announcing, now < announceUntil);
+    setAnnouncing(now < announceUntil);
+    syncLookMode();
     updateCoach(step, state);
     if (player) updateRadar(step, player);
   }
@@ -1485,6 +1581,7 @@ export function createHud(ctx) {
     view = next;
     menu.dataset.view = next;
     menuTitle.textContent = next === 'settings' ? '设置' : (screenTitles[screen] || screenTitles.title);
+    menuCol.scrollTop = 0;          // every view opens at its top, wherever the one before it was scrolled to
   }
 
   function openSettings() {
@@ -1557,6 +1654,8 @@ export function createHud(ctx) {
       screenParts[i].node.hidden = !screen || screenParts[i].screens.indexOf(screen) < 0;
     }
     $('menu-actions').classList.toggle('actions--row', screen === 'gameover');
+    menuCol.scrollTop = 0;
+    syncLookMode();
     menu.classList.toggle('is-open', !!screen);
     menu.classList.toggle('is-intro', !!screen);     // just arrived: the stylesheet hangs entrance motion on this
     clearTimeout(armTimer);
@@ -1564,6 +1663,7 @@ export function createHud(ctx) {
 
     if (screen === 'title') {
       reset();
+      calmVitalsFx();
       fillTitle(data);
       primaryButton.title.focus(focusOpts);
     } else if (screen === 'pause') {

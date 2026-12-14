@@ -23,7 +23,7 @@
   --font-num: "Barlow Condensed", "DIN Condensed", "Roboto Condensed", "Arial Narrow", "Liberation Sans Narrow", "Noto Sans SC", "PingFang SC", "Microsoft YaHei", sans-serif;
 
   /* Type scale (rem follows the short side of the screen, see html below). */
-  --fs-micro: .72rem;
+  --fs-micro: .8rem;
   --fs-small: .86rem;
   --fs-body: 1rem;
   --fs-lead: 1.2rem;
@@ -244,15 +244,23 @@ kbd {
 /* The lines that scroll under the pinned row would show between its buttons, so the row has a ground of its own
    (and spans the column in every layout that can scroll, so that the ground does too). It follows the column's
    scroll timeline, which is inactive while everything fits: nothing is drawn then, and the ground thins out as
-   the last lines clear the row. Without scroll timelines the row stays bare: a ground that could not tell would
-   also sit behind the buttons of every menu that fits. */
+   the last lines clear the row. It reaches down over the column's bottom padding, or a strip of the lines
+   passing there would show under the buttons. */
 .menu-main > .actions::before {
-  content: ""; position: absolute; inset: -1rem 0 0; z-index: -1; opacity: 0; pointer-events: none;
+  content: ""; position: absolute; inset: -1rem 0 -.2rem; z-index: -1; opacity: 0; pointer-events: none;
   background: linear-gradient(0deg, var(--night) calc(100% - 1rem), transparent);
 }
 @keyframes ground-out { from { opacity: 1; } to { opacity: 0; } }
 @supports (animation-timeline: scroll()) {
   .menu-main > .actions::before { animation: ground-out linear both; animation-timeline: scroll(); animation-range: calc(100% - 1rem) 100%; }
+}
+/* Without scroll timelines the ground cannot tell whether the column scrolls. It is drawn only in the frames small
+   enough that some menu does (under 300px high, or narrow and low), where it also sits behind the buttons of the
+   menus that fit; everywhere else the row stays bare. */
+@supports not (animation-timeline: scroll()) {
+  @media (max-height: 299px), (max-width: 420px) and (max-height: 500px) {
+    .menu-main > .actions::before { opacity: 1; }
+  }
 }
 
 /* Buttons are plates with one clipped corner; the plate is a pseudo-element so the focus outline survives. */
@@ -289,7 +297,7 @@ kbd {
 .report-score { display: flex; flex-wrap: wrap; align-items: flex-end; gap: .4rem 1.1rem; }
 .report-score > div { display: flex; flex-direction: column; }
 .report-label { color: var(--ash); font-size: var(--fs-micro); font-weight: 700; letter-spacing: .3em; }
-.report-total { font-size: var(--fs-banner); font-weight: 700; line-height: 1; }
+.report-total { font-size: min(var(--fs-banner), calc(var(--app-w) * .11)); font-weight: 700; line-height: 1; }   /* a seven-figure score fits a 320px screen */
 .report-best { margin-bottom: .45rem; color: var(--ash); font-size: var(--fs-small); letter-spacing: .12em; }
 .report-best b { color: var(--bone); font-size: var(--fs-body); }
 .stamp {
@@ -319,7 +327,7 @@ kbd {
 }
 .field > label, .field > legend { padding: 0; font-weight: 700; letter-spacing: .16em; }
 .field > legend { float: left; width: 7.5rem; margin-right: 1rem; line-height: max(2.5rem, var(--tap, 0px)); }
-.field output { text-align: right; font-size: var(--fs-lead); }
+.field output { text-align: right; font-size: var(--fs-lead); text-shadow: var(--shade); }   /* at the far end of the row the side-lit shade may have run out */
 .field--switch { grid-template-columns: minmax(0, 1fr) auto; }
 .field--seg { display: block; }
 .settings .btn { margin-top: 1.2rem; }
@@ -385,7 +393,7 @@ input[type="checkbox"]:focus-visible { outline: 2px solid var(--sodium); outline
 
 /* Field manual: the controls for this device, bolted to the bottom-right corner. */
 .manual {
-  align-self: end; width: max-content; max-width: 100%; padding: .8rem 1rem .9rem;
+  position: relative; align-self: end; width: max-content; max-width: 100%; padding: .8rem 1rem .9rem;
   background: var(--plate); border-top: 2px solid var(--ash);
 }
 .manual-title { margin: 0 0 .5rem; color: var(--ash); font-size: var(--fs-micro); font-weight: 700; letter-spacing: .4em; }
@@ -393,6 +401,9 @@ input[type="checkbox"]:focus-visible { outline: 2px solid var(--sodium); outline
 .keys div { display: flex; align-items: center; justify-content: space-between; gap: .9rem; }
 .keys dt { order: 2; display: flex; gap: .2rem; }
 .keys dd { margin: 0; font-size: var(--fs-small); letter-spacing: .12em; white-space: nowrap; }
+/* What the look entry adds where the mouse cannot be locked (src/hud.js shows it then): on the title line, straight
+   above that entry and out of the flow, so the card keeps its size. */
+.keys .keys-note { position: absolute; top: .8rem; right: 1rem; color: var(--sodium); font-size: var(--fs-micro); letter-spacing: .06em; }
 .is-touch .keys { grid-template-columns: auto; }
 .is-touch .keys dt { order: 0; min-width: 5.5em; color: var(--sodium); font-size: var(--fs-small); font-weight: 700; letter-spacing: .12em; }
 .is-touch .keys div { justify-content: flex-start; }
@@ -455,11 +466,16 @@ input[type="checkbox"]:focus-visible { outline: 2px solid var(--sodium); outline
 .boss-bar .notch { inset: 0 auto 0 0; width: 2px; background: var(--night); transform: none; }
 
 /* banners, countdown, toasts */
+/* In a short window their lettering follows the height, so that a banner with its second line still ends above the
+   crosshair. During a boss wave they start under the boss bar, which hangs where 17% of such a window is.
+   (:where() keeps that rule as weak as the plain one: the layouts further down place banners themselves.) */
 .announce { top: 17%; left: 50%; width: min(44rem, 94%); transform: translateX(-50%); text-align: center; }
+:where(.wave.is-boss) ~ .announce { top: max(17%, calc(var(--pad) + 6.2rem)); }
 .banner, .count { position: absolute; top: 0; left: 0; right: 0; opacity: 0; }
 .banner-main {
   display: flex; align-items: baseline; justify-content: center; gap: .3em;
   font: 700 var(--fs-banner)/1.15 var(--font-display); font-synthesis: none; letter-spacing: .06em; white-space: nowrap;
+  font-size: min(var(--fs-banner), calc(var(--app-h) * .09));
   text-shadow: .04em .05em 0 var(--blood), 0 .05em .4em rgb(0 0 0 / .8);
 }
 .banner-main b { color: var(--sodium); font-size: .82em; font-weight: 700; letter-spacing: 0; text-shadow: var(--shade); }
@@ -470,18 +486,31 @@ input[type="checkbox"]:focus-visible { outline: 2px solid var(--sodium); outline
 .banner[data-kind="boss"] .banner-sub { background: var(--blood); }
 .banner[data-kind="clear"] .banner-sub { color: var(--sodium); }
 .count-label { display: block; font-size: var(--fs-small); font-weight: 700; letter-spacing: .34em; }
-.count-num { display: block; font-size: 5.4rem; font-weight: 700; line-height: 1; }
+.count-num { display: block; font-size: min(5.4rem, calc(var(--app-h) * .12)); font-weight: 700; line-height: 1; }
 .toasts { top: 17%; left: 50%; width: min(44rem, 94%); height: 0; transform: translate(-50%, 0); transition: transform .25s ease; }
 .hud.is-announcing .toasts { transform: translate(-50%, 6.7rem); }   /* make room for a banner or countdown */
-.toast { position: absolute; top: 0; left: 0; right: 0; display: flex; justify-content: center; transform: translateY(calc(var(--slot, 0) * 2.2rem)); transition: transform .2s ease; }
+/* A line too long for its column wraps, so rows differ in height. src/hud.js measures them and gives each row the
+   summed height of the rows above it (--above) and its own (--h); one-line rows lie 2.2rem apart. A layout with
+   little height for the stack sets --room and clips each row to --fit: its whole height while it ends inside that
+   room, nothing otherwise (N one-line rows end 2.2rem * N - .33rem down). The oldest row always shows. */
+.toast {
+  --y: calc(var(--above, 0px) + var(--slot, 0) * .33rem);
+  --fit: clamp(0px, calc(max(var(--room) - var(--y) - var(--h, 0px), .1rem - var(--y)) * 999), 99rem);
+  position: absolute; top: 0; left: 0; right: 0; display: flex; align-items: flex-start; justify-content: center;
+  transform: translateY(var(--y)); transition: transform .2s ease;
+}
 .toast-body {
-  display: inline-flex; align-items: center; gap: .55rem; max-width: 100%; padding: .28rem .85rem .3rem .6rem; opacity: 0;
+  display: inline-flex; align-items: center; gap: .55rem; max-width: 100%; min-height: 1.87rem; padding: .28rem .85rem .3rem .6rem; opacity: 0;
   background: var(--plate-strong); border-left: 3px solid var(--bone);
-  font-size: var(--fs-small); font-weight: 500; letter-spacing: .1em; white-space: nowrap;
+  font-size: var(--fs-small); font-weight: 500; letter-spacing: .1em;
 }
 .toast[data-tone="info"] .toast-body { border-left-color: var(--ash); }
 .toast[data-tone="warn"] .toast-body { border-left-color: var(--sodium); color: var(--sodium); }
 .toast-icon:empty { display: none; }
+/* Words stay whole where a line wraps, and so does each part of a line that src/hud.js sets in a span of its own;
+   only a part wider than the column is cut. */
+.toast-text { min-width: 0; overflow: hidden; line-height: 1.25; text-overflow: ellipsis; word-break: keep-all; overflow-wrap: anywhere; }
+.toast-text span { white-space: nowrap; }
 
 /* score, combo, pop-ups */
 .scorebox { top: var(--pad); right: var(--pad); display: flex; flex-direction: column; align-items: flex-end; }
@@ -635,11 +664,11 @@ input[type="checkbox"]:focus-visible { outline: 2px solid var(--sodium); outline
 }
 .tip.is-on { opacity: 1; }
 .tip[data-tone="warn"] { color: var(--sodium); }
-.tip[data-tone="bad"] { color: var(--blood-hot); }
+.tip[data-tone="bad"] { background: var(--blood); color: var(--bone); }   /* the urgent ones must read over any scene */
 .tip i { position: absolute; left: 0; right: 0; bottom: 0; height: 2px; background: var(--bone); transform: scaleX(0); transform-origin: 0 50%; }
-.coach {
-  left: 50%; bottom: calc(var(--pad) + .4rem); transform: translateX(-50%);
-  display: flex; flex-wrap: wrap; justify-content: center; gap: .5rem 1.2rem; max-width: 94%; padding: .5rem 1.1rem .55rem;
+.coach {   /* centred in the room the two bottom corners leave (health on the left, weapons on the right), wrapping to fit it */
+  left: calc(var(--pad) + 16rem); right: calc(var(--pad) + 16rem); bottom: calc(var(--pad) + .4rem); width: fit-content; margin: 0 auto;
+  display: flex; flex-wrap: wrap; justify-content: center; gap: .5rem 1.2rem; padding: .5rem 1.1rem .55rem;
   opacity: 0; transition: opacity .7s ease; background: var(--plate); border-top: 2px solid var(--sodium);
   font-size: var(--fs-small); letter-spacing: .12em; white-space: nowrap;
 }
@@ -665,11 +694,6 @@ input[type="checkbox"]:focus-visible { outline: 2px solid var(--sodium); outline
    strength because the HUD stops updating here) drops back to a frame. */
 [data-screen="gameover"] .fx-dying { opacity: 0; transition-duration: .8s; transition-timing-function: ease-out; }
 [data-screen="gameover"] .fx-vignette { opacity: .35 !important; }
-/* Both stay frozen behind the title screen. The vignette keeps the strength it last showed until the layer has
-   faded out (the delay is the length of that fade), or the frozen full-strength value would flash back for that
-   moment; the wash stays lifted so that the next run does not open under it. */
-[data-screen="title"] .fx-vignette { transition: opacity 0s .3s; }
-[data-screen="title"] .fx-dying { opacity: 0; }
 .arc { --d: calc(min(var(--app-w), var(--app-h)) * .54); top: 50%; left: 50%; width: var(--d); height: var(--d); margin: calc(var(--d) / -2) 0 0 calc(var(--d) / -2); opacity: 0; }
 .arc svg { display: block; width: 100%; height: 100%; fill: var(--blood-hot); filter: drop-shadow(0 0 .4rem var(--blood)); }
 
@@ -682,6 +706,7 @@ input[type="checkbox"]:focus-visible { outline: 2px solid var(--sodium); outline
 @keyframes brush-in { from { opacity: 0; clip-path: inset(0 0 100% 0); } to { opacity: 1; clip-path: inset(-10% -20% -10% -20%); } }
 @keyframes stamp-in { from { opacity: 0; transform: rotate(-4deg) scale(1.7); } to { opacity: 1; transform: rotate(-4deg) scale(1); } }
 @keyframes rise-in { from { opacity: 0; transform: translateY(.9rem); } to { opacity: 1; transform: none; } }
+@keyframes fade-in { from { opacity: 0; } to { opacity: 1; } }
 [data-screen="title"] .menu.is-open.is-intro .spine-title { animation: brush-in .9s cubic-bezier(.3, .6, .2, 1) both; }
 [data-screen="title"] .menu.is-open.is-intro .seal { animation: stamp-in .28s cubic-bezier(.3, 1.4, .5, 1) .85s both; }
 [data-screen="title"] .menu.is-open.is-intro .menu-main > *, [data-screen="title"] .menu.is-open.is-intro .manual { animation: rise-in .6s cubic-bezier(.2, .7, .2, 1) both; }
@@ -689,13 +714,25 @@ input[type="checkbox"]:focus-visible { outline: 2px solid var(--sodium); outline
 [data-screen="title"] .menu.is-open.is-intro .menu-main > :nth-child(2) { animation-delay: .43s; }
 [data-screen="title"] .menu.is-open.is-intro .menu-main > :nth-child(3) { animation-delay: .51s; }
 [data-screen="title"] .menu.is-open.is-intro .menu-main > :nth-child(n + 4) { animation-delay: .62s; }
+/* The last line only fades in: rising from below its place it would make the column scrollable for as long as
+   that takes (a scrollbar could flash, and the ground under the action row with it). :where() keeps the rule as
+   weak as the one above, so that the reduced-motion rule for these lines still switches it off. */
+[data-screen="title"] .menu.is-open.is-intro .menu-main > :where(.best) { animation-name: fade-in; }
 [data-screen="title"] .menu.is-open.is-intro .manual { animation-delay: .8s; }
-/* The last line rises from .9rem below its place, and for as long as that takes the column can scroll by that
-   much less its .2rem of bottom padding: here the ground under the action row only answers to more than that. */
-[data-screen="title"] .menu.is-open.is-intro .menu-main > .actions::before { animation-range: calc(100% - 1.2rem) calc(100% - .8rem); }
 
 /* ---------- touch devices: the bottom corners belong to the thumbs, the readouts move to the top edge ---------- */
 .is-touch { --pad: .6rem; --radar: 5.6rem; }
+/* The touch pause button (src/input.js) owns the top-right corner: a 56px hit box inset 4px. */
+.is-touch { --corner: 52px; }
+/* The stick and the buttons are laid out by src/input.js in multiples of one unit. It is worked out here by the
+   same rule (or taken from --tc-u where the controls publish theirs), so that plates can be set beside them:
+   the stick at rest ends 2.7 units from the left edge, the buttons start 3.33 units from the right and the
+   bottom edge. */
+.is-touch {
+  --u: var(--tc-u, clamp(56px, calc(min(var(--app-w), var(--app-h)) * .15), 72px));
+  --dock-l: calc(var(--u) * 2.7 + .4rem); --dock-r: calc(var(--u) * 3.33 + .4rem);
+}
+/* Landscape, wide enough for one strip: radar | health | wave | ammunition | score | pause. */
 .is-touch .vitals { top: var(--pad); bottom: auto; left: calc(var(--pad) + var(--radar) + .7rem); width: 8.6rem; }
 .is-touch .hp-read { margin-bottom: .25rem; }
 .is-touch .hp-num { font-size: var(--fs-title); }
@@ -703,12 +740,11 @@ input[type="checkbox"]:focus-visible { outline: 2px solid var(--sodium); outline
 .is-touch .hp-bar { height: .5rem; }
 .is-touch .score-label { display: none; }
 .is-touch .score-num { font-size: var(--fs-title); }
-.is-touch .combo { --mult: var(--fs-lead); margin-top: .2rem; column-gap: .6rem; }
+.is-touch .combo { --mult: var(--fs-lead); grid-template-columns: auto auto; justify-items: normal; margin-top: .2rem; column-gap: .6rem; }
 .is-touch .combo-track { min-width: 5rem; }
-.is-touch .pops { width: 7rem; }
-/* The touch pause button (src/input.js) owns the top-right corner: a 56px hit box inset 4px. */
-.is-touch { --corner: 52px; }
 .is-touch .scorebox { right: calc(var(--pad) + var(--corner)); }
+/* Four rows of pop-ups end above the buttons on a 360px-high screen; later ones show as the rows move up. */
+.is-touch .pops { width: 7rem; height: 6.2rem; clip-path: inset(-1rem -2rem 0 -9rem); }
 .is-touch .arsenal { top: var(--pad); bottom: auto; right: calc(var(--pad) + var(--corner) + 9.4rem); flex-direction: column-reverse; gap: .35rem; }
 .is-touch .ammo { min-width: 7.6rem; }
 .is-touch .ammo-mag { font-size: var(--fs-display); }
@@ -718,15 +754,27 @@ input[type="checkbox"]:focus-visible { outline: 2px solid var(--sodium); outline
 .is-touch .slot .gun { width: 1.9rem; height: .8rem; }
 .is-touch .slot .lock { width: .8rem; height: .85rem; margin: 0 .55rem; }
 .is-touch .slot-key { display: none; }
-.is-touch .unlock { top: calc(var(--pad) + 12.2rem); bottom: auto; right: calc(var(--pad) + var(--corner) + 9.4rem); }
-.is-touch .boss { top: calc(var(--pad) + 2.9rem); width: min(24rem, 36%); }
-.is-touch .announce { top: calc(var(--pad) + 5.9rem); }
-.is-touch .banner-main { font-size: var(--fs-display); }
-.is-touch .count-num { font-size: 3.4rem; }
-.is-touch .toasts { top: calc(var(--pad) + var(--radar) + .7rem); left: var(--pad); width: 15rem; }
+.is-touch .chip > span { display: none; }   /* icon and seconds: with its name a chip would reach under a banner (wide screens differ, below) */
+.is-touch .unlock { top: calc(var(--pad) + 12.2rem); bottom: auto; right: calc(var(--pad) + var(--corner) + 9.4rem); padding: .3rem .8rem .35rem; line-height: 1.25; }
+/* The wave plate is centred in what the health block and the ammunition leave of the strip, not on the screen:
+   the two are not equally wide. The boss bar hangs under it, from the radar to the weapon slots at most. */
+.is-touch .wave { left: calc(var(--pad) + var(--radar) + 9.9rem); right: calc(var(--pad) + var(--corner) + 18.6rem); width: fit-content; margin: 0 auto; transform: none; }
+.is-touch .boss {
+  top: calc(var(--pad) + 3.1rem); left: calc(var(--pad) + var(--radar) + .7rem); right: calc(var(--pad) + var(--corner) + 18.1rem);
+  width: auto; max-width: 24rem; margin-left: auto; transform: none;
+}
+/* Banners start under the weapon slots, in lettering that leaves their second line above the crosshair on a
+   360px-high screen. Toasts stack under the radar, in a column that ends short of the crosshair, or, while a
+   banner is up, where the widest banner begins: half of it is 9.9rem in full-size lettering and a third of the
+   screen's height where the lettering follows that. */
+.is-touch .announce { top: calc(var(--pad) + 6.5rem); }
+.is-touch .banner-main { font-size: min(var(--fs-display), calc(var(--app-h) * .08)); }
+.is-touch .count-num { font-size: min(3.4rem, calc(var(--app-h) * .11)); }
+.is-touch .toasts { top: calc(var(--pad) + var(--radar) + .5rem); left: var(--pad); width: min(21rem, calc(50% - 2.2rem)); }
 .is-touch .toasts, .is-touch .hud.is-announcing .toasts { transform: none; }
+.is-touch .hud.is-announcing .toasts { width: min(21rem, calc(50% - min(10.5rem, var(--app-h) * .33 + .9rem))); }
 .is-touch .toast { justify-content: flex-start; }
-.is-touch .coach { bottom: 1.4rem; max-width: 46%; }
+.is-touch .coach { left: var(--dock-l); right: var(--dock-r); bottom: 1.4rem; }
 
 /* ---------- narrow and portrait screens ---------- */
 @media (max-width: 640px) {
@@ -754,39 +802,38 @@ input[type="checkbox"]:focus-visible { outline: 2px solid var(--sodium); outline
   .combo { --mult: var(--fs-lead); grid-template-columns: auto; justify-items: end; }
   .combo-track { min-width: 5rem; }
   .pops { width: 7rem; }
-  .boss { top: calc(var(--pad) + var(--radar) + .8rem); left: var(--pad); width: 64%; transform: none; }
-  .boss-warn { position: absolute; top: 100%; left: 0; right: 0; margin-top: .25rem; }
-  .announce, .toasts { top: 24%; }
   .vitals { width: 10.5rem; }
-  .coach { bottom: 12.5rem; }
-
-  /* portrait phone: radar | wave + boss | score across the top, then health beside ammunition with slots and power-ups beneath */
-  .is-touch .wave, .is-touch .boss { left: calc(var(--pad) + var(--radar) + .5rem); right: calc(var(--pad) + var(--corner) + 6.2rem); }
-  .is-touch .boss { top: calc(var(--pad) + 2.9rem); width: auto; }
-  .is-touch .boss-pct { display: none; }
-  .is-touch .boss-warn { position: static; margin-top: 0; letter-spacing: .1em; text-align: right; }
-  .is-touch .vitals, .is-touch .arsenal { top: calc(var(--pad) + var(--radar) + .6rem); left: var(--pad); }
-  .is-touch .arsenal { right: auto; display: block; }
-  .is-touch :is(.ammo, .slots, .powerups) { position: absolute; left: 0; }
-  .is-touch .ammo { top: 0; left: 9.4rem; width: 8.6rem; min-width: 0; text-align: left; }
-  .is-touch .ammo-head, .is-touch .ammo-read { justify-content: flex-start; }
-  .is-touch .ammo-read { transform-origin: 0 50%; }
-  .is-touch .slots { top: 3rem; }
-  .is-touch .powerups { top: 5.1rem; flex-direction: row; width: max-content; }
-  .is-touch .chip { border-right: 0; border-left: 3px solid var(--sodium); }
-  .is-touch .unlock { top: 68%; right: 0; left: 0; width: max-content; margin: 0 auto; }
-  .is-touch .announce { top: 14.6rem; }
-  .is-touch .toasts { top: 14.6rem; left: 50%; width: 94%; transform: translate(-50%, 0); }
-  .is-touch .hud.is-announcing .toasts { transform: translate(-50%, 5.2rem); }
-  .is-touch .toast { justify-content: center; }
-  .is-touch .coach { bottom: 26%; max-width: 94%; }
+  .coach { left: calc(var(--pad) + 11.5rem); }
 }
-/* the narrowest phones: the two title lines are tracked tighter so that each stays on one line (the column needs
-   every line it has), and the start plate has no room for its key hint */
-@media (max-width: 340px) {
+/* ... and upright: the boss bar gets a line of its own under the radar, banners and toasts start below it, and the
+   controls hint, as wide as the screen, lies just above the weapon slots */
+@media (max-width: 640px) and (orientation: portrait) {
+  /* The score leaves the wave plate too little width for one line, so it reads in two. */
+  .wave-plate { flex-direction: column; align-items: center; gap: .1rem; padding: .25rem .4rem .2rem; line-height: 1.2; }
+  .wave-sep { display: none; }
+  .wave-no b, .wave-left b { font-size: var(--fs-lead); }
+  .boss { top: calc(var(--pad) + var(--radar) + .8rem); left: var(--pad); width: 64%; transform: none; }
+  .boss-head { gap: .4rem; }
+  .boss-warn { letter-spacing: .1em; }
+  .announce, .toasts { top: 24%; }
+  .coach { left: var(--pad); right: var(--pad); bottom: calc(var(--pad) + 9.4rem); }
+  /* the new-weapon plate would lie on the reload tip: it goes to the left edge, above the weapon slots */
+  .unlock { left: var(--pad); right: auto; bottom: calc(var(--pad) + 9.6rem); border-right: 0; border-left: 3px solid var(--sodium); }
+}
+/* Narrow phones. The column is what the spine leaves, and the spine grows with the height up to a quarter of the
+   width, so each step is set for the tallest frame of its width. First the English name is tracked tighter so that
+   it stays on one line (the column needs every line it has) ... */
+@media (max-width: 408px) {
+  .name-en { letter-spacing: .26em; }
+}
+/* ... then the start plate has no room for its key hint ... */
+@media (max-width: 366px) {
+  .btn kbd { display: none; }
+}
+/* ... and on the narrowest both title lines are tighter still */
+@media (max-width: 344px) {
   .eyebrow { letter-spacing: .2em; }
   .name-en { letter-spacing: .18em; }
-  .btn kbd { display: none; }
 }
 /* square and portrait windows wider than a phone (side panels, tablets held upright): beside the spine there is
    no width for the manual as a third column, so it goes under the menu as it does on a narrow screen */
@@ -833,10 +880,6 @@ input[type="checkbox"]:focus-visible { outline: 2px solid var(--sodium); outline
   .settings { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 1.4rem; align-items: stretch; }
   .field { grid-column: 1 / -1; }
   .field--switch { grid-column: auto; }
-  /* With the auto-fire switch a touch page has one row more than a 300px-high screen holds. Packing the second
-     switch up beside the first saves it, at the price of a visual order that differs from the DOM order; a mouse
-     page has no row to save, so there the fields stay in the order the Tab key visits them. */
-  .is-touch .settings { grid-auto-flow: dense; }
   .settings .btn { justify-self: start; align-self: end; }
 }
 /* (a narrow screen stacks the legend of the segmented row over its options; on its side there is width for one line) */
@@ -848,12 +891,162 @@ input[type="checkbox"]:focus-visible { outline: 2px solid var(--sodium); outline
   .actions { display: flex; flex-flow: row wrap; }
 }
 
+/* ---------- in-game HUD on screens the default arrangement does not fit ---------- */
+/* Touch, landscape, under 780px wide (or nearly square): the strip along the top has no room for the wave plate.
+   It drops between the thumbs, and the power-up chips and the first-run hint lie above it there. The new-weapon
+   plate would reach the crosshair and is left out: the pick-up's toast names the weapon, and the game switches
+   to it, so the ammunition block and the lit slot show it too. */
+@media (orientation: landscape) and (max-width: 780px), (orientation: landscape) and (max-aspect-ratio: 6/5) {
+  .is-touch .wave { top: auto; bottom: .4rem; left: var(--dock-l); right: var(--dock-r); }
+  .is-touch[data-screen="pause"] .wave { visibility: hidden; }   /* down here it would show through the pause menu's buttons */
+  .is-touch .wave.is-boss .wave-tag { display: none; }
+  .is-touch .boss-pct { display: none; }
+  .is-touch .boss-warn { min-width: 0; overflow: hidden; letter-spacing: .1em; text-align: right; text-overflow: ellipsis; }
+  /* The arsenal stays in the top-right corner as a block in the flow, so that the chips are placed against the screen. */
+  .is-touch .arsenal { position: static; margin: var(--pad) calc(var(--pad) + var(--corner) + 9.4rem) 0 auto; }
+  .is-touch .powerups { position: absolute; left: var(--dock-l); right: var(--dock-r); bottom: 3.4rem; flex-direction: row; justify-content: center; }
+  .is-touch .coach { bottom: 3.4rem; gap: .2rem 1rem; padding: .3rem .8rem .35rem; }
+  .is-touch .unlock { display: none; }
+}
+/* Touch, landscape, from 961px wide and no squarer than 3:2: the chips, with their names, end short of the widest
+   banner. (On a 4:3 tablet they would still reach under it.) */
+@media (orientation: landscape) and (min-width: 961px) and (min-aspect-ratio: 3/2) {
+  .is-touch .chip > span { display: inline; }
+}
+/* Touch, upright: radar | wave + boss | score across the top, then health beside ammunition with slots and
+   power-ups beneath; banners and toasts follow, the callouts sit just above the buttons. */
+@media (orientation: portrait) {
+  .is-touch .wave, .is-touch .boss {
+    left: calc(var(--pad) + var(--radar) + .5rem); right: calc(var(--pad) + var(--corner) + 6.2rem);
+    width: auto; max-width: none; margin: 0;
+  }
+  .is-touch .wave.is-boss .wave-tag { display: none; }
+  .is-touch .boss { top: calc(var(--pad) + 3.4rem); }
+  .is-touch .boss-pct { display: none; }
+  /* Nor is there room for a warning beside the name: it takes the name's place for as long as it shows. */
+  .is-touch .boss-head { position: relative; }
+  .is-touch .boss-warn { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; margin: 0; background: var(--night); letter-spacing: .1em; }
+  .is-touch .combo { grid-template-columns: auto; justify-items: end; }
+  /* Pop-ups run under the pause button, beside the ammunition: three rows end above the chips. */
+  .is-touch .pops { height: 4.65rem; margin-right: calc(var(--corner) * -1); }
+  .is-touch .vitals, .is-touch .arsenal { top: calc(var(--pad) + var(--radar) + .6rem); left: var(--pad); }
+  .is-touch .vitals { width: 7.2rem; }
+  .is-touch .arsenal { right: auto; display: block; }
+  .is-touch :is(.ammo, .slots, .powerups) { position: absolute; left: 0; }
+  .is-touch .ammo { top: 0; left: 8.2rem; width: 8.4rem; min-width: 0; text-align: left; }
+  .is-touch .ammo-head, .is-touch .ammo-read { justify-content: flex-start; }
+  .is-touch .ammo-read { transform-origin: 0 50%; }
+  .is-touch .slots { top: 3rem; }
+  .is-touch .powerups { top: 4.95rem; flex-direction: row; width: max-content; }
+  .is-touch .chip { border-right: 0; border-left: 3px solid var(--sodium); }
+  .is-touch .chip > span { display: inline; }
+  .is-touch .unlock, .is-touch .coach { top: auto; bottom: calc(var(--u) * 3.33 + .5rem); left: 0; right: 0; max-width: 94%; margin: 0 auto; }
+  .is-touch .unlock { width: max-content; }
+  .is-touch .announce { top: 14.4rem; }
+  .is-touch .toasts { top: 14.4rem; left: 50%; width: 94%; transform: translate(-50%, 0); }
+  .is-touch .hud.is-announcing .toasts { width: 94%; transform: translate(-50%, 5.2rem); }
+  .is-touch .toast { justify-content: center; }
+}
+/* ... on a screen under 780px high a banner leaves one row above the crosshair: the oldest toast has it, the
+   others show as they move up */
+@media (orientation: portrait) and (max-height: 780px) {
+  .is-touch .hud.is-announcing .toast { --room: 1.95rem; max-height: var(--fit); overflow: hidden; }
+}
+/* ... and on an upright tablet the type grows with the width, so the room left above the crosshair is worked
+   out from the height instead */
+@media (orientation: portrait) and (min-width: 641px) {
+  .is-touch .hud.is-announcing .toast { --room: calc(var(--app-h) / 2 - 21.2rem); max-height: var(--fit); overflow: hidden; }
+}
+@media (orientation: portrait) and (max-width: 640px) and (max-height: 780px) {
+  .hud.is-announcing .toast { --room: 1.95rem; max-height: var(--fit); overflow: hidden; }
+}
+/* ... and one under 640px high (a small phone, or a larger one between a browser's bars) leaves the crosshair
+   little more than its own height between the readouts and the buttons: a banner is one small line with that
+   toast row close under it, two toast rows end above the crosshair, the first-run hint gives way to a tip, which
+   lies in the same place, and the new-weapon plate is left out as it is on these phones' sides. */
+@media (orientation: portrait) and (max-height: 639px) {
+  .is-touch .banner-main { font-size: calc(var(--app-h) * .04); }
+  .is-touch .count-num { font-size: calc(var(--app-h) * .05); }
+  .is-touch .banner-sub, .is-touch .count-label { display: none; }
+  .is-touch .hud.is-announcing .toasts { transform: translate(-50%, 2.3rem); }
+  .is-touch .toast { --room: 4.15rem; max-height: var(--fit); overflow: hidden; }
+  .is-touch .tip.is-on + .coach { opacity: 0; }
+  .is-touch .unlock { display: none; }
+}
+/* With a mouse the controls hint lies between the two bottom corners, and may be three rows high there. An
+   upright or nearly square window leaves it no width for that, so it lies above the weapon slots instead ... */
+@media (min-width: 641px) and (max-aspect-ratio: 5/4) and (min-height: 600px) {
+  .coach { left: var(--pad); right: var(--pad); bottom: calc(var(--pad) + 9.4rem); }
+}
+/* ... and a low window up to 780px wide, which has no room above the slots either, makes the width: the health
+   block is as narrow as on a phone and the hint is set tighter. */
+@media (max-width: 780px) and (orientation: landscape) and (max-height: 599px) {
+  #hud-root:not(.is-touch) .vitals { width: 10.5rem; }
+  #hud-root:not(.is-touch) .coach { left: calc(var(--pad) + 11.5rem); gap: .2rem 1rem; padding: .3rem .8rem .35rem; }
+}
+/* Up to 660px wide the entry on the free-cursor look would be a fourth row of it, over the weapon slots: it is left
+   out there (the note src/input.js shows at the left edge during the same seconds says it). */
+@media (max-width: 660px) and (orientation: landscape) {
+  #hud-root:not(.is-touch) .coach-free { display: none; }
+}
+/* A short window, mouse or touch. Up to 620px high the three toast rows under a banner would reach the crosshair,
+   so with a mouse too they stack at the left edge: below the place where src/input.js shows its note on the
+   free-cursor look (36% down, two lines) and above the health. The new-weapon plate, which has no room left above
+   the weapons, lies beside the ammunition, and the controls hint may spread as far as that. On touch the stack
+   under the radar ends above the stick, whose top is 2.75 units from the bottom edge. */
+@media (orientation: landscape) and (max-height: 620px) {
+  .toasts { top: calc(36% + 4.4rem); left: var(--pad); width: min(21rem, calc(50% - 8rem)); }
+  .toasts, .hud.is-announcing .toasts { transform: none; }
+  .toast { justify-content: flex-start; }
+  .is-touch .toast { --room: calc(var(--app-h) - var(--u) * 2.75 - var(--pad) - var(--radar) - .6rem); max-height: var(--fit); overflow: hidden; }
+  .pops { height: 6.2rem; clip-path: inset(-1rem -2rem 0 -9rem); }
+  .unlock { right: calc(var(--pad) + 12.5rem); bottom: var(--pad); }
+  .coach { right: calc(var(--pad) + 12.5rem); }
+}
+/* With a mouse the weapons stay in the bottom corner and grow upwards. Up to 430px high the window gets the narrow
+   screen's margins and radar, which lifts a boss wave's banner clear of the crosshair; two rows of pop-ups are
+   all that fits above the power-up chips, and the first-run hint is set tighter to end under the reload tip. Up to
+   370px the chips lie side by side and two toast rows, one of which may run to a second line, end above the health
+   and that hint. */
+@media (orientation: landscape) and (max-height: 430px) {
+  #hud-root:not(.is-touch) .hud { --pad: .75rem; --radar: 6.2rem; }
+  #hud-root:not(.is-touch) .pops { height: 3.1rem; }
+  #hud-root:not(.is-touch) .coach { gap: .2rem 1rem; padding: .3rem .8rem .35rem; }
+}
+@media (orientation: landscape) and (max-height: 370px) {
+  #hud-root:not(.is-touch) .powerups { flex-direction: row; }
+  #hud-root:not(.is-touch) .toast { --room: 5rem; max-height: var(--fit); overflow: hidden; }
+}
+/* Under 360px high a banner keeps one line and a countdown its numeral. */
+@media (orientation: landscape) and (max-height: 359px) {
+  .banner-sub, .count-label { display: none; }
+}
+/* Up to 340px high (the smallest phones on their side) two rows of pop-ups end above the thumbs, and the first-run
+   hint would cover the reload tip: on touch, where the buttons are labelled, it is left out, and with a mouse it
+   keeps its first steps only. The weapon slots are drawn as small with a mouse as on touch, or they would reach
+   under that tip. */
+@media (orientation: landscape) and (max-height: 340px) {
+  .is-touch .coach, .coach .coach-more { display: none; }
+  .is-touch .pops { height: 3.1rem; }
+  .slot { padding: .12rem .3rem; }
+  .slot .gun { width: 1.9rem; height: .8rem; }
+  .slot .lock { width: .8rem; height: .85rem; margin: 0 .55rem; }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .menu, .menu.is-open, .btn, .btn::before, .combo, .toast, .pop, .wave-track i, .bar-ghost, .coach { transition-duration: .01s; transition-delay: 0s; }
   .btn:hover, .btn:active { transform: none; }
   [data-screen="title"] .menu.is-open.is-intro .spine-title, [data-screen="title"] .menu.is-open.is-intro .seal,
   [data-screen="title"] .menu.is-open.is-intro .menu-main > *, [data-screen="title"] .menu.is-open.is-intro .manual { animation: none; }
   .fx-vignette.is-critical i, .vitals.is-low .hp-icon, .ammo.is-low .ammo-mag, .chip.is-ending { animation: none; }
+}
+/* The smallest frames: a phone on its side between a browser's bars has no room for the new-weapon plate
+   beside the reload tip, and a small mouse window none for the power-up names beside the crosshair. */
+@media (orientation: landscape) and (max-height: 345px) {
+  .is-touch .unlock { display: none; }
+}
+@media (orientation: landscape) and (max-height: 370px) and (max-width: 600px) {
+  #hud-root:not(.is-touch) .chip > span { display: none; }
 }
 </style>
 </head>
