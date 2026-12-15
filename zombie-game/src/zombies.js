@@ -66,6 +66,7 @@ const STUCK_WINDOW = 1;           // seconds per progress sample
 const STUCK_SIDESTEP_AFTER = 2;   // samples without progress before trying to go around
 const STUCK_FLIP_AFTER = 4;       // ...before trying the other side
 const STUCK_REEMERGE_AFTER = 6;   // samples of being held in place before burrowing to a fresh spawn point
+const REEMERGE_DRAWS = 4;         // draws for a fresh spawn point clear of the drums before it stays where it is
 const STUCK_CLEAR_GAIN = 0.9;     // m of path gained that frees a sidestepping zombie (just short of a nav cell)
 const CROWD_RANGE = 9;            // inside this range a blocked zombie is queueing, not stuck
 const QUEUE_SLACK = 0.06;         // m of overlap with the zombie ahead at which a queueing one stops pushing
@@ -76,7 +77,7 @@ const BARREL_SLIP = 0.5;          // share of a stride into a drum that is turne
 const BARREL_HEAD_ON = 0.1;       // below this sideways share of its heading a zombie has to pick a side
 const BARREL_GIVE_UP = 0.45;      // sideways share of its heading, against the side it took, from which its stride outdoes the slide: sin(atan(BARREL_SLIP))
 const BARREL_SIDE_HOLD = 0.5;     // s a zombie remembers the side it took after it last leant on a drum
-const BOSS_SPECIAL_GAP = 1.4;     // breathing room between two boss abilities
+const BOSS_SPECIAL_GAP = 1.4;     // breathing room between two boss abilities, and before the swing after a charge that struck
 const SLAM_COVER_HEIGHT = 1.8;    // only cover the player cannot see over stops the slam's shockwave
 const SLAM_COVER_SPREAD = 0.35;   // m to either side that must be covered too: a post or a trunk is no shelter
 const MOUND_LINGER = 1.6;
@@ -1701,7 +1702,7 @@ export function createZombies(ctx) {
     wishYaw = faceYaw;
     switch (z.sub) {
       case SUB_CHARGE_TELE:
-        turnMul = 1.6;
+        turnMul = 1.6;                 // keeps facing its prey all through the wind-up: a step taken now buys nothing
         if (z.stateT >= def.charge.telegraph) {
           z.sub = SUB_CHARGE;
           z.stateT = 0;
@@ -1711,7 +1712,9 @@ export function createZombies(ctx) {
         break;
       case SUB_CHARGE: {
         const c = def.charge;
-        turnMul = 0.12;                // committed: it can barely steer, so a sidestep dodges it
+        // Committed, but it still steers a little: enough to run down prey that stepped aside and
+        // then stood still, not enough to follow prey that is still moving sideways as it arrives.
+        turnMul = 0.12;
         accelMul = 3;
         wishSpeed = c.speed;
         const reach = z.radius + (p ? p.radius || cfg.player.radius : 0) + 0.3;
@@ -1719,6 +1722,9 @@ export function createZombies(ctx) {
           z.struck = true;
           p.damage(c.damage * z.damageMul, z.pos, 'charge');
           if (dist > 1e-3) p.knockback(dx / dist, dz / dist, def.knockback * 1.2);
+          // The boss keeps pace with the player it has just thrown back, and its swing would come
+          // down before the shove is over: no blow follows until that has played out.
+          z.atkCd = Math.max(z.atkCd, BOSS_SPECIAL_GAP);
         }
         // Ends on a hit, when time runs out, or when a wall has stopped it.
         if (z.struck || z.stateT >= c.duration || (z.stateT > 0.3 && z.fwdSpeed < c.speed * 0.2)) {
@@ -1762,11 +1768,22 @@ export function createZombies(ctx) {
     }
   }
 
+  /**
+   * True when a body of `radius` rising at (x, zPos) would come up through a standing drum. The
+   * nav grid does not know the drums, so open ground by its account may have one on it.
+   */
+  function inDrum(x, zPos, radius) {
+    const drums = ctx.barrels;
+    return !!drums && drums.overlaps(x, zPos, radius);
+  }
+
   /** Raise the boss's minions out of the ground in a ring around it. */
   function summon(z) {
     const s = z.def.summon;
     const nav = ctx.nav;
     const bounds = ctx.world && ctx.world.bounds;
+    const minion = cfg.zombies[s.type];
+    const body = minion ? minion.radius : 0;
     summonMods.hpMul = z.modHp;
     summonMods.speedMul = z.modSpeed;
     summonMods.damageMul = z.damageMul;
@@ -1776,7 +1793,7 @@ export function createZombies(ctx) {
       const ang = z.yaw + ((i + 0.5) / s.count) * TAU;
       let x = z.pos.x;
       let zz = z.pos.z;
-      // Walk the candidate inward until it stands on open ground.
+      // Walk the candidate inward until it stands on open ground, clear of the drums.
       for (let rad = z.radius + 2.6; rad > 0.5; rad -= 0.7) {
         x = z.pos.x + Math.cos(ang) * rad;
         zz = z.pos.z + Math.sin(ang) * rad;
@@ -1784,7 +1801,7 @@ export function createZombies(ctx) {
           x = clamp(x, bounds.minX + 1, bounds.maxX - 1);
           zz = clamp(zz, bounds.minZ + 1, bounds.maxZ - 1);
         }
-        if (!nav || nav.isWalkable(x, zz)) break;
+        if ((!nav || nav.isWalkable(x, zz)) && !inDrum(x, zz, body)) break;
       }
       spawn(s.type, x, zz, summonMods);
     }
@@ -1980,7 +1997,14 @@ export function createZombies(ctx) {
   /** Send a hopelessly stuck zombie back underground to surface somewhere useful. */
   function reEmerge(z) {
     const nav = ctx.nav;
-    const p = nav && nav.pickSpawn ? nav.pickSpawn(tgtX, tgtZ, spawnOpts) : null;
+    let p = null;
+    if (nav && nav.pickSpawn) {
+      for (let draws = 0; draws < REEMERGE_DRAWS; draws++) {
+        p = nav.pickSpawn(tgtX, tgtZ, spawnOpts);
+        if (!p || !inDrum(p.x, p.z, z.radius)) break;
+        p = null;
+      }
+    }
     z.stuckN = 0;
     z.stuckHeld = 0;
     if (!p) return;

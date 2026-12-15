@@ -23,6 +23,7 @@ const MAX_FRAME_DT = 0.05;      // simulation never advances more than this per 
 const MAX_REAL_DT = 0.25;       // real-time timers ignore more than this per frame (a tab that was away)
 const DEATH_SLOWMO_TIME = 2.2;  // real seconds between dying and the game-over screen
 const NAV_RETARGET_INTERVAL = 0.2;
+const SPAWN_PICK_TRIES = 4;        // draws for a spawn point clear of the drums before the spawn is put back in the queue
 const PAUSE_REDRAW_INTERVAL = 1;   // seconds between repaints of the still picture behind the pause menu
 const FAULT_FRAME_LIMIT = 60;      // consecutive frames with a failing system before the game stops with a message
 const FAULT_REPORT_LIMIT = 20;     // failures written to the console per session: one that comes and goes must not flood it
@@ -406,7 +407,10 @@ function boot() {
     stats.bestWave = best.wave;
   }
 
-  /** A run left through the pause menu still counts toward the record (game over has banked its own). */
+  /**
+   * A run left through the pause menu, or stopped by halt(), still counts toward the record
+   * (game over has banked its own).
+   */
   function bankRun() {
     if (state.mode === 'playing' || state.mode === 'paused') commitBest(buildStats());
   }
@@ -712,11 +716,21 @@ function boot() {
   }
 
   // ---- simulation -------------------------------------------------------------------------
+  const spawnPick = { minDist: CONFIG.waves.spawnMinDist, maxDist: CONFIG.waves.spawnMaxDist, rng: null };
+
+  /** False when the zombie could not be placed: the director then hands it out again. */
   function spawnFromDirector(type) {
-    const w = CONFIG.waves;
-    const p = nav.pickSpawn(player.pos.x, player.pos.z, { minDist: w.spawnMinDist, maxDist: w.spawnMaxDist, rng: ctx.rng });
-    if (!p) return false;
-    return !!zombies.spawn(type, p.x, p.z, director.modifiers);
+    const def = CONFIG.zombies[type];
+    const radius = def ? def.radius : 0;
+    spawnPick.rng = ctx.rng;
+    // The nav grid does not know the drums, so a cell it offers may have one standing in it, and
+    // a zombie would climb out of the ground through the drum.
+    for (let tries = 0; tries < SPAWN_PICK_TRIES; tries++) {
+      const p = nav.pickSpawn(player.pos.x, player.pos.z, spawnPick);
+      if (!p) return false;
+      if (!barrels.overlaps(p.x, p.z, radius)) return !!zombies.spawn(type, p.x, p.z, director.modifiers);
+    }
+    return false;
   }
 
   function stepPlaying(dt) {
@@ -979,6 +993,14 @@ function boot() {
   function halt() {
     halted = true;
     console.error('[main] stopped after repeated failures', lastFault);
+    // The message asks for a reload, which would lose this run's score: bank it first. In a try of
+    // its own, because the score may be the very thing that fails, and the run still has to be
+    // stopped and the pointer released.
+    try {
+      bankRun();
+    } catch (err) {
+      console.error(err);
+    }
     try {
       if (state.mode === 'playing') setMode('paused');
       input.exitLock();

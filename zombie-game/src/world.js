@@ -1241,6 +1241,14 @@ function tankerTruck(k, x, z, ry) {
   f.box('paint', 0.3, 0.34, 2.6, 5.4, 0.36, 0, TINT.steelDark);
   for (const sz of [-1, 1]) f.box('paint', 0.06, 0.2, 0.36, 5.52, 0.95, sz, 0xb8bcae);
   f.box('paint', 8.6, 0.32, 1.3, -1.2, 0.68, 0, TINT.steelDark);                                       // chassis
+  // The collider is solid down to the ground, so as little as possible should be seen through under
+  // the truck: a round fired at legs on the far side stops in mid-air. Skirts close the trailer between
+  // the wheel groups, from the ground to the tank's underside, and an underbody between the outer
+  // axles fills the space inboard of the tyres, a shade lighter than they are so that they still
+  // read. It stops at those axles: carried on under the overhangs it would look like a block the
+  // truck rests on, so a narrow slot stays open behind the rear wheels and ahead of the cab's.
+  for (const sz of [-1, 1]) f.box('paint', 5.85, 1.0, 0.06, 0.175, 0, sz * 1.27, TINT.steelDark, { bottom: 0x15181a, cast: true });
+  f.box('matte', 8.9, 0.68, 1.84, -0.15, 0, 0, TINT.steel, { bottom: TINT.steelDark });
   // The tank is an octagonal prism (flat top, bottom and sides) so the box collider fits it closely.
   f.rod('paint', 1.36, 7.9, 'x', -1.45, 2.02, 0, 0xa3a9ac, { seg: 8, spin: Math.PI / 8, scale: [1, 0.82, 1], cast: true, bottom: 0x5d6062 });
   for (const lx of [-5.42, 2.52]) f.rod('paint', 1.1, 0.12, 'x', lx, 2.02, 0, 0x7f8588, { seg: 8, spin: Math.PI / 8, scale: [1, 0.82, 1] });

@@ -4,7 +4,7 @@
 // visibly and ctx.explode is never re-entered.
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { clamp, mulberry32, rayCylinderY, TAU } from './mathutil.js';
+import { blastCoverHeight, blastSheltered, clamp, mulberry32, rayCylinderY, TAU } from './mathutil.js';
 
 const RADIUS = 0.42;              // hit-test and collision cylinder
 const HEIGHT = 1.15;
@@ -320,6 +320,8 @@ export function createBarrels(ctx) {
   const UP = new THREE.Vector3(0, 1, 0);
   const hit = { barrel: null, dist: 0, point: new THREE.Vector3(), normal: new THREE.Vector3() };
   const blastOptions = { radius: 0, damage: 0, source: 'barrel', playerDamage: 0 };
+  const coverFrom = { x: 0, y: 0, z: 0 };
+  const coverRay = { x: 0, y: 0, z: 0 };
   const due = [];                              // drums whose fuse ran out this frame
   let time = 0;
   let resolving = false;                       // inside our own ctx.explode call
@@ -435,6 +437,10 @@ export function createBarrels(ctx) {
   function damageRadius(position, radius, amount) {
     if (!position || !(radius > 0)) return;
     if (amount !== undefined && !(amount > 0)) return;
+    // Cover that shelters a body from a blast shelters a drum as well. A drum's own blast is
+    // exempt (NaN: no cover to be had), so drums stacked round a prop still go up as one chain.
+    const coverY = !resolving && world && typeof world.raycast === 'function'
+      ? blastCoverHeight(world, position.x, position.y, position.z, coverFrom, coverRay) : NaN;
     for (let i = 0; i < count; i++) {
       const b = list[i];
       if (!b.alive) continue;
@@ -442,8 +448,23 @@ export function createBarrels(ctx) {
       const dx = b.pos.x - position.x;
       const dz = b.pos.z - position.z;
       const dy = clamp(position.y, 0, HEIGHT) - position.y;
-      if (dx * dx + dy * dy + dz * dz < radius * radius) arm(b);
+      if (dx * dx + dy * dy + dz * dz >= radius * radius) continue;
+      if (blastSheltered(world, position.x, coverY, position.z, b.pos.x, b.pos.z, RADIUS, HEIGHT * 0.5, HEIGHT, coverFrom, coverRay)) continue;
+      arm(b);
     }
+  }
+
+  /** True when an upright body of `radius` centred on (x, z) would stand in a standing drum. */
+  function overlaps(x, z, radius) {
+    const min = RADIUS + radius;
+    for (let i = 0; i < count; i++) {
+      const b = list[i];
+      if (!b.alive) continue;
+      const dx = b.pos.x - x;
+      const dz = b.pos.z - z;
+      if (dx * dx + dz * dz < min * min) return true;
+    }
+    return false;
   }
 
   /** Nearest standing drum hit by a ray (dir normalised). The result is reused by the next call. */
@@ -540,5 +561,5 @@ export function createBarrels(ctx) {
 
   reset();
 
-  return { list, reset, update, raycast, damage, damageRadius };
+  return { list, reset, update, raycast, damage, damageRadius, overlaps };
 }

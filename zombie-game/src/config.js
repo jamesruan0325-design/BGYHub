@@ -113,8 +113,10 @@ export const CONFIG = {
       radius: 1.1, height: 3.9, headRadius: 0.4, scale: 2.15, score: 3000, staggerChance: 0,
       knockback: 10, boss: true,
       // The run covers maxRange (speed × duration) and is far faster than a player walking
-      // backwards, so backing off from a close charge does not get out of its way: stepping aside
-      // during the telegraph does.
+      // backwards, so backing straight off from a close charge does not get out of its way. Nor
+      // does a step aside that ends before the boss arrives: it turns with the player all through
+      // the telegraph and still steers a little in the run. A player who keeps moving sideways
+      // until it has passed is missed.
       charge: { minRange: 8, maxRange: 22, telegraph: 0.9, speed: 13.5, duration: 1.7, damage: 34, cooldown: 7 },
       slam: { range: 5, telegraph: 0.75, radius: 6.5, damage: 26, cooldown: 6 },   // jump to dodge
       summon: { atHealthFractions: [0.66, 0.33], type: 'runner', count: 3 },

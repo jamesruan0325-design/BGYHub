@@ -673,7 +673,8 @@ export function createPickups(ctx) {
 
   /**
    * Put a piece of loot on the ground near (x, z); it hops there from (fromX, fromZ).
-   * Returns the record, or null when the ground is full (and `force` is not set).
+   * Returns the record, or null when the ground is full (and `force` is not set) or `kind` is
+   * no loot at all (see usable()).
    */
   function dropLoot(kind, x, z, fromX = x, fromZ = z, force = false) {
     const look = LOOK[kind];
@@ -811,12 +812,18 @@ export function createPickups(ctx) {
     }
   }
 
+  /**
+   * Ammo in place of loot the player cannot use right now, and nothing at all (null) when ammo
+   * is no use either: only the pistol so far, with its endless reserve, or every reserve full.
+   */
+  function usable(kind) {
+    if (isUseful(kind)) return kind;
+    return kind !== 'ammo' && isUseful('ammo') ? 'ammo' : null;
+  }
+
   function rollKind() {
     const kind = weightedPick(ctx.rng, cfg.dropTable);
-    if (!LOOK[kind]) return 'ammo';
-    // Nothing the player cannot use right now: full health / a full belt of grenades give ammo.
-    if ((kind === 'health' || kind === 'grenade') && !isUseful(kind)) return 'ammo';
-    return kind;
+    return usable(LOOK[kind] ? kind : 'ammo');
   }
 
   function onZombieKilled(e) {
@@ -827,12 +834,13 @@ export function createPickups(ctx) {
     const type = e.type || (zombie && zombie.type);
     const def = ctx.config.zombies[type];
     if (def && def.boss) {
-      // A boss bursts into a ring of guaranteed loot, one power-up included.
+      // A boss bursts into a ring of guaranteed loot, one power-up included. A place in the ring
+      // stays empty when the player could use neither its piece nor ammo.
       const turn = ctx.rng() * TAU;
       for (let i = 0; i < BOSS_LOOT.length; i++) {
         let kind = BOSS_LOOT[i];
         if (kind === 'power') kind = ctx.rng() < 0.5 ? 'double' : 'infinite';
-        else if (!isUseful(kind)) kind = 'ammo';
+        else kind = usable(kind);
         const a = turn + (i / BOSS_LOOT.length) * TAU;
         dropLoot(kind, at.x + Math.sin(a) * BOSS_SCATTER, at.z + Math.cos(a) * BOSS_SCATTER, at.x, at.z, true);
       }
