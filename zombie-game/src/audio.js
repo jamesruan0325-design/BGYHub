@@ -1234,6 +1234,9 @@ export const SOUNDS = {
   shotgun:       sound(buildShotgun, 'sfx', 0.94, 9, { gap: 0.05, reverb: 0.8 }),
   rifle:         sound(buildRifle, 'sfx', 0.92, 9, { gap: 0.03, reverb: 0.5 }),
   dryFire:       sound(buildDryFire, 'sfx', 0.5, 6, { gap: 0.05 }),
+  // The key of a locked slot, or the grenade key with none left: the empty click again, but kept under
+  // the gun's own, and with a gap that a mashed key cannot turn into a rattle.
+  denied:        sound(buildDryFire, 'sfx', 0.28, 3, { gap: 0.15 }),
   magOut:        sound(buildMagOut, 'sfx', 0.5, 6),
   magIn:         sound(buildMagIn, 'sfx', 0.55, 6),
   rack:          sound(buildRack, 'sfx', 0.55, 6),
@@ -1844,7 +1847,9 @@ export function createAudio(ctx) {
   // ---- sleeping in the pause menu ---------------------------------------------------------
   // Paused, every bus but `ui` is faded out, yet a running context still renders the whole graph
   // (beds, reverb) for nothing. So it is suspended once the fade and the last menu click are over.
-  // Every way out of the pause menu is a button, whose handler calls unlock() inside the gesture.
+  // Every way out of the pause menu, by a button or by a key, wakes it again: resuming and restarting
+  // go through main.js (resume(), startRun()), which calls unlock() first, and so does the ui:quit
+  // handler below.
 
   function armIdle() {
     cancelIdle();
@@ -2086,7 +2091,7 @@ export function createAudio(ctx) {
     if (flag) armIdle();
     else {
       cancelIdle();
-      if (asleep || ac.state !== 'running') {          // left the pause menu by a key or from code, not a button
+      if (asleep || ac.state !== 'running') {          // a backstop: the caller left the pause without unlock()
         try {
           grace = START_GRACE_FRAMES;
           resumeContext();
@@ -2331,6 +2336,7 @@ export function createAudio(ctx) {
     if (p.kind === 'world' && p.to) play(S.impact, { pitch: spreadBy(0.25), ricochet: Math.random() < 0.12 }, p.to, 0);
   });
   on('weapon:dryfire', () => play(S.dryFire, null, null, 0));
+  on('weapon:denied', () => play(S.denied, null, null, 0));
   on('weapon:reload', (p) => {
     reloadCues = RELOAD_CUES[p.weaponId] || RELOAD_CUES.pistol;
     reloadIndex = 0;

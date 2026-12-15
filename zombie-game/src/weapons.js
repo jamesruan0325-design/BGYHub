@@ -1573,6 +1573,21 @@ export function createWeapons(ctx) {
     return true;
   }
 
+  /**
+   * A press that asks for something the player does not have changes nothing, but it is answered (the
+   * HUD and the audio listen): silence would read as a key that was not taken.
+   */
+  function deny(what, index) {
+    events.emit('weapon:denied', { what, index });
+  }
+
+  /** A slot asked for by its own key. Wheel and swap button go through cycle(), which passes locked slots over. */
+  function selectSlot(index) {
+    const slot = slots[index];
+    if (slot && !slot.unlocked) deny('slot', index);
+    else switchTo(index);
+  }
+
   function cycle(delta) {
     const n = slots.length;
     let i = slots.indexOf(api.current);
@@ -1824,10 +1839,14 @@ export function createWeapons(ctx) {
 
   function updateThrow(st, dt) {
     if (grenadeCooldown > 0) grenadeCooldown -= dt;
-    if (st.grenadePressed && api.grenades > 0 && grenadeCooldown <= 0 && throwT < 0) {
-      throwT = 0;
-      throwReleased = false;
-      grenadeCooldown = grenadeCfg.cooldown;
+    if (st.grenadePressed && throwT < 0) {
+      if (api.grenades <= 0) {
+        deny('grenade', -1);
+      } else if (grenadeCooldown <= 0) {
+        throwT = 0;
+        throwReleased = false;
+        grenadeCooldown = grenadeCfg.cooldown;
+      }
     }
     if (throwT < 0) return;
     throwT += dt;
@@ -1852,7 +1871,7 @@ export function createWeapons(ctx) {
     const st = (ctx.input && ctx.input.state) || NEUTRAL_INPUT;
 
     if (step > 0) {
-      if (st.switchTo !== null && st.switchTo !== undefined) switchTo(st.switchTo);
+      if (st.switchTo !== null && st.switchTo !== undefined) selectSlot(st.switchTo);
       else if (st.switchDelta) cycle(st.switchDelta > 0 ? 1 : -1);
       advanceSwitch(step);
       advanceReload(step);

@@ -39,6 +39,10 @@ const COMBO_TIERS = [5, 10, 20];          // kill-chain lengths that escalate th
 const COMBO_END_SHOWN_FROM = 5;           // a broken chain this long gets a closing line
 const GAMEOVER_ARM_MS = 650;              // grace before the game-over buttons accept input
 const COUNT_HOLD_MS = 1100;               // a countdown numeral keeps the toasts out of the way this long
+const BOSS_WARN_MS = 1500;                // a boss warning's time on screen …
+const BOSS_WARN_FADE_AT = 0.8;            // … the part of it after which the warning fades out …
+const BOSS_WARN_HOLD_AT = 0.5;            // … and the part at which a charge's warning is stopped: early, so no late frame finds it fading
+const BOSS_WARN_GRACE = 0.3;              // seconds a held charge warning may outlast the charge's length on paper
 const PHRASE_JOIN = ' · ';                // what joins the parts of a line that names several things
 
 const TIP_NONE = 0;
@@ -114,8 +118,8 @@ const MOTION = {
   unlock: { ms: 4600, easing: 'linear', frames: [
     { opacity: 0, transform: 'translateX(2rem)' }, { opacity: 1, transform: 'translateX(0)', offset: 0.06 },
     { opacity: 1, transform: 'translateX(0)', offset: 0.9 }, { opacity: 0, transform: 'translateX(0)' }] },
-  bossWarn: { ms: 1500, easing: 'linear', frames: [
-    { opacity: 0 }, { opacity: 1, offset: 0.08 }, { opacity: 1, offset: 0.8 }, { opacity: 0 }] },
+  bossWarn: { ms: BOSS_WARN_MS, easing: 'linear', frames: [
+    { opacity: 0 }, { opacity: 1, offset: 0.08 }, { opacity: 1, offset: BOSS_WARN_FADE_AT }, { opacity: 0 }] },
   bump: { ms: 220, easing: 'ease-out', frames: [{ transform: 'scale(1.14)' }, { transform: 'scale(1)' }] },
   comboBump: { ms: 260, easing: 'ease-out', frames: [{ transform: 'scale(1.4)' }, { transform: 'scale(1)' }] },
   dry: { ms: 240, easing: 'linear', frames: [
@@ -628,7 +632,10 @@ export function createHud(ctx) {
     scoreBump: oneShot($('hud-score'), MOTION.bump, calm),
     comboBump: oneShot($('hud-combo-mult'), MOTION.comboBump, calm),
     dry: oneShot($('hud-ammo-read'), MOTION.dry, calm),
+    noNades: oneShot($('hud-nades'), MOTION.dry, calm),
   };
+  // The same shake for each weapon slot: the answer to the key of one that is still locked.
+  const slotShakes = Array.from($('hud-slots').children, (node) => oneShot(node, MOTION.dry, calm));
 
   /**
    * A fixed pool of rows that appear, hold and fade on their own clock. Rows keep their age order:
@@ -751,6 +758,9 @@ export function createHud(ctx) {
   let coachLeft = 0;
   let freeLook = false;           // the card and the hint describe the free-cursor look (input mode 'fallback')
   let announceUntil = 0;          // performance.now() time until which a banner or countdown is on screen
+  let warnLeft = 0;               // seconds of play a charge warning is still kept up for at the most (0: none is)
+  let warnSince = 0;              // performance.now() time at which that warning came up
+  let warnHeld = false;           // it has been stopped, at full strength
 
   // ---- feedback helpers -------------------------------------------------------------------------
   function toast(message, tone, iconMarkup) {
@@ -858,6 +868,8 @@ export function createHud(ctx) {
     popHeads = 0;
     coachLeft = 0;
     announceUntil = 0;
+    warnLeft = 0;
+    warnHeld = false;
     setFlag(flags.coach, false);
     setFlag(flags.announcing, false);
     radar.dirty = true;
@@ -969,12 +981,26 @@ export function createHud(ctx) {
 
   events.on('weapon:dryfire', () => replay(anim.dry));
 
+  // A key for a weapon not found yet, or for a grenade when none is left: the place that shows it missing shakes.
+  events.on('weapon:denied', (e) => {
+    if (e) replay(e.what === 'grenade' ? anim.noNades : slotShakes[e.index]);
+  });
+
   events.on('boss:spawn', () => toast(`${config.zombies.boss.name}现身`, 'warn', ''));
 
   events.on('boss:telegraph', (e) => {
     if (!e) return;
-    setText(text.bossWarn, e.kind === 'slam' ? '震地 · 跳起躲开' : '冲锋 · 横向闪避');
+    const slam = e.kind === 'slam';
+    setText(text.bossWarn, slam ? '震地 · 跳起躲开' : '冲锋 · 持续横移');
     replay(anim.bossWarn);
+    // A slam lands while its warning shows. A charge misses only a player who keeps moving sideways until
+    // the boss has arrived, well after the warning would have gone: that one is kept up while the charge
+    // lasts (holdBossWarn). The limit is the wind-up and the longest run together, and a little more,
+    // because the boss counts each of the two in whole frames.
+    const run = config.zombies.boss.charge;
+    warnHeld = false;
+    warnLeft = slam || !run || !anim.bossWarn ? 0 : (e.duration > 0 ? e.duration : 0) + run.duration + BOSS_WARN_GRACE;
+    warnSince = performance.now();
   });
 
   events.on('resize', (e) => {
@@ -1161,9 +1187,42 @@ export function createHud(ctx) {
     if (doubleLeft > 0 || infiniteLeft > 0) endCoach();
   }
 
-  function updateBoss(boss) {
+  /**
+   * Keep the charge warning on screen for as long as the charge lasts. The warning starts like any other and
+   * is stopped in its steady stretch; it is let go once the boss is out of its special state (the run struck,
+   * ran out, or ended at a wall) and then goes on from where its own clock would be by now: straight into
+   * its fade-out after a charge of the usual length, through the rest of its time after a shorter one. The
+   * charge is followed on the game's clock, so a pause holds the warning with it and a slow frame rate does
+   * not take it away early.
+   */
+  function holdBossWarn(boss, on, dt, now) {
+    warnLeft -= dt;
+    const shown = now - warnSince;
+    const fadeAt = BOSS_WARN_MS * BOSS_WARN_FADE_AT;
+    // A player who is dying has nothing left to dodge, and the slowed clock of the death would keep the
+    // warning up at full strength to the end of it: it is let go like a charge that is over.
+    const dying = !!(ctx.state && ctx.state.dying);
+    if (on && !dying && boss.state === 'special' && warnLeft > 0) {
+      if (!warnHeld && shown >= BOSS_WARN_MS * BOSS_WARN_HOLD_AT) {
+        warnHeld = true;
+        anim.bossWarn.pause();
+        if (shown >= fadeAt) anim.bossWarn.currentTime = fadeAt;   // no frame for so long that it faded: back to full strength
+      }
+      return;
+    }
+    warnLeft = 0;
+    if (!on) halt(anim.bossWarn);                  // the bar is leaving: no warning stays behind in it
+    else if (warnHeld) {
+      anim.bossWarn.currentTime = shown < fadeAt ? shown : fadeAt;
+      anim.bossWarn.play();
+    }
+    warnHeld = false;
+  }
+
+  function updateBoss(boss, dt, now) {
     const on = !!boss && boss.alive !== false && boss.health > 0;
     setFlag(flags.bossOn, on);
+    if (warnLeft > 0) holdBossWarn(boss, on, dt, now);
     if (!on) return;
     const frac = boss.maxHealth > 0 ? boss.health / boss.maxHealth : 0;
     setScale(fills.bossFill, frac);
@@ -1454,9 +1513,9 @@ export function createHud(ctx) {
     if (ctx.director) updateWave(ctx.director);
     if (ctx.score) updateScore(ctx.score, state, step);
     if (ctx.pickups) updatePowerups(ctx.pickups);
-    updateBoss(ctx.zombies ? ctx.zombies.boss : null);
-    flushFeedback();
     const now = performance.now();
+    updateBoss(ctx.zombies ? ctx.zombies.boss : null, step, now);
+    flushFeedback();
     updateArcs(player, now);
     setAnnouncing(now < announceUntil);
     syncLookMode();
@@ -1624,7 +1683,9 @@ export function createHud(ctx) {
   function closeSettings() {
     if (view !== 'settings') return;
     setView('main');
-    focusOn($('btn-settings'));
+    // Back on the screen Enter has to mean "go" again (the start button shows that key), so the focus
+    // goes to the screen's main button and not to the one that opened the panel.
+    focusOn(primaryButton[screen] || $('btn-settings'));
   }
 
   function fillTitle(data) {

@@ -7,6 +7,8 @@
 //  * Vector3 values in payloads may be scratch objects owned by the emitter:
 //    read them inside the listener, .clone()/.copy() if you need them later.
 //  * Listeners must never throw; a throwing listener is caught and logged, the rest still run.
+//    The log is rationed (see report() below): a listener bound to a frequent event fails many times
+//    a second, and one line says as much as a thousand.
 //
 // EVENT CATALOGUE (name → payload). `Vec3` = THREE.Vector3 in world space.
 //
@@ -37,6 +39,8 @@
 //  weapon:reloaded   { weaponId }
 //  weapon:switch     { weaponId }
 //  weapon:unlock     { weaponId }
+//  weapon:denied     { what:'slot'|'grenade', index }    the player asked for something not there: the key of a slot
+//                                                        still locked (index = that slot), or a grenade with none left (index −1)
 //  grenade:throw     { position:Vec3 }
 //  grenade:bounce    { position:Vec3 }
 //  explosion         { position:Vec3, radius, source:'grenade'|'barrel'|'exploder' }
@@ -67,9 +71,38 @@
 //  score:add         { amount, reason:'kill'|'wave'|'flawless', headshot?:boolean, combo, multiplier, total }
 //  combo:end         { count }
 
+const REPORT_LIMIT = 20;          // console reports of throwing listeners in one session, before repeats are held back
+
 export function createEvents() {
   /** @type {Map<string, Function[]>} */
   const map = new Map();
+  /** @type {WeakMap<Function, string>} the failure each listener was last reported with */
+  const reported = new WeakMap();
+  let reports = 0;
+  let heldBack = false;
+
+  /**
+   * Log a listener's failure. Its first one always is, at once: whoever looks for a broken listener must
+   * find every one of them. The same failure again is not, and a listener that goes on failing in new
+   * ways is reported only until the session has REPORT_LIMIT reports; one line then says so.
+   */
+  function report(name, fn, err) {
+    const message = err instanceof Error ? err.message : typeof err === 'string' ? err : '';
+    // Something registered by mistake that is no function cannot be a key: it is logged every time.
+    const keyed = typeof fn === 'function' || (fn !== null && typeof fn === 'object');
+    const known = keyed && reported.has(fn);
+    if (known && reported.get(fn) === message) return;
+    if (known && reports >= REPORT_LIMIT) {
+      if (!heldBack) {
+        heldBack = true;
+        console.error(`[events] listeners keep throwing: after ${REPORT_LIMIT} reports only a listener's first failure is logged`);
+      }
+      return;
+    }
+    reports += 1;
+    if (keyed) reported.set(fn, message);
+    console.error(`[events] listener for "${name}" threw`, err);
+  }
 
   function on(name, fn) {
     let list = map.get(name);
@@ -91,10 +124,11 @@ export function createEvents() {
     // Iterate over a snapshot so listeners may unsubscribe while being called.
     const snapshot = list.length === 1 ? list : list.slice();
     for (let i = 0; i < snapshot.length; i++) {
+      const fn = snapshot[i];       // held here: a lone listener that unsubscribes itself empties the array it came from
       try {
-        snapshot[i](payload);
+        fn(payload);
       } catch (err) {
-        console.error(`[events] listener for "${name}" threw`, err);
+        report(name, fn, err);
       }
     }
   }
