@@ -739,3 +739,136 @@ test('mathutil: blast cover: drums are no cover, the tag is passed to every ray'
   assert.equal(world.skipTags.length, 7);
   assert.ok(world.skipTags.every((tag) => tag === 'barrel'));
 });
+
+// Everything above has the blast at the origin and the body due east of it, where the z terms and
+// the blast's own position drop out of the arithmetic. Below, the same scenes are set down
+// elsewhere and the other way round: the answer may depend on nothing but how blast, body and
+// cover lie to each other.
+
+/**
+ * Where a scene drawn with the blast at the origin and the body to the east ends up: mirrored
+ * across the line between the two if `mirror`, turned by `quarter` quarter turns, then moved so
+ * that the blast is at (x, z).
+ */
+function placement(quarter, mirror, x, z) {
+  const point = (px, pz) => {
+    const qz = mirror ? -pz : pz;
+    const [tx, tz] = quarter === 0 ? [px, qz] : quarter === 1 ? [-qz, px] : quarter === 2 ? [-px, -qz] : [qz, -px];
+    return [x + tx, z + tz];
+  };
+  const box = (b) => {
+    const [ax, az] = point(b.minX, b.minZ);
+    const [bx, bz] = point(b.maxX, b.maxZ);
+    return { ...b, minX: Math.min(ax, bx), maxX: Math.max(ax, bx), minZ: Math.min(az, bz), maxZ: Math.max(az, bz) };
+  };
+  return { x, z, point, box, label: `blast at (${x}, ${z}), ${quarter} quarter turn(s)${mirror ? ', mirrored' : ''}` };
+}
+
+/** shelteredBy() for the same boxes and body after `place` has moved them and the blast. */
+function shelteredAt(place, boxes, body = BODY) {
+  const world = stubWorld(boxes.map(place.box));
+  const [tx, tz] = place.point(body.x, body.z);
+  const fromY = blastCoverHeight(world, place.x, BLAST_Y, place.z, coverFrom, coverDir);
+  return blastSheltered(world, place.x, fromY, place.z, tx, tz, body.radius, body.midY, body.topY, coverFrom, coverDir);
+}
+
+test('mathutil: blast cover: the answer does not depend on where the blast is or which way the body lies', () => {
+  const boss = CONFIG.zombies.boss;
+  const pylon = slab(1.75, 2.25, -0.8, 0.8, 0, 7);
+  const gapLeft = slab(1.8, 2.2, -3, -0.3, 0, 2.6);
+  const gapRight = slab(1.8, 2.2, 0.3, 3, 0, 2.6);
+  const scenes = [
+    ['open ground', [], false],
+    ['a full wall', [WALL], true],
+    ['a wall off to one side', [slab(1.8, 2.2, 5, 11, 0, 2.6)], false],
+    ['a wall behind the body', [slab(5.8, 6.2, -3, 3, 0, 2.6)], false],
+    ['a low wall near the body', [slab(3.0, 3.4, -3, 3, 0, 0.86)], false],
+    ['the same low wall near the blast', [slab(0.3, 0.7, -3, 3, 0, 0.86)], true],
+    ['a beam the lines pass under', [slab(1.8, 2.2, -3, 3, 0.8, 2.6)], false],
+    ['a post narrower than the body', [slab(1.85, 2.15, -0.15, 0.15, 0, 7)], false],
+    ['a wall that ends short of one edge', [slab(1.8, 2.2, -3, 0.2, 0, 2.6)], false],
+    ['a pylon wider than the body', [pylon], true],
+    ['the same pylon and the boss', [pylon], false, { x: 4, z: 0, radius: boss.radius, midY: boss.height / 2, topY: boss.height }],
+    ['a pylon only just wider than the body', [slab(1.75, 2.25, -0.5, 0.5, 0, 7)], true],
+    ['a gap narrower than the body', [gapLeft, gapRight], false],
+    ['the gap filled in', [gapLeft, gapRight, slab(1.8, 2.2, -0.3, 0.3, 0, 2.6)], true],
+    ['a low kerb beside the blast', [slab(0.15, 0.45, -3, 3, 0, 0.25)], false],
+    ['a drum', [slab(1.5, 2.5, -1, 1, 0, 2, 'barrel')], false],
+    ['a blast inside a collider, behind a wall', [slab(-0.5, 0.5, -0.5, 0.5, 0, 2), WALL], false],
+  ];
+  let placements = 0;
+  for (const [x, z] of [[0, 0], [17.5, -9.25], [-31, 22]]) {
+    for (let quarter = 0; quarter < 4; quarter++) {
+      for (const mirror of [false, true]) {
+        const place = placement(quarter, mirror, x, z);
+        placements += 1;
+        for (const [name, boxes, want, body] of scenes) {
+          assert.equal(shelteredAt(place, boxes, body), want, `${name}, ${place.label}`);
+        }
+      }
+    }
+  }
+  assert.equal(placements, 24);
+});
+
+test('mathutil: blast cover: on a diagonal a wall has to hide both edges of the body', () => {
+  // The body 3 m along x and 3 m back along z from the blast, then in the other three quarters.
+  // The line down its centre crosses a wall that stands 1.5 m along x at z = -1.5, and the two
+  // edge lines cross it 0.57 m to either side of that.
+  const body = { ...BODY, x: 3, z: -3 };
+  const scenes = [
+    ['a wall across all of it', slab(1.3, 1.7, -4, 1, 0, 3), true],
+    ['a wall that ends on the centre line, one edge in sight', slab(1.3, 1.7, -1.5, 1, 0, 3), false],
+    ['one that begins there, the other edge in sight', slab(1.3, 1.7, -4, -1.5, 0, 3), false],
+    ['a wall that ends between centre line and edge', slab(1.3, 1.7, -1.8, 1, 0, 3), false],
+    ['a post on the centre line', slab(1.4, 1.6, -1.6, -1.4, 0, 7), false],
+    ['a wall behind the body', slab(4.3, 4.7, -6, 0, 0, 3), false],
+    ['a wall across the mirrored diagonal', slab(1.3, 1.7, 0.5, 4, 0, 3), false],
+  ];
+  for (const [x, z] of [[0, 0], [10, 10], [-23.5, 41]]) {
+    for (let quarter = 0; quarter < 4; quarter++) {
+      const place = placement(quarter, false, x, z);
+      for (const [name, wall, want] of scenes) {
+        assert.equal(shelteredAt(place, [wall], body), want, `${name}, ${place.label}`);
+      }
+    }
+  }
+});
+
+test('mathutil: blast cover: six lines side by side, from beside the blast to the body', () => {
+  // A world that is cover everywhere and remembers every line it was asked about.
+  const lines = [];
+  const world = {
+    raycast(origin, dir, maxDist) {
+      lines.push({ from: { ...origin }, dir: { ...dir }, reach: maxDist });
+      return { dist: 0 };
+    },
+  };
+  const radius = 0.5;
+  const fromY = 0.42;
+  for (const [x, z, tx, tz] of [[0, 0, 4, 0], [7, -3, 7, -8], [-12, 5, -15, 9], [20, 30, 28, 24], [3, 3, 3.6, 2.7]]) {
+    lines.length = 0;
+    assert.equal(blastSheltered(world, x, fromY, z, tx, tz, radius, 0.9, 1.8, coverFrom, coverDir), true);
+    assert.equal(lines.length, 6);
+    // Unit vector across the line from blast to body: the edge lines are one radius to either side.
+    const flat = Math.hypot(tx - x, tz - z);
+    const ax = (tz - z) / flat;
+    const az = -(tx - x) / flat;
+    const wanted = [];
+    for (const endY of [0.9, 1.8]) for (const side of [-1, 0, 1]) wanted.push({ side, endY });
+    for (const line of lines) {
+      assert.ok(near(Math.hypot(line.dir.x, line.dir.y, line.dir.z), 1, 1e-12), 'unit direction');
+      assert.ok(near(line.from.y, fromY), 'every line starts at the height cover is judged from');
+      const side = (line.from.x - x) * ax + (line.from.z - z) * az;
+      const endY = line.from.y + line.dir.y * line.reach;
+      const at = wanted.findIndex((w) => near(side, w.side * radius, 1e-9) && near(endY, w.endY, 1e-9));
+      assert.ok(at >= 0, `a line ${side.toFixed(3)} m beside the blast to a height of ${endY.toFixed(3)} m is not one of the six`);
+      wanted.splice(at, 1);
+      // It starts squarely beside the blast and ends as far beside the body's axis.
+      assert.ok(near(line.from.x, x + ax * side, 1e-9) && near(line.from.z, z + az * side, 1e-9));
+      assert.ok(near(line.from.x + line.dir.x * line.reach, tx + ax * side, 1e-9));
+      assert.ok(near(line.from.z + line.dir.z * line.reach, tz + az * side, 1e-9));
+    }
+    assert.equal(wanted.length, 0);
+  }
+});

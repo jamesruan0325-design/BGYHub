@@ -2,9 +2,15 @@
 // events and the debug hooks (window.__game). Three passes, one browser at a time:
 //   desktop   title → start under the (emulated) pointer lock → the bot plays the waves
 //             fast-forwarded → Esc pause, settings, resume → death → game over → play again → quit
+//             → Enter starts the next run
 //   fallback  the free-cursor look of a frame that is refused the pointer lock: mouse look, edge
-//             turning, click to fire, P and Esc to pause and resume
-//   touch     phone layout: on-screen controls, look drag, fire and pause buttons, a short fight
+//             turning, click to fire, then every gameplay key (W A S D and the arrows, Shift,
+//             Space, R, G, 1 2 3, Q), the wheel and the other two mouse buttons, P and Esc to
+//             pause and resume
+//   touch     phone layout: on-screen controls, look drag, move stick, every button (fire, jump,
+//             reload, grenade, weapon, pause), a short fight
+// The bot plays through the game's own input state, so a control counts as checked only where
+// a pass works it with a real key, button, wheel or touch event of its own.
 //
 //   node tools/smoke.mjs [--waves 3] [--timeout 420] [--scale 10] [--shots dir] [--no-fallback] [--no-mobile]
 //
@@ -37,7 +43,12 @@ if (!(Number.isInteger(opt.waves) && opt.waves >= 1) || !(opt.timeout > 0) || !(
 if (opt.shots) fs.mkdirSync(opt.shots, { recursive: true });
 
 const HANG_MS = 60000;      // cap on a wait that normally lasts a few frames; reaching it is a failure
+const BOOT_LOOK_MS = 100;   // pause between two looks for the game while the page starts up
+const BOOT_GRACE_MS = 5000; // what a page that has reported an error still gets to bring the game up
 const STALL_GAME_S = 150;   // the bot's run is given up after this much game time without a kill in an active wave
+const REACT_GAME_S = 1;     // game time a control gets to show its effect; the slowest, a grenade leaving the hand, takes 0.2 s
+const HOLD_GAME_S = 0.4;    // game time a movement key, the stick or the aim button is held for
+const MOVE_MIN_M = 0.5;     // the least that must carry the player; a walk from standing covers about 1.8 m in that time
 const WATCHDOG_S = opt.timeout + 300;
 
 const firstLine = (err) => String((err && err.message) || err).split('\n')[0];
@@ -87,8 +98,8 @@ function installProbe(page) {
     };
     requestAnimationFrame(tick);
     for (const name of ['wave:start', 'wave:clear', 'zombie:spawn', 'zombie:killed', 'weapon:fire', 'weapon:reload',
-      'weapon:unlock', 'grenade:throw', 'explosion', 'pickup:spawn', 'pickup:collect', 'player:hurt', 'score:add',
-      'boss:spawn', 'powerup:start', 'zombie:attack', 'zombie:spit']) {
+      'weapon:switch', 'weapon:unlock', 'grenade:throw', 'explosion', 'pickup:spawn', 'pickup:collect', 'player:hurt',
+      'player:jump', 'score:add', 'boss:spawn', 'powerup:start', 'zombie:attack', 'zombie:spit']) {
       ctx.events.on(name, (p) => {
         probe.events[name] = (probe.events[name] || 0) + 1;
         if (name === 'zombie:spawn' && p && p.zombie) probe.types[p.zombie.type] = (probe.types[p.zombie.type] || 0) + 1;
@@ -109,13 +120,18 @@ const snap = (page) => page.evaluate(() => {
   const probe = window.__smoke;
   return {
     ...g.snapshot(),
-    maxHealth: ctx.player.maxHealth, pitch: ctx.player.pitch, turned: probe.turned,
+    maxHealth: ctx.player.maxHealth, yaw: ctx.player.yaw, pitch: ctx.player.pitch, turned: probe.turned,
+    sprinting: ctx.player.sprinting === true, aim: ctx.weapons.adsAmount,
     look: ctx.input.mode, locked: ctx.input.locked, lockHeld: document.pointerLockElement === ctx.canvas,
     fires: probe.events['weapon:fire'] || 0, cleared: probe.events['wave:clear'] || 0, crates: probe.crates,
   };
 });
 
-/** Poll a predicate in the page; false when the cap is reached. Any other failure is passed on. */
+/**
+ * Poll a predicate in the page; false when the cap is reached. Any other failure is passed on.
+ * The poll needs a few answers from the page before it can report anything, and a busy page gives
+ * one per frame: under a cap of only a few frames it reports false for what is true.
+ */
 async function until(page, fn, arg, timeoutMs = HANG_MS) {
   try {
     await page.waitForFunction(fn, arg, { timeout: timeoutMs, polling: 100 });
@@ -133,13 +149,89 @@ async function frames(page, n = 2) {
   await page.waitForFunction((t) => window.__smoke.frames >= t, target, { timeout: HANG_MS, polling: 'raf' });
 }
 
+/** Wait until the run's clock reads `time`. */
+const clockAt = (page, time) => page.waitForFunction((t) => window.__game.ctx.state.time >= t, time, { timeout: HANG_MS, polling: 'raf' });
+
+/** Let the run's clock advance by `seconds`. */
+const playOn = async (page, seconds) => clockAt(page, (await snap(page)).time + seconds);
+
 /** Let the run's clock advance by `seconds`; returns how far the view turned meanwhile. */
 async function turnOver(page, seconds) {
   const from = await snap(page);
-  await page.waitForFunction((t) => window.__game.ctx.state.time >= t, from.time + seconds, { timeout: HANG_MS, polling: 'raf' });
+  await clockAt(page, from.time + seconds);
   const to = await snap(page);
   return { yaw: to.turned - from.turned, pitch: to.pitch - from.pitch };
 }
+
+/**
+ * Let the run's clock advance by `seconds`; returns how far the player went meanwhile, in metres
+ * ahead and to the right of where the view pointed, and whether a sprint was on at the end.
+ */
+async function walkOver(page, seconds) {
+  const from = await snap(page);
+  await clockAt(page, from.time + seconds);
+  const to = await snap(page);
+  const dx = to.pos[0] - from.pos[0];
+  const dz = to.pos[2] - from.pos[2];
+  // The player's own steering has ahead at (-sin yaw, -cos yaw) and right at (cos yaw, -sin yaw).
+  return {
+    ahead: -(Math.sin(from.yaw) * dx + Math.cos(from.yaw) * dz),
+    right: Math.cos(from.yaw) * dx - Math.sin(from.yaw) * dz,
+    sprinting: to.sprinting,
+  };
+}
+
+/** How often the probe has seen the event `name`. */
+const eventCount = (page, name) => page.evaluate((n) => window.__smoke.events[n] || 0, name);
+
+/**
+ * Work a control with `act` (press a key, tap a button) and wait for the event it should bring
+ * about, REACT_GAME_S of the run's clock at most: a dead control is known by then, long before the
+ * cap for a hang. Returns how many times the event came.
+ */
+async function eventsAfter(page, name, act) {
+  const before = await eventCount(page, name);
+  await act();
+  const deadline = (await snap(page)).time + REACT_GAME_S;
+  await page.waitForFunction(([n, had, t]) => (window.__smoke.events[n] || 0) > had || window.__game.ctx.state.time >= t,
+    [name, before, deadline], { timeout: HANG_MS, polling: 'raf' });
+  return (await eventCount(page, name)) - before;
+}
+
+/**
+ * Unlock every weapon and make sure of a grenade, so that the weapon and grenade controls have
+ * something to act on (no crate lands while nothing spawns). Returns the weapons in slot order.
+ */
+const fullKit = (page) => page.evaluate(() => {
+  const { weapons, config } = window.__game.ctx;
+  for (const id of config.weaponOrder) weapons.unlock(id);
+  if (!(weapons.grenades > 0)) weapons.addGrenades(1);
+  return config.weaponOrder;
+});
+
+/**
+ * Let the weapon in hand come up before the next switch, as a player does. That is also longer
+ * than the pause the game wants between two steps of the wheel: at normal speed the run's clock
+ * never outruns the wall clock. (gunRaised() has reported a raise time that cannot be waited for.)
+ */
+async function weaponUp(page) {
+  const raiseTime = await page.evaluate(() => window.__game.ctx.config.switchTime);
+  if (Number.isFinite(raiseTime)) await playOn(page, raiseTime);
+}
+
+/** A point of the touch layer that no button covers, at the first of the given fractions of the window that has one. */
+const touchSpot = (page, fractionsX, fractionsY) => page.evaluate(([fxs, fys]) => {
+  const root = document.querySelector('#touch-root');
+  for (const fy of fys) {
+    for (const fx of fxs) {
+      const x = Math.round(window.innerWidth * fx);
+      const y = Math.round(window.innerHeight * fy);
+      const el = document.elementFromPoint(x, y);
+      if (el && root.contains(el) && !el.closest('[role="button"]')) return { x, y };
+    }
+  }
+  return null;
+}, [fractionsX, fractionsY]);
 
 /**
  * A run opens with the gun still being raised: wait on the run's clock until it is ready to fire.
@@ -211,15 +303,25 @@ async function runPass(label, openOptions, body) {
 /**
  * Wait for the game, pick the low preset (software GL is fill-rate bound) and install the probe.
  * A page that reports an error and still has no game a little later is not waited for any longer.
+ *
+ * Each look is a single question to the page, waited for as long as the answer takes. The page
+ * answers once per frame, and the title screen, still at the default preset, needs a third of a
+ * second for one in software GL. A poll that must fit several answers inside a short cap of its
+ * own, so as to get back to the error list, can miss a game that is there every time it tries.
  */
 async function boot(page, errors) {
   stage = 'booting';
   const isUp = () => !!window.__game;
-  const deadline = Date.now() + HANG_MS;
-  let booted = false;
-  while (!booted && Date.now() < deadline) {
-    booted = await until(page, isUp, null, 500);
-    if (!booted && realErrors(errors).length > 0) { booted = await until(page, isUp, null, 5000); break; }
+  let giveUpAt = Date.now() + HANG_MS;
+  let errorSeen = false;
+  let booted = await page.evaluate(isUp);
+  while (!booted && Date.now() < giveUpAt) {
+    if (!errorSeen && realErrors(errors).length > 0) {
+      errorSeen = true;
+      giveUpAt = Math.min(giveUpAt, Date.now() + BOOT_GRACE_MS);
+    }
+    await new Promise((resolve) => { setTimeout(resolve, BOOT_LOOK_MS); });
+    booted = await page.evaluate(isUp);
   }
   check('game booted', booted, booted ? '' : realErrors(errors)[0] || `no window.__game after ${HANG_MS / 1000} s`);
   if (!booted) return false;
@@ -386,6 +488,12 @@ async function desktopPass(page, errors) {
   await frames(page);
   st = await snap(page);
   check('quit returns to the title', st.mode === 'menu' && await visible(page, '#btn-start'), `mode=${st.mode}`);
+
+  stage = 'starting with Enter';
+  await page.keyboard.press('Enter');
+  await frames(page);
+  st = await snap(page);
+  check('Enter on the title starts a run', st.mode === 'playing' && st.locked, `mode=${st.mode} locked=${st.locked}`);
 }
 
 async function fallbackPass(page, errors) {
@@ -444,6 +552,73 @@ async function fallbackPass(page, errors) {
   st = await snap(page);
   check('a click fires', fired && st.mode === 'playing' && st.look === 'fallback', `shots ${before.shots} → ${st.shots}, mode=${st.mode}`);
 
+  // --- the keyboard ------------------------------------------------------------------------
+  // The cursor rests in the middle, so the view keeps still and ahead stays where it is. Each key
+  // turns a quarter from the one before: the speed left over from that one is across the way this
+  // one is measured, and the eight walk two squares that end where they began.
+  stage = 'movement keys';
+  for (const [code, name, axis, sign] of [
+    ['KeyW', 'W walks ahead', 'ahead', 1], ['KeyA', 'A walks left', 'right', -1],
+    ['KeyS', 'S walks back', 'ahead', -1], ['KeyD', 'D walks right', 'right', 1],
+    ['ArrowUp', 'the up arrow walks ahead', 'ahead', 1], ['ArrowLeft', 'the left arrow walks left', 'right', -1],
+    ['ArrowDown', 'the down arrow walks back', 'ahead', -1], ['ArrowRight', 'the right arrow walks right', 'right', 1],
+  ]) {
+    await page.keyboard.down(code);
+    const went = await walkOver(page, HOLD_GAME_S);
+    await page.keyboard.up(code);
+    check(name, went[axis] * sign > MOVE_MIN_M, `${went.ahead.toFixed(2)} m ahead, ${went.right.toFixed(2)} m to the right`);
+  }
+  await page.keyboard.down('ShiftLeft');
+  await page.keyboard.down('KeyW');
+  const dash = await walkOver(page, HOLD_GAME_S);
+  await page.keyboard.up('KeyW');
+  await page.keyboard.up('ShiftLeft');
+  check('Shift with W sprints', dash.sprinting, `sprinting=${dash.sprinting}, ${dash.ahead.toFixed(2)} m ahead`);
+
+  stage = 'jump, reload and grenade keys';
+  let came = await eventsAfter(page, 'player:jump', () => page.keyboard.press('Space'));
+  check('Space jumps', came === 1, `player:jump x${came}`);
+  // The click above left the magazine one round short.
+  came = await eventsAfter(page, 'weapon:reload', () => page.keyboard.press('KeyR'));
+  check('R reloads', came === 1, `weapon:reload x${came}, magazine at ${(await snap(page)).mag}`);
+  const slots = await fullKit(page);
+  came = await eventsAfter(page, 'grenade:throw', () => page.keyboard.press('KeyG'));
+  check('G throws a grenade', came === 1, `grenade:throw x${came}`);
+
+  // The number keys are gone through beginning with the slot after the weapon in hand, so each of
+  // them has a switch to make even when the one before it did nothing; Q and the wheel step from
+  // wherever that leaves off.
+  stage = 'weapon keys and the wheel';
+  const count = slots.length;
+  const back = (from) => (from + count - 1) % count;
+  const key = (code) => () => page.keyboard.press(code);
+  const wheel = (deltaY) => () => page.mouse.wheel(0, deltaY);
+  const inHand = slots.indexOf((await snap(page)).weapon);
+  const steps = slots.map((_, k) => (inHand + 1 + k) % count)
+    .map((slot) => [`${slot + 1} takes the weapon in slot ${slot + 1}`, key(`Digit${slot + 1}`), () => slot]);
+  steps.push(['Q steps back one weapon', key('KeyQ'), back]);
+  steps.push(['the wheel turned down steps on one weapon', wheel(120), (from) => (from + 1) % count]);
+  steps.push(['the wheel turned up steps back one weapon', wheel(-120), back]);
+  for (const [name, act, to] of steps) {
+    await weaponUp(page);
+    const from = slots.indexOf((await snap(page)).weapon);
+    came = await eventsAfter(page, 'weapon:switch', act);
+    st = await snap(page);
+    check(name, came === 1 && st.weapon === slots[to(from)], `weapon:switch x${came}, ${slots[from]} → ${st.weapon}`);
+  }
+
+  // The sights only come up once the weapon has, and G may have thrown the one grenade there was.
+  stage = 'right and middle mouse buttons';
+  await weaponUp(page);
+  await page.mouse.down({ button: 'right' });
+  await playOn(page, HOLD_GAME_S);
+  st = await snap(page);
+  await page.mouse.up({ button: 'right' });
+  check('the right button held aims down the sights', st.aim > 0.5, `aiming ${fmt(st.aim)} of 1`);
+  await fullKit(page);
+  came = await eventsAfter(page, 'grenade:throw', () => page.mouse.click(cx, cy, { button: 'middle' }));
+  check('the middle button throws a grenade', came === 1, `grenade:throw x${came}`);
+
   stage = 'pause keys';
   await page.keyboard.press('KeyP');
   check('P pauses', await untilMode(page, 'paused'));
@@ -494,23 +669,14 @@ async function mobilePass(page, errors) {
   const shown = await controlsShown();
   check('touch controls shown during play', shown > 0, `${shown} element(s) on screen in #touch-root`);
 
+  const cdp = await page.context().newCDPSession(page);
+  const touch = (type, x, y) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: type === 'touchEnd' ? [] : [{ x, y, id: 1 }] });
+  const tap = (label) => page.tap(`#touch-root [aria-label="${label}"]`);
+
   stage = 'look drag';
-  const spot = await page.evaluate(() => {
-    const root = document.querySelector('#touch-root');
-    for (const fy of [0.4, 0.3, 0.5]) {
-      for (const fx of [0.62, 0.7, 0.55]) {
-        const x = Math.round(window.innerWidth * fx);
-        const y = Math.round(window.innerHeight * fy);
-        const el = document.elementFromPoint(x, y);
-        if (el && root.contains(el) && !el.closest('[role="button"]')) return { x, y };
-      }
-    }
-    return null;
-  });
+  const spot = await touchSpot(page, [0.62, 0.7, 0.55], [0.4, 0.3, 0.5]);
   check('the right half of the screen takes look drags', !!spot);
   if (spot) {
-    const cdp = await page.context().newCDPSession(page);
-    const touch = (type, x, y) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: type === 'touchEnd' ? [] : [{ x, y, id: 1 }] });
     const from = await snap(page);
     await touch('touchStart', spot.x, spot.y);
     for (let i = 1; i <= 4; i++) await touch('touchMove', spot.x - 25 * i, spot.y);
@@ -520,15 +686,45 @@ async function mobilePass(page, errors) {
     check('dragging left on the right half turns the view left', st.turned - from.turned > 0.02, `yaw ${fmt(st.turned - from.turned)} rad`);
   }
 
+  // The drag is longer than the stick travels at any size of its base, so it ends pushed all the way: a sprint.
+  stage = 'move stick';
+  const thumb = await touchSpot(page, [0.2, 0.3, 0.12], [0.6, 0.5, 0.7]);
+  check('the left half of the screen takes the move stick', !!thumb);
+  if (thumb) {
+    await touch('touchStart', thumb.x, thumb.y);
+    for (let i = 1; i <= 4; i++) await touch('touchMove', thumb.x, thumb.y - 25 * i);
+    const went = await walkOver(page, HOLD_GAME_S);
+    await touch('touchEnd');
+    await frames(page);
+    check('dragging up on the left half walks ahead', went.ahead > MOVE_MIN_M, `${went.ahead.toFixed(2)} m ahead, ${went.right.toFixed(2)} m to the right`);
+    check('the stick pushed to its end sprints', went.sprinting, `sprinting=${went.sprinting}`);
+  }
+
   stage = 'fire button';
   await gunRaised(page);
   const before = await snap(page);
-  await page.tap('#touch-root [aria-label="开火"]');
+  await tap('开火');
   const fired = await until(page, (n) => (window.__smoke.events['weapon:fire'] || 0) > n, before.fires);
   check('a tap on the fire button fires', fired, `shots ${before.shots} → ${(await snap(page)).shots}`);
 
+  stage = 'jump, reload, grenade and weapon buttons';
+  let came = await eventsAfter(page, 'player:jump', () => tap('跳跃'));
+  check('the jump button jumps', came === 1, `player:jump x${came}`);
+  // The shot above left the magazine one round short.
+  came = await eventsAfter(page, 'weapon:reload', () => tap('换弹'));
+  check('the reload button reloads', came === 1, `weapon:reload x${came}, magazine at ${(await snap(page)).mag}`);
+  const slots = await fullKit(page);
+  came = await eventsAfter(page, 'grenade:throw', () => tap('手雷'));
+  check('the grenade button throws a grenade', came === 1, `grenade:throw x${came}`);
+  await weaponUp(page);
+  const held = (await snap(page)).weapon;
+  came = await eventsAfter(page, 'weapon:switch', () => tap('切换武器'));
+  st = await snap(page);
+  check('the weapon button takes the next weapon', came === 1 && st.weapon === slots[(slots.indexOf(held) + 1) % slots.length],
+    `weapon:switch x${came}, ${held} → ${st.weapon}`);
+
   stage = 'pause button';
-  await page.tap('#touch-root [aria-label="暂停"]');
+  await tap('暂停');
   check('the pause button pauses', await untilMode(page, 'paused'));
   check('touch controls hidden while paused', (await controlsShown()) === 0);
   await page.tap('#btn-resume');
