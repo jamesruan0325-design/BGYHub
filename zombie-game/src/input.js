@@ -19,7 +19,8 @@ const WHEEL_SMOOTH_DELTA = 50;     // px; a smaller single event comes from a tr
 const WHEEL_GESTURE_GAP_MS = 200;  // a swipe, its inertia included, is over after this long without wheel events
 const RELOCK_COOLDOWN_MS = 1300;   // browsers refuse a new pointer lock for about a second after losing one
 const RETRY_BACKOFF_MS = 800;      // pause between click-to-lock retries after a refusal
-const MAX_LOCK_FAILURES = 4;       // consecutive refusals after which click-to-lock retries stop (sandboxed frame)
+const MAX_LOCK_FAILURES = 4;       // consecutive refusals after which click-to-lock retries stop (sandboxed frame),
+                                   // and requests at a start or resume too where none was ever granted
 
 // ---- touch ------------------------------------------------------------------------------------
 const TOUCH_RAD_PER_PX = 0.005;    // at sensitivity 1, slow drags
@@ -75,12 +76,15 @@ const HINT_EDGES = '光标停在画面边缘持续转动';
 // but nothing here depends on the page's own stylesheet. The free-cursor hint lies at the left
 // edge, level with the crosshair in a low window, so it has to end short of the middle; the
 // page may move it to suit its HUD.
+// --tc-sl/sr/st/sb are the margins the controls keep from the left, right, top and bottom edges
+// on top of their own. They are not taken from the screen's safe-area insets: the HUD and the
+// menus do not follow those, so controls that did would slide onto HUD plates that stay put, and
+// a page that does not ask for viewport-fit=cover is given zero insets anyway.
 const STYLE = `
 #touch-root{position:absolute;inset:0;z-index:10;pointer-events:none}
 .tc-layer{position:absolute;inset:0;overflow:hidden;pointer-events:none;touch-action:none;
   -webkit-user-select:none;user-select:none;-webkit-touch-callout:none;-webkit-tap-highlight-color:transparent;
-  --tc-u:58px;--tc-sl:env(safe-area-inset-left,0px);--tc-sr:env(safe-area-inset-right,0px);
-  --tc-st:env(safe-area-inset-top,0px);--tc-sb:env(safe-area-inset-bottom,0px);
+  --tc-u:58px;--tc-sl:0px;--tc-sr:0px;--tc-st:0px;--tc-sb:0px;
   --tc-ink:236,228,208;--tc-plate:27,39,48;--tc-amber:241,164,58;--tc-blood:169,36,27}
 .tc-layer[hidden]{display:none}
 .tc-zone{position:absolute;top:0;bottom:0;pointer-events:auto;touch-action:none}
@@ -396,18 +400,20 @@ function createTouchControls(root, raw) {
     else releaseTap(id);
   }
 
+  // A touch event that cannot be cancelled (every touchcancel, for one) is left alone: the
+  // browser reports an attempt as an error.
   function onStart(e) {
-    e.preventDefault();
+    if (e.cancelable) e.preventDefault();
     for (let i = 0; i < e.changedTouches.length; i++) touchDown(e.changedTouches[i], e.timeStamp);
   }
 
   function onMove(e) {
-    e.preventDefault();
+    if (e.cancelable) e.preventDefault();
     for (let i = 0; i < e.changedTouches.length; i++) touchMove(e.changedTouches[i], e.timeStamp);
   }
 
   function onEnd(e) {
-    e.preventDefault();
+    if (e.cancelable) e.preventDefault();
     for (let i = 0; i < e.changedTouches.length; i++) touchUp(e.changedTouches[i].identifier);
   }
 
@@ -489,6 +495,8 @@ function createTouchControls(root, raw) {
   window.addEventListener('pointermove', onPointerMove);
   window.addEventListener('pointerup', onPointerUp);
   window.addEventListener('pointercancel', onPointerUp);
+  // That mouse has a right button as well: the browser's menu must not come up over the fight.
+  layer.addEventListener('contextmenu', (e) => e.preventDefault());
 
   layout();
   return pad;
@@ -559,7 +567,7 @@ export function createInput(ctx) {
   let rectHeight = 1;
   let exitDir = 0;              // side edge the cursor left the canvas through: -1 left, +1 right
   let exitHold = 0;             // seconds the turn still carries on after that
-  let hintShown = false;        // once per run
+  let hintShown = false;        // once per run, and once more each time the lock has been held in between
   let hint = null;              // the hint element while it is on screen
 
   let autoFireHold = 0;
@@ -872,7 +880,8 @@ export function createInput(ctx) {
       everLocked = true;
       cursorInside = false;
       exitHold = 0;
-      removeHint();                     // it describes the free cursor
+      removeHint();                     // it describes the free cursor...
+      hintShown = false;                // ...and is due again if the game comes back to that from the lock
     } else {
       lastUnlockMs = performance.now();
       mouseFire = false;                // their mouseup may never arrive
@@ -908,7 +917,10 @@ export function createInput(ctx) {
     if (isTouch) return;
     wantLock = true;
     if (locked || lockPending || exitPending) return;
-    if (!canLock) { lockRefused = true; return; }
+    // A frame that has done nothing but refuse (a sandboxed one always will) is not asked again at
+    // every start and resume: the browser writes each refusal to the console. Where the lock has
+    // been granted before, a refusal is a passing one and the next request may well succeed.
+    if (!canLock || (!everLocked && lockFailures >= MAX_LOCK_FAILURES)) { lockRefused = true; return; }
     startLockRequest();
   }
 
@@ -1004,8 +1016,11 @@ export function createInput(ctx) {
    * The pitch half of the touch aim help. A thumb sweeps sideways and leaves the pitch where it
    * is, so the crosshair often passes just over a zombie it is lined up with (a runner's lowered
    * head, recoil climb). The pitch is then eased onto that zombie's chest. The yaw is never
-   * touched, and nothing happens while the crosshair rests on a zombie (a head the thumb picked
-   * stays picked) or while the thumb steers the pitch itself. Expects `eye` and `aim` to be current.
+   * touched, and nothing happens while the crosshair rests on a zombie or while the thumb steers
+   * the pitch itself. A head the thumb picked therefore stays picked only for as long as the
+   * crosshair stays on it, and firing ends that: part of every kick is aim climb that does not
+   * settle, and once it has lifted the crosshair over the head, the view is eased down to the
+   * chest like any other that passes just over a zombie. Expects `eye` and `aim` to be current.
    */
   function pitchPull(dt, range, onZombie) {
     aimNear = false;
@@ -1117,7 +1132,9 @@ export function createInput(ctx) {
       if (aimHeld && !steered && raw.lookY !== 0) aimHeldY -= raw.lookY * sens * flip * Math.hypot(aim.x, aim.z);
       fire = fire || pad.fire || autoFireHold > 0;
     } else if (!locked) {
-      if (!hintShown && !lockPending && !exitPending) showFallbackHint();
+      // Not for a lock that is lost while the player lies dying: there is nothing left to steer,
+      // and the report that follows has the cursor anyway.
+      if (!hintShown && !lockPending && !exitPending && !ctx.state.dying) showFallbackHint();
       if (cursorInside) {
         if (edgeArmed) {
           // Resting the cursor in an edge zone keeps turning, faster toward the very edge. The

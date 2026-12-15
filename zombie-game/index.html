@@ -675,10 +675,11 @@ input[type="checkbox"]:focus-visible { outline: 2px solid var(--sodium); outline
 .coach.is-on { opacity: 1; }
 .coach span { display: inline-flex; align-items: center; gap: .4rem; }
 .coach em { color: var(--sodium); font-style: normal; font-weight: 700; }
-/* The note on the free-cursor look is not built here (src/input.js shows it in #touch-root for some seconds, once
-   a run, when play goes on without the pointer lock: at the start, or whenever the lock is first lost; 36% down the
-   left edge and two lines high, more in a low window narrower than some 440px), but it is one more plate among
-   these: it keeps their margin, and the layouts below that have something else in its place move it. */
+/* The note on the free-cursor look is not built here (src/input.js shows it in #touch-root for some seconds when
+   play goes on without the pointer lock: once a run, at its start, where the mouse cannot be locked, and otherwise
+   each time a lock that was held is not given back; 36% down the left edge and two lines high, more in a low
+   window narrower than some 440px), but it is one more plate among these: it keeps their margin, and the layouts
+   below that have something else in its place move it. */
 #touch-root .tc-hint { left: var(--pad); }
 
 /* full-screen feedback */
@@ -983,6 +984,16 @@ input[type="checkbox"]:focus-visible { outline: 2px solid var(--sodium); outline
   .is-touch .toast { --room: 4.15rem; max-height: var(--fit); overflow: hidden; }
   .is-touch .tip.is-on + .coach { opacity: 0; }
   .is-touch .unlock { display: none; }
+}
+/* ... and from there up to 666px a full-size banner still puts its one toast row where a wide crosshair begins (the
+   shotgun's, or the rifle's while it is fired on the move). These screens get the small banner line as well, with
+   the row under it: a little lower than on the shorter ones, because the countdown numeral has grown with the
+   height. All else is as on a taller screen. */
+@media (orientation: portrait) and (min-height: 640px) and (max-height: 666px) {
+  .is-touch .banner-main { font-size: calc(var(--app-h) * .04); }
+  .is-touch .count-num { font-size: calc(var(--app-h) * .05); }
+  .is-touch .banner-sub, .is-touch .count-label { display: none; }
+  .is-touch .hud.is-announcing .toasts { transform: translate(-50%, 2.5rem); }
 }
 /* With a mouse the controls hint lies between the two bottom corners, and may be three rows high there. An
    upright or nearly square window leaves it no width for that, so it lies above the weapon slots instead ... */
