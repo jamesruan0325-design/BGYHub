@@ -1839,10 +1839,13 @@ export function createWeapons(ctx) {
 
   function updateThrow(st, dt) {
     if (grenadeCooldown > 0) grenadeCooldown -= dt;
-    if (st.grenadePressed && throwT < 0) {
-      if (api.grenades <= 0) {
+    if (st.grenadePressed) {
+      // None left is answered at once, also while the arm still finishes the throw of the last one
+      // (the belt shows empty from the moment it has left the hand). A press with some left that
+      // comes during a throw or its cooldown is simply early, and is not answered.
+      if (api.grenades <= 0 && (throwT < 0 || throwReleased)) {
         deny('grenade', -1);
-      } else if (grenadeCooldown <= 0) {
+      } else if (throwT < 0 && grenadeCooldown <= 0) {
         throwT = 0;
         throwReleased = false;
         grenadeCooldown = grenadeCfg.cooldown;
