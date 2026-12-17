@@ -1,0 +1,162 @@
+// The interface language: which one is in use, the strings in it, and who hears of a change.
+//
+//   t('hud.wave.banner', { n: 3 })   the entry for a key in the language in use
+//   getLanguage()                    'zh' | 'en'
+//   setLanguage('en')                switch; everything on screen follows at once (see below)
+//   onLanguageChange(fn)             fn(language) after every switch; returns the unsubscribe
+//   localize(root)                   fill the elements under `root` that name their key
+//
+// The state is module-level because every system must get the same answer and the tables are
+// plain data. Nothing here knows the game: a module that shows text asks t() when it builds or
+// updates that text, and listens for a change if the text stays on screen.
+//
+// TABLES. src/lang/<name>.js exports STRINGS = { zh: {...}, en: {...} }; a key carries its
+// table's name as a prefix ('common.', 'hud.', 'game.'). An entry is a string, in which {name}
+// stands for a parameter, or a function of the parameters for wording that depends on a number
+// (English plurals). Both languages hold every key (test/i18n.test.js).
+//
+// WHICH LANGUAGE, in this order: ?lang= in the address; the player's own earlier choice; the
+// page's default, <html data-lang>, which a build for one language sets; the browser's list of
+// languages (the first entry that is Chinese or English); English.
+//
+// A key nobody defined is a bug: it is reported once on the console and the key itself is shown.
+import { loadJSON, saveJSON } from './storage.js';
+import { STRINGS as COMMON } from './lang/common.js';
+import { STRINGS as HUD } from './lang/hud.js';
+import { STRINGS as GAME } from './lang/game.js';
+
+export const LANGUAGES = ['zh', 'en'];
+/** Each language under its own name: what a language switch shows, whatever language is in use. */
+export const LANGUAGE_NAMES = { zh: '中文', en: 'English' };
+
+const FALLBACK = 'en';
+const HTML_LANG = { zh: 'zh-CN', en: 'en' };     // what <html lang> gets, and so what :lang() in the stylesheet sees
+const STORAGE_KEY = 'language';
+const PLACEHOLDER = /\{(\w+)\}/g;
+
+const tables = { zh: {}, en: {} };
+for (const part of [COMMON, HUD, GAME]) {
+  for (const lang of LANGUAGES) Object.assign(tables[lang], part[lang]);
+}
+
+const listeners = [];
+const reportedMissing = new Set();
+let current = detect();
+applyToDocument();
+
+function known(lang) {
+  return LANGUAGES.includes(lang) ? lang : null;
+}
+
+/** 'zh-Hans-CN' → 'zh', 'en-GB' → 'en', anything else → null. */
+function fromTag(tag) {
+  if (typeof tag !== 'string') return null;
+  return known(tag.trim().toLowerCase().split(/[-_]/)[0]);
+}
+
+function detect() {
+  // Every source may be missing (unit tests run without a page) or refuse (a sandboxed frame).
+  try {
+    const asked = fromTag(new URLSearchParams(window.location.search).get('lang'));
+    if (asked) return asked;
+  } catch { /* no address to read */ }
+  const chosen = known(loadJSON(STORAGE_KEY, null));
+  if (chosen) return chosen;
+  try {
+    const preset = fromTag(document.documentElement.dataset.lang);
+    if (preset) return preset;
+  } catch { /* no document */ }
+  try {
+    const list = navigator.languages && navigator.languages.length ? navigator.languages : [navigator.language];
+    for (const tag of list) {
+      const lang = fromTag(tag);
+      if (lang) return lang;
+    }
+  } catch { /* no navigator */ }
+  return FALLBACK;
+}
+
+function applyToDocument() {
+  try {
+    document.documentElement.lang = HTML_LANG[current];
+  } catch { /* no document */ }
+}
+
+export function getLanguage() {
+  return current;
+}
+
+/**
+ * Switch the interface language. `remember: false` is for a caller that passes on a choice the
+ * player did not make (a tool, a test): the player's own stored choice then stays as it is.
+ * @returns {boolean} false for a language there are no strings for
+ */
+export function setLanguage(lang, { remember = true } = {}) {
+  if (!known(lang)) return false;
+  if (remember) saveJSON(STORAGE_KEY, lang);
+  if (lang === current) return true;
+  current = lang;
+  applyToDocument();
+  // A snapshot, so a listener may unsubscribe while it is called; one that throws does not
+  // keep the others from hearing of the change.
+  for (const fn of listeners.slice()) {
+    try {
+      fn(current);
+    } catch (err) {
+      console.error('[i18n] language listener threw', err);
+    }
+  }
+  return true;
+}
+
+export function onLanguageChange(fn) {
+  listeners.push(fn);
+  return () => {
+    const i = listeners.indexOf(fn);
+    if (i >= 0) listeners.splice(i, 1);
+  };
+}
+
+function missing(key) {
+  if (!reportedMissing.has(key)) {
+    reportedMissing.add(key);
+    console.error(`[i18n] no string for "${key}"`);
+  }
+  return key;
+}
+
+/** True when the tables hold `key` (for names built from data, such as 'common.weapon.' + id). */
+export function hasString(key) {
+  return Object.prototype.hasOwnProperty.call(tables[current], key);
+}
+
+/**
+ * The entry for `key` in the language in use, with `params` filled in. Returns a string each
+ * time, so a caller on a per-frame path asks only when its inputs have changed.
+ */
+export function t(key, params) {
+  const table = tables[current];
+  const entry = Object.prototype.hasOwnProperty.call(table, key) ? table[key] : undefined;
+  if (entry === undefined) return missing(key);
+  if (typeof entry === 'function') return String(entry(params || {}));
+  if (!params) return entry;
+  return entry.replace(PLACEHOLDER, (whole, name) => (
+    Object.prototype.hasOwnProperty.call(params, name) ? String(params[name]) : whole
+  ));
+}
+
+/**
+ * Fill static markup: under `root`, an element with data-i18n="key" gets that entry as its
+ * text, and data-i18n-label="key" as its aria-label. Call it once after building the markup
+ * and again on a language change. Text with parameters or markup inside is the caller's own.
+ */
+export function localize(root) {
+  if (!root || typeof root.querySelectorAll !== 'function') return;
+  for (const el of root.querySelectorAll('[data-i18n]')) el.textContent = t(el.dataset.i18n);
+  for (const el of root.querySelectorAll('[data-i18n-label]')) el.setAttribute('aria-label', t(el.dataset.i18nLabel));
+}
+
+/** Every key and both tables, for tests and tools. Not for the game. */
+export function stringTables() {
+  return tables;
+}
