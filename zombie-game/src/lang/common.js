@@ -20,7 +20,7 @@ export const STRINGS = {
   },
   en: {
     'common.title': 'Night of the Horde',
-    'common.description': 'Night of the Horde is a first-person 3D zombie wave-survival shooter that plays right in the browser (zombie survival FPS). Alone at an abandoned petrol station under the moon, the player holds off wave after wave of the infected and the Horde King with a pistol, a shotgun, an assault rifle and grenades, chasing a higher score and a later wave. Cold moonlight, warm sodium lamps and thick fog; an interface like weathered emergency signage; keyboard and mouse or touch.',
+    'common.description': 'Night of the Horde is a first-person 3D zombie wave-survival shooter that plays right in the browser (zombie survival FPS). Alone at an abandoned gas station under the moon, the player holds off wave after wave of the infected and the Horde King with a pistol, a shotgun, an assault rifle and grenades, chasing a higher score and a later wave. Cold moonlight, warm sodium lamps and thick fog; an interface like weathered emergency signage; keyboard and mouse or touch.',
     'common.weapon.pistol': 'Pistol',
     'common.weapon.shotgun': 'Shotgun',
     'common.weapon.rifle': 'Assault Rifle',
