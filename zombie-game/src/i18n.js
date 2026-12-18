@@ -1,6 +1,7 @@
 // The interface language: which one is in use, the strings in it, and who hears of a change.
 //
 //   t('hud.wave.banner', { n: 3 })   the entry for a key in the language in use
+//   t('common.title', null, 'zh')    the entry in a named language
 //   getLanguage()                    'zh' | 'en'
 //   setLanguage('en')                switch; everything on screen follows at once (see below)
 //   onLanguageChange(fn)             fn(language) after every switch; returns the unsubscribe
@@ -17,7 +18,9 @@
 //
 // WHICH LANGUAGE, in this order: ?lang= in the address; the player's own earlier choice; the
 // page's default, <html data-lang>, which a build for one language sets; the browser's list of
-// languages (the first entry that is Chinese or English); English.
+// languages (the first entry that is Chinese or English); English. A page with a default
+// remembers the choice made on it apart from other pages: a choice made on the page that follows
+// the browser does not turn the English page Chinese.
 //
 // A key nobody defined is a bug: it is reported once on the console and the key itself is shown.
 import { loadJSON, saveJSON } from './storage.js';
@@ -29,9 +32,11 @@ export const LANGUAGES = ['zh', 'en'];
 /** Each language under its own name: what a language switch shows, whatever language is in use. */
 export const LANGUAGE_NAMES = { zh: '中文', en: 'English' };
 
+/** The lang attribute of text in each language: what <html lang> gets, and so what :lang() in the stylesheet sees. */
+export const HTML_LANG = { zh: 'zh-CN', en: 'en' };
+
 const FALLBACK = 'en';
-const HTML_LANG = { zh: 'zh-CN', en: 'en' };     // what <html lang> gets, and so what :lang() in the stylesheet sees
-const STORAGE_KEY = 'language';
+const STORAGE_KEY = 'language';             // + ':' + the page's default, where it has one
 const PLACEHOLDER = /\{(\w+)\}/g;
 
 const tables = { zh: {}, en: {} };
@@ -41,6 +46,8 @@ for (const part of [COMMON, HUD, GAME]) {
 
 const listeners = [];
 const reportedMissing = new Set();
+const preset = pagePreset();
+const storageKey = preset ? `${STORAGE_KEY}:${preset}` : STORAGE_KEY;
 let current = detect();
 applyToDocument();
 
@@ -54,18 +61,24 @@ function fromTag(tag) {
   return known(tag.trim().toLowerCase().split(/[-_]/)[0]);
 }
 
+/** The default a build for one language gave its page, or null. */
+function pagePreset() {
+  try {
+    return fromTag(document.documentElement.dataset.lang);
+  } catch {
+    return null;                                 // no document
+  }
+}
+
 function detect() {
   // Every source may be missing (unit tests run without a page) or refuse (a sandboxed frame).
   try {
     const asked = fromTag(new URLSearchParams(window.location.search).get('lang'));
     if (asked) return asked;
   } catch { /* no address to read */ }
-  const chosen = known(loadJSON(STORAGE_KEY, null));
+  const chosen = known(loadJSON(storageKey, null));
   if (chosen) return chosen;
-  try {
-    const preset = fromTag(document.documentElement.dataset.lang);
-    if (preset) return preset;
-  } catch { /* no document */ }
+  if (preset) return preset;
   try {
     const list = navigator.languages && navigator.languages.length ? navigator.languages : [navigator.language];
     for (const tag of list) {
@@ -93,7 +106,7 @@ export function getLanguage() {
  */
 export function setLanguage(lang, { remember = true } = {}) {
   if (!known(lang)) return false;
-  if (remember) saveJSON(STORAGE_KEY, lang);
+  if (remember) saveJSON(storageKey, lang);
   if (lang === current) return true;
   current = lang;
   applyToDocument();
@@ -132,10 +145,11 @@ export function hasString(key) {
 
 /**
  * The entry for `key` in the language in use, with `params` filled in. Returns a string each
- * time, so a caller on a per-frame path asks only when its inputs have changed.
+ * time, so a caller on a per-frame path asks only when its inputs have changed. `lang` asks for
+ * the entry in a named language instead (a line that shows the other language on purpose).
  */
-export function t(key, params) {
-  const table = tables[current];
+export function t(key, params, lang) {
+  const table = tables[known(lang) || current];
   const entry = Object.prototype.hasOwnProperty.call(table, key) ? table[key] : undefined;
   if (entry === undefined) return missing(key);
   if (typeof entry === 'function') return String(entry(params || {}));
