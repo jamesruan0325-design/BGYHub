@@ -4,21 +4,22 @@ import { build, context } from 'esbuild';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 
-//   node tools/build.mjs [--dev | --watch] [--out <dir>] [--lang <zh|en>]
+//   node tools/build.mjs [--dev | --watch] [--out <dir>] [--lang <language>]
 // --out builds a private copy (<dir>/index.html + <dir>/dist/game.js) and leaves dist/ alone;
 // point the test tools at it with ZG_ROOT=<dir>.
-// --lang makes that copy a page for one language: its title, its description and the line shown
-// while it loads are in that language, and the game starts in it unless the player chose another
-// on that page. The bundle is the same one, with both languages in it. The project's own
-// index.html is the page that follows the browser's language and is never rewritten, so --lang
-// needs --out.
+// --lang makes that copy a page for one language (one of LANGUAGES in src/i18n.js): its title,
+// its description and the line shown while it loads are in that language, and the game starts in
+// it unless the player chose another on that page. The bundle is the same one, with every
+// language in it. The project's own index.html is the page that follows the browser's language
+// and is never rewritten, so --lang needs --out. Such a page does not follow the browser: the
+// smoke test passes on it only when told its language (smoke.mjs --lang).
 // Anything else on the command line stops the tool before it writes: a mistyped flag must not
 // end as a build of another kind into dist/, the bundle that ships.
 import fs from 'node:fs';
 import { STRINGS as COMMON } from '../src/lang/common.js';
 import { HTML_LANG, LANGUAGES } from '../src/i18n.js';
 
-const USAGE = 'usage: node tools/build.mjs [--dev | --watch] [--out <dir>] [--lang <zh|en>]';
+const USAGE = `usage: node tools/build.mjs [--dev | --watch] [--out <dir>] [--lang <${LANGUAGES.join('|')}>]`;
 const args = process.argv.slice(2);
 const opt = { dev: false, watch: false, out: null, lang: null };
 for (let i = 0; i < args.length; i++) {
@@ -46,11 +47,17 @@ if (opt.lang !== null && opt.out === null) {
 
 /**
  * Whether two paths lead to the same place. Asked of the file system, because the project can be
- * reached through a symbolic link, and so can its dist/. A path with nothing at its end leads nowhere.
+ * reached through a symbolic link, and so can its dist/; a file can also be there under a second
+ * name (a hard link, as a copy made of links has them), which only its number in the file system
+ * tells. A path with nothing at its end leads nowhere.
  */
 function samePlace(a, b) {
   try {
-    return fs.realpathSync(a) === fs.realpathSync(b);
+    if (fs.realpathSync(a) === fs.realpathSync(b)) return true;
+    const one = fs.statSync(a, { bigint: true });
+    const other = fs.statSync(b, { bigint: true });
+    // A file system that numbers nothing reports 0 for every file.
+    return one.ino !== 0n && one.ino === other.ino && one.dev === other.dev;
   } catch (err) {
     if (err.code === 'ENOENT') return false;
     throw err;
@@ -89,16 +96,30 @@ const watch = opt.watch;
 const dev = watch || opt.dev;
 const outRoot = opt.out === null ? root : path.resolve(opt.out);
 const outfile = path.join(outRoot, 'dist/game.js');
-if (opt.lang !== null && samePlace(outRoot, root)) {
+const ownPage = path.join(root, 'index.html');
+const outPage = path.join(outRoot, 'index.html');
+// Asked of the page and not of the directory: a directory that is another one can still hold the
+// project's page, as a link of either kind, and writing to it there would rewrite that page all
+// the same.
+if (opt.lang !== null && samePlace(outPage, ownPage)) {
   console.error(`--lang would rewrite the project's own index.html: give --out another directory\n${USAGE}`);
   process.exit(2);
 }
-fs.mkdirSync(outRoot, { recursive: true });
+// The page is made before anything is written: one that cannot be made leaves no directory behind.
+let page = null;
 if (opt.lang !== null) {
-  const page = pageFor(fs.readFileSync(path.join(root, 'index.html'), 'utf8'), opt.lang);
-  fs.writeFileSync(path.join(outRoot, 'index.html'), page);
+  try {
+    page = pageFor(fs.readFileSync(ownPage, 'utf8'), opt.lang);
+  } catch (err) {
+    console.error(err.message);
+    process.exit(1);
+  }
+}
+fs.mkdirSync(outRoot, { recursive: true });
+if (page !== null) {
+  fs.writeFileSync(outPage, page);
 } else if (!samePlace(outRoot, root)) {
-  fs.copyFileSync(path.join(root, 'index.html'), path.join(outRoot, 'index.html'));
+  fs.copyFileSync(ownPage, outPage);
 }
 
 const options = {
