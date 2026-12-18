@@ -2,7 +2,7 @@
 // Run: npm test
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { HTML_LANG, LANGUAGES, LANGUAGE_NAMES, getLanguage, setLanguage, onLanguageChange, t, hasString, stringTables } from '../src/i18n.js';
+import { HTML_LANG, LANGUAGES, LANGUAGE_NAMES, getLanguage, setLanguage, onLanguageChange, localize, t, hasString, stringTables } from '../src/i18n.js';
 import { loadJSON, saveJSON } from '../src/storage.js';
 import { STRINGS as COMMON } from '../src/lang/common.js';
 import { STRINGS as HUD } from '../src/lang/hud.js';
@@ -10,13 +10,34 @@ import { STRINGS as GAME } from '../src/lang/game.js';
 import { CONFIG } from '../src/config.js';
 
 const CJK = /[\u3000-\u303f\u3400-\u9fff\uff00-\uffef]/;
+const HAN = /\p{Script=Han}/u;
 const PARTS = { common: COMMON, hud: HUD, game: GAME };
 const placeholders = (s) => [...s.matchAll(/\{(\w+)\}/g)].map((m) => m[1]).sort();
-// Parameters wide enough for any entry that is a function: numbers a plural may branch on, names as text.
-const SAMPLE = new Proxy({}, { get: (_, name) => (typeof name === 'string' ? 2 : undefined), has: () => true });
+// Parameters wide enough for any entry that is a function, whatever it asks for: every one of them
+// 1 in the first sample and 2 in the second, so that an entry which words one thing apart from
+// several (an English plural) is read down both of its branches.
+const SAMPLES = [1, 2].map((value) => new Proxy({}, { get: (_, name) => (typeof name === 'string' ? value : undefined), has: () => true }));
+/** Everything an entry can show: a string as it is, a function once for each of SAMPLES. */
+const readings = (entry) => (typeof entry === 'function' ? SAMPLES.map((sample) => String(entry(sample))) : [entry]);
+// Entries that are rightly the same in both languages and hold no word of either: each is named
+// here, because a Chinese entry without a Chinese character is otherwise one left untranslated.
+const SAME_IN_EVERY_LANGUAGE = ['game.crate.separator'];
 
 function use(lang) {
   assert.equal(setLanguage(lang, { remember: false }), true);
+}
+
+/** Run `body` and return what it put on the console as errors, one line for each call. */
+async function errorsOf(body) {
+  const lines = [];
+  const original = console.error;
+  console.error = (...args) => lines.push(args.join(' '));
+  try {
+    await body();
+  } finally {
+    console.error = original;
+  }
+  return lines;
 }
 
 let pagesLoaded = 0;
@@ -82,7 +103,7 @@ test('no key is defined in two tables', () => {
   assert.equal(Object.keys(stringTables().zh).length, seen.size);
 });
 
-test('an entry is a non-empty string or a function, of the same kind in both languages', () => {
+test('an entry is a non-empty string or a function, and two strings name the same parameters', () => {
   const { zh, en } = stringTables();
   for (const key of Object.keys(zh)) {
     for (const table of [zh, en]) {
@@ -98,11 +119,59 @@ test('an entry is a non-empty string or a function, of the same kind in both lan
 test('English has no Chinese in it, and Chinese is not left in English', () => {
   const { zh, en } = stringTables();
   for (const key of Object.keys(en)) {
-    const english = typeof en[key] === 'function' ? String(en[key](SAMPLE)) : en[key];
-    assert.doesNotMatch(english, CJK, `${key} (en) contains Chinese: ${english}`);
-    assert.ok(english.trim().length > 0, `${key} (en) is empty`);
-    const chinese = typeof zh[key] === 'function' ? String(zh[key](SAMPLE)) : zh[key];
-    assert.ok(chinese.trim().length > 0, `${key} (zh) is empty`);
+    for (const english of readings(en[key])) {
+      assert.doesNotMatch(english, CJK, `${key} (en) contains Chinese: ${english}`);
+      assert.ok(english.trim().length > 0, `${key} (en) is empty`);
+    }
+    for (const chinese of readings(zh[key])) {
+      assert.ok(chinese.trim().length > 0, `${key} (zh) is empty`);
+      if (!SAME_IN_EVERY_LANGUAGE.includes(key)) {
+        assert.match(chinese, HAN, `${key} (zh) has no Chinese character in it: ${JSON.stringify(chinese)}. Left untranslated?`);
+      }
+    }
+  }
+  for (const key of SAME_IN_EVERY_LANGUAGE) {
+    assert.ok(typeof zh[key] === 'string' && zh[key] === en[key], `${key} is listed as the same in every language, and is not`);
+    assert.doesNotMatch(zh[key], HAN, `${key} is listed as holding no word of any language, and holds Chinese`);
+  }
+});
+
+test('an entry that is a function reads no parameter the other language does not name', () => {
+  // The code passes the parameters the entry's partner names, and no others: a function that asks
+  // for one more gets nothing for it, and says so on screen ("undefined kills").
+  const tables = stringTables();
+  let functions = 0;
+  for (const lang of LANGUAGES) {
+    for (const [key, entry] of Object.entries(tables[lang])) {
+      if (typeof entry !== 'function') continue;
+      functions += 1;
+      for (const other of LANGUAGES) {
+        const partner = tables[other][key];
+        if (other === lang || typeof partner !== 'string') continue;
+        const named = placeholders(partner);
+        for (const value of [1, 2]) {
+          const asked = new Set();
+          const given = Object.fromEntries(named.map((name) => [name, value]));
+          const params = new Proxy(given, { get: (target, name) => { if (typeof name === 'string') asked.add(name); return target[name]; } });
+          const shown = String(entry(params));
+          const unnamed = [...asked].filter((name) => !named.includes(name));
+          assert.deepEqual(unnamed, [], `${key} (${lang}) reads ${unnamed.join(', ')}, which ${key} (${other}) does not name: {${named.join('}, {')}}`);
+          assert.doesNotMatch(shown, /\b(?:undefined|null|NaN)\b|\[object /, `${key} (${lang}) with ${JSON.stringify(given)} shows ${JSON.stringify(shown)}`);
+        }
+      }
+    }
+  }
+  assert.ok(functions > 0, 'the tables hold no entry that is a function any more: nothing was read here');
+});
+
+test('no entry holds a character that is markup', () => {
+  // src/hud.js writes some entries into the page as markup (innerHTML), unescaped: there "<", ">"
+  // and "&" would be read as tags and character references.
+  const tables = stringTables();
+  for (const lang of LANGUAGES) {
+    for (const [key, entry] of Object.entries(tables[lang])) {
+      for (const shown of readings(entry)) assert.doesNotMatch(shown, /[<>&]/, `${key} (${lang}): ${JSON.stringify(shown)}`);
+    }
   }
 });
 
@@ -114,9 +183,10 @@ test('no entry reads as a key', () => {
   const keyInside = new RegExp(`(?:^|[^\\w.])(?:${Object.keys(PARTS).join('|')})\\.\\w+`);
   for (const lang of LANGUAGES) {
     for (const [key, entry] of Object.entries(tables[lang])) {
-      const shown = typeof entry === 'function' ? String(entry(SAMPLE)) : entry;
-      assert.equal(keys.has(shown.trim()), false, `${key} (${lang}) is the key ${shown.trim()}`);
-      assert.doesNotMatch(shown, keyInside, `${key} (${lang}) has a key in it`);
+      for (const shown of readings(entry)) {
+        assert.equal(keys.has(shown.trim()), false, `${key} (${lang}) is the key ${shown.trim()}`);
+        assert.doesNotMatch(shown, keyInside, `${key} (${lang}) has a key in it: ${JSON.stringify(shown)}`);
+      }
     }
   }
 });
@@ -154,6 +224,42 @@ test('t() fills parameters, calls function entries and follows the language', ()
     assert.equal(t('common.title'), 'Night of the Horde');
   } finally {
     for (const lang of LANGUAGES) { delete tables[lang]['common.__probe']; delete tables[lang]['common.__count']; }
+  }
+});
+
+test('a function entry asked for without parameters is shown as its key and reported once', async () => {
+  const tables = stringTables();
+  tables.zh['common.__count'] = (p) => `${p.n} 杀`;
+  tables.en['common.__count'] = (p) => (p.n === 1 ? '1 kill' : `${p.n} kills`);
+  tables.en['common.__other'] = (p) => `${p.n} more`;
+  tables.zh['common.__other'] = tables.en['common.__other'];
+  try {
+    use('en');
+    const said = await errorsOf(() => {
+      assert.equal(t('common.__count'), 'common.__count', 'no parameters at all');
+      assert.equal(t('common.__count', null), 'common.__count', 'null for the parameters');
+      assert.equal(t('common.__count', undefined, 'zh'), 'common.__count', 'in a named language');
+      assert.equal(t('common.__other'), 'common.__other');
+      assert.equal(t('common.__other'), 'common.__other');
+    });
+    assert.deepEqual(said, ['[i18n] "common.__count" needs its parameters', '[i18n] "common.__other" needs its parameters'],
+      'one report for each key, however often and in whatever language it was asked for');
+    // An object is parameters, whatever is in it: the entry is called, and what it makes of them is the caller's affair.
+    const quiet = await errorsOf(() => {
+      assert.equal(t('common.__count', { n: 1 }), '1 kill');
+      assert.equal(t('common.__count', {}), 'undefined kills');
+    });
+    assert.deepEqual(quiet, []);
+    // The entries of the tables themselves, in each language that words them with a function.
+    for (const lang of LANGUAGES) {
+      for (const [key, entry] of Object.entries(tables[lang])) {
+        if (typeof entry !== 'function' || key.startsWith('common.__')) continue;
+        const reports = await errorsOf(() => assert.equal(t(key, null, lang), key, `${key} (${lang}) without parameters`));
+        assert.ok(reports.length <= 1 && reports.every((line) => line.includes(`"${key}" needs its parameters`)), `${key} (${lang}): ${reports.join(' | ')}`);
+      }
+    }
+  } finally {
+    for (const lang of LANGUAGES) { delete tables[lang]['common.__count']; delete tables[lang]['common.__other']; }
   }
 });
 
@@ -195,7 +301,7 @@ test('setLanguage tells its listeners once per real change and refuses unknown l
   }
 });
 
-test('t() answers in a named language, and in the one in use for a language there is none of', () => {
+test('t() answers in a named language, and in the one in use for a language there is none of', async () => {
   const { zh, en } = stringTables();
   const banner = (table) => table['hud.banner.wave'].replace('{n}', '3');
   use('en');
@@ -204,15 +310,100 @@ test('t() answers in a named language, and in the one in use for a language ther
   assert.equal(t('hud.pop.kills', { n: 2 }, 'zh'), zh['hud.pop.kills'].replace('{n}', '2'));
   assert.equal(getLanguage(), 'en', 'asking for another language switches nothing');
   assert.equal(t('common.title', null, 'en'), en['common.title']);
-  for (const unknown of ['fr', 'zh-CN', '', undefined, null]) {
-    assert.equal(t('common.title', null, unknown), en['common.title'], `lang ${JSON.stringify(unknown)} with English in use`);
-  }
-  use('zh');
-  assert.equal(t('common.title', null, 'en'), en['common.title']);
-  assert.equal(t('hud.banner.wave', { n: 3 }, 'en'), banner(en));
-  assert.equal(t('hud.pop.kills', { n: 1 }, 'en'), en['hud.pop.kills']({ n: 1 }));
-  assert.equal(t('hud.banner.wave', { n: 3 }, 'fr'), banner(zh));
+  // What the console is told of the unknown names has a test of its own, below.
+  await errorsOf(() => {
+    for (const unknown of ['fr', 'zh-CN', '', undefined, null]) {
+      assert.equal(t('common.title', null, unknown), en['common.title'], `lang ${JSON.stringify(unknown)} with English in use`);
+    }
+    use('zh');
+    assert.equal(t('common.title', null, 'en'), en['common.title']);
+    assert.equal(t('hud.banner.wave', { n: 3 }, 'en'), banner(en));
+    assert.equal(t('hud.pop.kills', { n: 1 }, 'en'), en['hud.pop.kills']({ n: 1 }));
+    assert.equal(t('hud.banner.wave', { n: 3 }, 'fr'), banner(zh));
+  });
   assert.notEqual(zh['common.title'], en['common.title']);
+});
+
+test('a language asked of t() by a name there is none under is reported once for each name', async () => {
+  // A copy of the module of its own: what was reported already is kept for as long as the module lives.
+  await onPage({ languages: ['en'] }, async (page) => {
+    const title = page.stringTables().en['common.title'];
+    const said = await errorsOf(() => {
+      for (const unknown of ['fr', 'zh-CN', 'fr', '', 'EN', 'fr']) {
+        assert.equal(page.t('common.title', null, unknown), title, `lang ${JSON.stringify(unknown)}: the language in use answers`);
+      }
+    });
+    assert.deepEqual(said, ['fr', 'zh-CN', '', 'EN'].map((name) => `[i18n] no language "${name}"`));
+    const nameless = await errorsOf(() => {
+      assert.equal(page.t('common.title', null, Object.create(null)), title, 'a value that cannot be made a string');
+    });
+    assert.deepEqual(nameless, ['[i18n] no language "[object Object]"']);
+    const quiet = await errorsOf(() => {
+      for (const lang of [undefined, null, ...LANGUAGES]) page.t('common.title', null, lang);
+      page.t('common.title');
+    });
+    assert.deepEqual(quiet, [], 'no name, null and the names of the languages are no mistake');
+  });
+});
+
+test('localize() fills the text and the aria-label of the elements that name a key, and nothing else', () => {
+  const { zh, en } = stringTables();
+  const element = (dataset) => ({ dataset, textContent: '', labels: {}, setAttribute(name, value) { this.labels[name] = value; } });
+  const worded = element({ i18n: 'hud.menu.back' });
+  const labelled = element({ i18nLabel: 'hud.report.label' });
+  const both = element({ i18n: 'hud.score', i18nLabel: 'hud.manual.label' });
+  const root = {
+    querySelectorAll(selector) {
+      if (selector === '[data-i18n]') return [worded, both];
+      if (selector === '[data-i18n-label]') return [labelled, both];
+      throw new Error(`localize() asked for ${selector}`);
+    },
+  };
+  for (const [lang, table] of [['en', en], ['zh', zh], ['en', en]]) {
+    use(lang);
+    localize(root);
+    assert.equal(worded.textContent, table['hud.menu.back'], `text, ${lang}`);
+    assert.deepEqual(worded.labels, {}, 'an element that names a text gets no label');
+    assert.equal(labelled.textContent, '', 'an element that names a label keeps its text');
+    assert.deepEqual(labelled.labels, { 'aria-label': table['hud.report.label'] }, `aria-label, ${lang}`);
+    assert.equal(both.textContent, table['hud.score'], `text of an element that names both, ${lang}`);
+    assert.deepEqual(both.labels, { 'aria-label': table['hud.manual.label'] }, `aria-label of an element that names both, ${lang}`);
+  }
+  assert.notEqual(zh['hud.menu.back'], en['hud.menu.back']);
+  // Nothing to fill is no error: a caller may hold no markup yet.
+  for (const nothing of [null, undefined, {}]) assert.doesNotThrow(() => localize(nothing));
+});
+
+test('<html lang> gets the tag the page and its style sheet are written for', () => {
+  // index.html marks its loading lines with these tags and scopes the English rules with
+  // html:lang(en); the build tool writes them into a page for one language.
+  assert.deepEqual(HTML_LANG, { zh: 'zh-CN', en: 'en' });
+});
+
+test('setLanguage takes null as no options, and stores unless told not to', async () => {
+  await onPage({ languages: ['en'] }, (page, html, storedValues) => {
+    assert.equal(page.setLanguage('zh', null), true, 'null for the options');
+    assert.equal(page.getLanguage(), 'zh');
+    assert.equal(html.lang, HTML_LANG.zh);
+    assert.equal(loadJSON('language', null), 'zh', 'null is no options: the choice is stored');
+    for (const notStored of [{ remember: false }, { remember: 0 }]) {
+      assert.equal(page.setLanguage('en', notStored), true);
+      assert.equal(page.getLanguage(), 'en');
+      assert.equal(loadJSON('language', null), 'zh', `${JSON.stringify(notStored)} leaves the stored choice`);
+      assert.equal(page.setLanguage('zh', notStored), true);
+    }
+    let lang = 'zh';
+    for (const stored of [undefined, {}, { remember: true }, { remember: 1 }, 0, false, 'x', null]) {
+      lang = LANGUAGES.find((other) => other !== lang);
+      assert.equal(page.setLanguage(lang, stored), true);
+      assert.equal(loadJSON('language', null), lang, `options ${JSON.stringify(stored)}: the choice is stored`);
+    }
+    assert.equal(page.setLanguage('fr', null), false);
+    assert.equal(loadJSON('language', null), lang, 'a refused language is not stored');
+    assert.equal(page.getLanguage(), lang);
+    assert.equal(html.lang, HTML_LANG[lang]);
+    assert.equal(storedValues(), 1);
+  });
 });
 
 test('a page without a default follows the browser and keeps the choice under "language"', async () => {

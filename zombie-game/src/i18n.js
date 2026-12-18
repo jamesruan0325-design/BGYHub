@@ -1,6 +1,6 @@
 // The interface language: which one is in use, the strings in it, and who hears of a change.
 //
-//   t('hud.wave.banner', { n: 3 })   the entry for a key in the language in use
+//   t('hud.banner.wave', { n: 3 })   the entry for a key in the language in use
 //   t('common.title', null, 'zh')    the entry in a named language
 //   getLanguage()                    'zh' | 'en'
 //   setLanguage('en')                switch; everything on screen follows at once (see below)
@@ -23,6 +23,8 @@
 // the browser does not turn the English page Chinese.
 //
 // A key nobody defined is a bug: it is reported once on the console and the key itself is shown.
+// So is an entry that is a function, asked for without the parameters it is worded from. A language
+// asked for by a name there is none under is reported once as well; the language in use answers.
 import { loadJSON, saveJSON } from './storage.js';
 import { STRINGS as COMMON } from './lang/common.js';
 import { STRINGS as HUD } from './lang/hud.js';
@@ -45,7 +47,11 @@ for (const part of [COMMON, HUD, GAME]) {
 }
 
 const listeners = [];
+// What the console was told already. A mistake in a call is said once: the same line with every
+// frame would bury whatever else is reported there.
 const reportedMissing = new Set();
+const reportedBare = new Set();
+const reportedLanguages = new Set();
 const preset = pagePreset();
 const storageKey = preset ? `${STORAGE_KEY}:${preset}` : STORAGE_KEY;
 let current = detect();
@@ -102,9 +108,11 @@ export function getLanguage() {
 /**
  * Switch the interface language. `remember: false` is for a caller that passes on a choice the
  * player did not make (a tool, a test): the player's own stored choice then stays as it is.
+ * Options left out, or given as null, are the defaults.
  * @returns {boolean} false for a language there are no strings for
  */
-export function setLanguage(lang, { remember = true } = {}) {
+export function setLanguage(lang, options) {
+  const { remember = true } = options || {};
   if (!known(lang)) return false;
   if (remember) saveJSON(storageKey, lang);
   if (lang === current) return true;
@@ -138,6 +146,30 @@ function missing(key) {
   return key;
 }
 
+/** A function entry asked for with no parameters has nothing to word: the key is shown, as for a missing one. */
+function bare(key) {
+  if (!reportedBare.has(key)) {
+    reportedBare.add(key);
+    console.error(`[i18n] "${key}" needs its parameters`);
+  }
+  return key;
+}
+
+/** A name given to t() that is no language: most likely mistyped, so it is said; the language in use answers. */
+function unknownLanguage(lang) {
+  let name;
+  try {
+    name = String(lang);
+  } catch {
+    name = Object.prototype.toString.call(lang);        // a value that cannot be made a string
+  }
+  if (!reportedLanguages.has(name)) {
+    reportedLanguages.add(name);
+    console.error(`[i18n] no language "${name}"`);
+  }
+  return current;
+}
+
 /** True when the tables hold `key` (for names built from data, such as 'common.weapon.' + id). */
 export function hasString(key) {
   return Object.prototype.hasOwnProperty.call(tables[current], key);
@@ -146,13 +178,14 @@ export function hasString(key) {
 /**
  * The entry for `key` in the language in use, with `params` filled in. Returns a string each
  * time, so a caller on a per-frame path asks only when its inputs have changed. `lang` asks for
- * the entry in a named language instead (a line that shows the other language on purpose).
+ * the entry in a named language instead (a line that shows the other language on purpose);
+ * null or undefined there is the language in use.
  */
 export function t(key, params, lang) {
-  const table = tables[known(lang) || current];
+  const table = tables[lang == null ? current : known(lang) || unknownLanguage(lang)];
   const entry = Object.prototype.hasOwnProperty.call(table, key) ? table[key] : undefined;
   if (entry === undefined) return missing(key);
-  if (typeof entry === 'function') return String(entry(params || {}));
+  if (typeof entry === 'function') return params == null ? bare(key) : String(entry(params));
   if (!params) return entry;
   return entry.replace(PLACEHOLDER, (whole, name) => (
     Object.prototype.hasOwnProperty.call(params, name) ? String(params[name]) : whole

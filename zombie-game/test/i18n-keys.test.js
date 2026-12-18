@@ -13,16 +13,19 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const KEYS = Object.keys(stringTables().zh);
 const TABLE_NAMES = [...new Set(KEYS.map((key) => key.split('.')[0]))];
 // The shape of a key, or of the fixed front part of one that is completed from data: a table's
-// name, a dot, and segments. A file name ('hud.js') begins like one and is none.
+// name, a dot, and segments. A file name ('hud.js') begins like one and is none. A front part ends
+// with a dot, so that what the data adds is a whole segment. One that stops short of the dot
+// ('common.weapon' + id) is taken for a key and fails as none: that some key begins with those
+// letters would show nothing.
 const KEY_SHAPE = new RegExp(`^(?:${TABLE_NAMES.join('|')})\\.[\\w.]*$`);
 const FILE_NAME = /\.(?:m?js|json|html|css)$/;
 // Markup names a key in these attributes (localize() in src/i18n.js fills such elements).
 const KEY_ATTRIBUTE = /data-i18n(?:-label)?="([^"]*)("?)/g;
-// Entries that nothing shows, each with the reason it is still there. An entry listed here that
-// the code has begun to show, or that has left the tables, fails the test as well.
-const UNUSED = [
-  'common.infected',    // the bare word: every line that says it is a whole entry of its own, so nothing asks for it
-];
+// Entries that nothing shows, each with the reason it is still there. One belongs here only while
+// that reason holds: the code that will show it is not written yet, or it is read by a tool this
+// scan does not look at. An entry nothing will show is deleted from the tables instead. An entry
+// listed here that the code has begun to show, or that has left the tables, fails the test as well.
+const UNUSED = [];
 
 const REGEX_AFTER_WORD = new Set(['return', 'typeof', 'case', 'in', 'of', 'delete', 'void', 'throw', 'new', 'else', 'do', 'instanceof', 'yield', 'await']);
 const REGEX_AFTER_SIGN = '(,=:[!&|?{};+-*%<>~^';
@@ -130,13 +133,14 @@ function stringLiterals(source) {
 
 /**
  * The keys a markup text names in its attributes. A value that runs to the end of `text` with
- * `open` set is completed from data: it is the front part of a key, or nothing to judge when empty.
+ * `open` set is completed from data: it is the front part of a key where it ends with a dot, and
+ * nothing to judge when empty.
  */
 function keysInMarkup(text, open) {
   const named = [];
   for (const [whole, value, closed] of text.matchAll(KEY_ATTRIBUTE)) {
     if (closed) named.push({ name: value, partial: false });
-    else if (open && text.endsWith(whole) && value) named.push({ name: value, partial: true });
+    else if (open && text.endsWith(whole) && value) named.push({ name: value, partial: value.endsWith('.') });
   }
   return named;
 }
@@ -149,7 +153,7 @@ function keysInMarkup(text, open) {
 function keysNamed(source) {
   const named = [];
   for (const { text, head, open } of stringLiterals(source)) {
-    if (head && KEY_SHAPE.test(text) && !FILE_NAME.test(text)) named.push({ name: text, partial: open || text.endsWith('.') });
+    if (head && KEY_SHAPE.test(text) && !FILE_NAME.test(text)) named.push({ name: text, partial: text.endsWith('.') });
     named.push(...keysInMarkup(text, open));
   }
   return named;
@@ -184,6 +188,7 @@ test('the scan reads the strings of a source, and neither its comments nor its r
     'const d = text.replace(/"/g, \'&quot;\').split(/[\'`]/);',
     'const e = total / count / 2; const f = `<b data-i18n="hud.score"></b><i data-i18n-label="${g ? `hud.a` : \'hud.b\'}"></i>`;',
     "const h = `<p data-i18n=\"hud.tip.${kind}\"></p>`; import './lang/hud.js'; const k = ['game.js', 'x.hud.y'];",
+    'const m = `common.weapon${id}` + `<p data-i18n="hud.tip${kind}"></p>` + `game.loot.ammo${more}`;',
   ].join('\n');
   assert.deepEqual(keysNamed(source), [
     { name: 'hud.menu.start', partial: false },
@@ -193,6 +198,9 @@ test('the scan reads the strings of a source, and neither its comments nor its r
     { name: 'hud.a', partial: false },
     { name: 'hud.b', partial: false },
     { name: 'hud.tip.', partial: true },
+    { name: 'common.weapon', partial: false },
+    { name: 'hud.tip', partial: false },
+    { name: 'game.loot.ammo', partial: false },
   ]);
 });
 
