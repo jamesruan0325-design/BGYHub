@@ -84,6 +84,60 @@ function place(html, pattern, what) {
 const unescapeHtml = (text) => text.replace(/&quot;/g, '"').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
 const withoutPlaces = (html) => Object.values(PLACES).reduce((page, pattern) => page.replace(pattern, ''), html);
 
+// What the tool says when it stops for its command line, by what was wrong with it.
+const SAYS = {
+  noOut: /^--lang writes a page of its own and needs --out <dir>$/,
+  language: new RegExp(`^--lang needs one of: ${LANGUAGES.join(', ')}$`),
+  directory: /^--out needs a directory$/,
+  twice: (name) => new RegExp(`^--${name} is given twice$`),
+  unknown: (arg) => new RegExp(`^unknown arg ${arg}$`),
+  ownPage: /^--lang would rewrite the project's own index\.html/,
+};
+
+/**
+ * For a test of command lines the tool must refuse: a temporary directory to run it in, and
+ * refused(args, says, why), which asserts that the tool stopped as it does for a wrong command
+ * line: exit code 2, the reason `says` and then the usage and no more, nothing built, the
+ * project's own files as they were, and in the directory only what the test put there itself
+ * (`made.entries`).
+ */
+function refusing(t) {
+  const untouched = guardOwnFiles(t);
+  const tmp = tempDir(t);
+  const made = { entries: [] };
+  const refused = (args, says, why) => {
+    const done = run(args, tmp);
+    assert.equal(done.status, REFUSED, `${why}: exit code ${done.status}, expected ${REFUSED}. ${done.stderr}`);
+    const lines = done.stderr.trimEnd().split('\n');
+    assert.equal(lines.length, 2, `${why}: expected two lines, the reason and the usage, and got ${JSON.stringify(done.stderr)}`);
+    assert.match(lines[0], says, `${why}: the reason given`);
+    assert.match(lines[1], /^usage: /, why);
+    assert.equal(done.stdout, '', `${why}: nothing is built`);
+    untouched(why);
+    assert.deepEqual(fs.readdirSync(tmp), made.entries, `${why}: something was written`);
+  };
+  return { tmp, made, refused };
+}
+
+/**
+ * A copy of the tool and the sources in `dir`. The tool takes the project to be the directory it
+ * lies in, so the copy is another project, whose page and tables a test can change.
+ * @returns {boolean} false where the copy cannot be given the packages (no symbolic links)
+ */
+function projectCopy(t, dir) {
+  fs.mkdirSync(path.join(dir, 'tools'), { recursive: true });
+  fs.copyFileSync(path.join(ROOT, TOOL), path.join(dir, TOOL));
+  fs.cpSync(path.join(ROOT, 'src'), path.join(dir, 'src'), { recursive: true });
+  fs.copyFileSync(OWN_PAGE, path.join(dir, 'index.html'));
+  try {
+    fs.symlinkSync(packages, path.join(dir, 'node_modules'), 'dir');
+  } catch (err) {
+    if (err.code === 'EPERM') { t.diagnostic('no symbolic links here: the case was not run'); return false; }
+    throw err;
+  }
+  return true;
+}
+
 test('--lang writes a page for one language: its mark, title and description, the rest and the bundle unchanged', { skip }, (t) => {
   const untouched = guardOwnFiles(t);
   const tmp = tempDir(t);
@@ -123,26 +177,40 @@ test('the project page says in its own language what the tables say', () => {
     'index.html and src/lang/common.js each carry the description: change them together');
 });
 
-test('--lang is refused without --out, for an unknown language and where it would rewrite the project page', { skip }, (t) => {
-  const untouched = guardOwnFiles(t);
-  const tmp = tempDir(t);
+test('an option without its value, given twice or mistyped is refused, each by its own name', { skip }, (t) => {
+  const { tmp, refused } = refusing(t);
   const fresh = path.join(tmp, 'never-made');
-  let entries = [];     // what the temporary directory holds by the test's own doing
-  const refused = (args, why) => {
-    const done = run(args, tmp);
-    assert.equal(done.status, REFUSED, `${why}: exit code ${done.status}, expected ${REFUSED}. ${done.stderr}`);
-    assert.match(done.stderr, /usage:/, why);
-    assert.equal(done.stdout, '', `${why}: nothing is built`);
-    untouched(why);
-    assert.deepEqual(fs.readdirSync(tmp), entries, `${why}: something was written`);
-  };
+  const second = path.join(tmp, 'nor-this');
+  const [lang, other] = LANGUAGES;
 
-  refused(['--lang', 'en'], '--lang without --out');
-  refused(['--lang=en'], '--lang= without --out');
-  refused(['--lang', 'fr', '--out', fresh], 'an unknown language');
-  refused(['--lang', '', '--out', fresh], 'an empty language');
-  refused(['--out', fresh, '--lang'], '--lang without a value');
-  refused(['--lang', 'en', '--out', ROOT], '--out is the project');
+  // An option where a value should be is not taken for the value: the option before it lacks one.
+  refused(['--lang', '--out', fresh], SAYS.language, '--lang followed by an option');
+  refused(['--out', '--lang', lang], SAYS.directory, '--out followed by an option');
+  refused(['--out', fresh, '--lang'], SAYS.language, '--lang as the last argument');
+  refused(['--lang', lang, '--out'], SAYS.directory, '--out as the last argument');
+  refused(['--lang=', `--out=${fresh}`], SAYS.language, '--lang= with nothing after it');
+  refused(['--out=', `--lang=${lang}`], SAYS.directory, '--out= with nothing after it');
+  refused(['--lang', '', '--out', fresh], SAYS.language, 'an empty language');
+  refused(['--out', '', '--lang', lang], SAYS.directory, 'an empty directory');
+  refused(['--out=--dev'], SAYS.directory, 'an option as the directory after "="');
+
+  refused(['--lang', lang, '--lang', other, '--out', fresh], SAYS.twice('lang'), '--lang twice');
+  refused(['--lang', lang, `--lang=${lang}`, '--out', fresh], SAYS.twice('lang'), '--lang twice, the same language in both spellings');
+  refused(['--out', fresh, '--out', second, '--lang', lang], SAYS.twice('out'), '--out twice');
+  refused([`--out=${fresh}`, '--out', fresh], SAYS.twice('out'), '--out twice, the same directory in both spellings');
+
+  refused(['--langg', lang, '--out', fresh], SAYS.unknown('--langg'), 'a mistyped option');
+  refused(['--out', fresh, lang], SAYS.unknown(lang), 'an argument that belongs to no option');
+});
+
+test('--lang is refused without --out, for an unknown language and where it would rewrite the project page', { skip }, (t) => {
+  const { tmp, made, refused } = refusing(t);
+  const fresh = path.join(tmp, 'never-made');
+
+  refused(['--lang', 'en'], SAYS.noOut, '--lang without --out');
+  refused(['--lang=en'], SAYS.noOut, '--lang= without --out');
+  refused(['--lang', 'fr', '--out', fresh], SAYS.language, 'an unknown language');
+  refused(['--lang', 'en', '--out', ROOT], SAYS.ownPage, '--out is the project');
 
   // The project reached another way: a link to it, and a directory of its own whose page is a link.
   const link = path.join(tmp, 'project');
@@ -155,9 +223,9 @@ test('--lang is refused without --out, for an unknown language and where it woul
     if (err.code === 'EPERM') { t.diagnostic('no symbolic links here: the linked cases were not run'); return; }
     throw err;
   }
-  entries = fs.readdirSync(tmp);
-  refused(['--lang', 'en', '--out', link], '--out is a link to the project');
-  refused(['--lang', 'en', '--out', linked], "--out holds a link to the project's page");
+  made.entries = fs.readdirSync(tmp);
+  refused(['--lang', 'en', '--out', link], SAYS.ownPage, '--out is a link to the project');
+  refused(['--lang', 'en', '--out', linked], SAYS.ownPage, "--out holds a link to the project's page");
   assert.deepEqual(fs.readdirSync(linked), ['index.html'], 'the directory with the linked page got nothing more');
   assert.ok(fs.lstatSync(path.join(linked, 'index.html')).isSymbolicLink());
 
@@ -170,44 +238,76 @@ test('--lang is refused without --out, for an unknown language and where it woul
     if (err.code === 'EXDEV' || err.code === 'EPERM') { t.diagnostic('no hard link from the temporary directory to the project: that case was not run'); return; }
     throw err;
   }
-  entries = fs.readdirSync(tmp);
-  refused(['--lang', 'en', '--out', twin], "--out holds the project's page under a second name");
+  made.entries = fs.readdirSync(tmp);
+  refused(['--lang', 'en', '--out', twin], SAYS.ownPage, "--out holds the project's page under a second name");
   assert.deepEqual(fs.readdirSync(twin), ['index.html'], 'the directory with the second name got nothing more');
 });
 
-test('a page whose head has changed stops the build with one line, before anything is written', { skip }, (t) => {
+test('a page whose head or loading lines have changed stops the build with one line, before anything is written', { skip }, (t) => {
   const tmp = tempDir(t);
-  // The tool takes the project to be the directory it lies in: a copy of the tool and the sources
-  // with a page of its own is another project, whose page can be changed.
   const project = path.join(tmp, 'project');
-  fs.mkdirSync(path.join(project, 'tools'), { recursive: true });
-  fs.copyFileSync(path.join(ROOT, TOOL), path.join(project, TOOL));
-  fs.cpSync(path.join(ROOT, 'src'), path.join(project, 'src'), { recursive: true });
-  try {
-    fs.symlinkSync(packages, path.join(project, 'node_modules'), 'dir');
-  } catch (err) {
-    if (err.code === 'EPERM') { t.diagnostic('no symbolic links here: the case was not run'); return; }
-    throw err;
-  }
+  if (!projectCopy(t, project)) return;
   const own = fs.readFileSync(OWN_PAGE, 'utf8');
   const title = place(own, PLACES.title, '<title>')[0];
   const pages = [
     [own.replace(title, title + title), /^index\.html: expected one .*title.*, found 2$/, 'two titles'],
     [own.replace(title, ''), /^index\.html: expected one .*title.*, found 0$/, 'no title'],
   ];
+  // The line shown while the bundle loads: every language has one, whichever the page is built for.
+  const loadingLines = [];
+  for (const lang of LANGUAGES) {
+    const line = `<p class="boot" lang="${HTML_LANG[lang]}">`;
+    assert.equal(own.split(line).length - 1, 1, `the project's page has one loading line for ${lang}: ${line}`);
+    const says = (found) => new RegExp(`^index\\.html: expected one ${line}, found ${found}$`);
+    pages.push([own.replace(line, '<p class="boot">'), says(0), `no loading line for ${lang}`]);
+    pages.push([own.replace(line, `${line}</p>${line}`), says(2), `two loading lines for ${lang}`]);
+    loadingLines.push(line);
+  }
+  const out = path.join(tmp, 'out');
   for (const [page, message, why] of pages) {
     fs.writeFileSync(path.join(project, 'index.html'), page);
-    const out = path.join(tmp, 'out');
-    const done = run(['--lang', 'en', '--out', out], tmp, project);
-    assert.equal(done.status, 1, `${why}: exit code ${done.status}. ${done.stderr}`);
-    assert.match(done.stderr.trimEnd(), message, why);
-    assert.equal(done.stdout, '', `${why}: nothing is built`);
-    assert.equal(fs.existsSync(out), false, `${why}: the directory was made`);
+    for (const lang of LANGUAGES) {
+      const done = run(['--lang', lang, '--out', out], tmp, project);
+      assert.equal(done.status, 1, `${why}, --lang ${lang}: exit code ${done.status}. ${done.stderr}`);
+      assert.match(done.stderr.trimEnd(), message, `${why}, --lang ${lang}`);
+      assert.equal(done.stdout, '', `${why}, --lang ${lang}: nothing is built`);
+      assert.equal(fs.existsSync(out), false, `${why}, --lang ${lang}: the directory was made`);
+    }
   }
-  // The copy is a project that builds: what stopped the two builds above was their page.
+  // A copy for no language takes the page as it is: only a page for one language is held to its lines.
+  fs.writeFileSync(path.join(project, 'index.html'), loadingLines.reduce((page, line) => page.replace(line, '<p class="boot">'), own));
+  const plain = run(['--out', out], tmp, project);
+  assert.equal(plain.status, 0, `--out without --lang, a page without loading lines: ${plain.stderr}`);
+  fs.rmSync(out, { recursive: true });
+  // The copy is a project that builds: what stopped the builds above was their page.
   fs.writeFileSync(path.join(project, 'index.html'), own);
-  const out = path.join(tmp, 'out');
   const done = run(['--lang', 'en', '--out', out], tmp, project);
   assert.equal(done.status, 0, done.stderr);
   assert.deepEqual(fs.readdirSync(out).sort(), ['dist', 'index.html']);
+});
+
+test('a title and a description with markup characters in them are written escaped', { skip }, (t) => {
+  const tmp = tempDir(t);
+  const project = path.join(tmp, 'project');
+  if (!projectCopy(t, project)) return;
+  // Everything escapeHtml() has to take care of, and "$&", which a replacement string would expand.
+  const AWKWARD = ' & "<b>" $& </title>';
+  const ESCAPED = ' &amp; &quot;&lt;b&gt;&quot; $&amp; &lt;/title&gt;';
+  const tables = path.join(project, 'src/lang/common.js');
+  const marked = LANGUAGES.map((lang) => ['common.title', 'common.description']
+    .map((key) => `STRINGS.${lang}['${key}'] += ${JSON.stringify(AWKWARD)};`).join('\n')).join('\n');
+  fs.writeFileSync(tables, `${fs.readFileSync(tables, 'utf8')}\n${marked}\n`);
+  for (const lang of LANGUAGES) {
+    const out = path.join(tmp, lang);
+    const done = run(['--lang', lang, '--out', out], tmp, project);
+    assert.equal(done.status, 0, `--lang ${lang}: ${done.stderr}`);
+    const page = fs.readFileSync(path.join(out, 'index.html'), 'utf8');
+    const title = place(page, PLACES.title, '<title>')[1];
+    const description = place(page, PLACES.description, 'the claude:search description')[1];
+    for (const [what, written, key] of [['title', title, 'common.title'], ['description', description, 'common.description']]) {
+      assert.ok(written.endsWith(ESCAPED), `--lang ${lang}: the ${what} ends ${JSON.stringify(written.slice(-2 * ESCAPED.length))}, expected ${JSON.stringify(ESCAPED)} at its end`);
+      assert.equal(unescapeHtml(written), COMMON[lang][key] + AWKWARD, `--lang ${lang}: the ${what}, read back`);
+    }
+    assert.equal(page.includes(AWKWARD), false, `--lang ${lang}: the page holds the characters as they are`);
+  }
 });

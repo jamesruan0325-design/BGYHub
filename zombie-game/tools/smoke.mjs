@@ -23,7 +23,8 @@
 // with it, and those are held to what they are meant to read.
 // The English session also works the language switch of the settings panel: on the title (by a
 // click, and by a call from outside the panel), in the pause menu of the bot's run, and by tap on
-// the touch page.
+// the touch page. The game-over screen has no panel: there the language is switched by a call,
+// under the report of the run.
 // The test holds no wording of either language. It finds a control by id or class, and the words
 // it expects are the entries of the string tables of this tree (src/lang), also when ZG_ROOT
 // points it at another build. A page built for one language (build.mjs --lang) does not follow the
@@ -314,6 +315,9 @@ const KEY_SHOWN = new RegExp(`(?:^|[^\\w.])(?:${TABLE_NAMES.join('|')})\\.\\w+`)
 // Chinese characters, and the punctuation and full-width forms that are set with them.
 const CHINESE = /[\p{Script=Han}\u3000-\u303f\uff00-\uffef]/u;
 const CHINESE_LANGUAGE = 'zh';
+// A text of Chinese characters alone: no space or punctuation, which part a line into words and
+// clauses, and no letter or figure of another script. A seal is cut from such characters.
+const CHINESE_CHARACTERS_ONLY = /^\p{Script=Han}+$/u;
 const otherLanguage = (lang) => LANGUAGES.find((other) => other !== lang);
 // The page is read with every run of white space as one space. What it is held against is put the
 // same way: an entry of the tables may keep its words together with no-break spaces.
@@ -371,14 +375,17 @@ const ORNAMENT_SELECTORS = ['.seal', '.name-alt', ...LANGUAGES.map(optionOf)];
  * The ornaments as a page in `lang` has them, in the order of ORNAMENT_SELECTORS: the language
  * each is marked as and what it reads, so that no other words can hide inside one. The seal is
  * Chinese on every page; it is a picture made of two characters and in no table, so it must hold
- * nothing but its text and be hidden from a screen reader. The line under the eyebrow is the
- * game's name in the other language, in capitals where that language has them. An option of the
- * switch is its language's own name.
+ * nothing but its text and be hidden from a screen reader. With no entry to hold that text to, it
+ * is held to what a seal can be: Chinese characters and nothing between or beside them, no more
+ * of them than the game's Chinese name has, and the same whatever the language (a line left
+ * untranslated is none of that, and neither is a word in Latin letters). The line under the
+ * eyebrow is the game's name in the other language, in capitals where that language has them. An
+ * option of the switch is its language's own name.
  */
 function ornaments(lang) {
   const other = otherLanguage(lang);
   const expected = [
-    { lang: CHINESE_LANGUAGE, picture: true },
+    { lang: CHINESE_LANGUAGE, picture: true, longest: Array.from(wording(CHINESE_LANGUAGE, 'common.title')).length },
     { lang: other, reads: wording(other, 'common.title'), anyCase: true },
     ...LANGUAGES.map((own) => ({ lang: own, reads: LANGUAGE_NAMES[own] })),
   ];
@@ -433,7 +440,8 @@ try {
  *   ornaments  for each of ORNAMENT_SELECTORS, the elements that match it, marked or not
  *   marks   the other elements that carry a lang attribute, <body> among them
  * A text and a line name the ornament they are in by its place in ORNAMENT_SELECTORS (-1: none):
- * the nearest element around them that carries a lang mark, where that is an ornament. Also what
+ * the nearest element around them that carries a lang mark, where that is an ornament. A text
+ * also says whether it is part of the menu, the screen that lies over the game. Also what
  * each of the `wanted` elements reads, which options of the language switch are checked, and
  * where the settings panel and the focus are.
  */
@@ -454,12 +462,12 @@ const readPage = (page, wanted) => page.evaluate(([list, ornamentSelectors]) => 
     if (node.nodeType === Node.TEXT_NODE) {
       const el = node.parentElement;
       const text = tidy(node.nodeValue);
-      if (text && !el.closest('script, style')) texts.push({ text, where: named(el), ornament: ornamentAround(el) });
+      if (text && !el.closest('script, style')) texts.push({ text, where: named(el), ornament: ornamentAround(el), menu: !!el.closest('#menu') });
       continue;
     }
     for (const attribute of ['aria-label', 'title', 'placeholder']) {
       const text = tidy(node.getAttribute(attribute) || '');
-      if (text) texts.push({ text, where: `${attribute} of ${named(node)}`, ornament: ornamentAround(node) });
+      if (text) texts.push({ text, where: `${attribute} of ${named(node)}`, ornament: ornamentAround(node), menu: !!node.closest('#menu') });
     }
     if (node.hasAttribute('lang') && ornamentItself(node) < 0) {
       marks.push({ where: named(node), lang: node.getAttribute('lang'), text: tidy(node.textContent) });
@@ -564,6 +572,11 @@ function wordingFaults(seen, lang, wanted) {
       }
       if (ornament.picture && !el.plain) faults.push(`the ornament ${el.where} holds elements, expected its text alone`);
       if (ornament.picture && !el.hidden) faults.push(`the ornament ${el.where} is not hidden from a screen reader (aria-hidden)`);
+      if (ornament.longest !== undefined) {
+        if (!CHINESE_CHARACTERS_ONLY.test(el.text) || Array.from(el.text).length > ornament.longest) {
+          faults.push(`the ornament ${el.where} reads ${quote(shortened(el.text))}, expected 1 to ${ornament.longest} Chinese characters and nothing else`);
+        }
+      }
     }
   });
   for (const mark of seen.marks) {
@@ -575,7 +588,10 @@ function wordingFaults(seen, lang, wanted) {
 const SHOWN_FAULTS = 4;
 const listed = (faults) => faults.slice(0, SHOWN_FAULTS).join(' | ') + (faults.length > SHOWN_FAULTS ? ` | … ${faults.length - SHOWN_FAULTS} more` : '');
 
-/** The [i18n] lines the console has got since the last look: a key the tables do not have, a listener that threw. */
+/**
+ * The [i18n] lines the console has got since the last look: a key the tables do not have, an entry
+ * asked for without its parameters, a language there is none of, a listener that threw.
+ */
 function reportedByI18n(pass) {
   const lines = pass.errors.slice(pass.heard).filter((line) => line.includes('[i18n]'));
   pass.heard = pass.errors.length;
@@ -602,13 +618,20 @@ const BY_CALL = {
   focusMoves: false,
 };
 
+// The screens of the menu on which the language is switched, as fixedWording() names them: the
+// settings panel, and the report of a run, which has no panel and is reached from outside only.
+const PANEL = 'settings';
+const REPORT = 'gameover';
+
 /**
- * The language of the page switched to the other one and back, in the way `by`, with the settings
- * panel open. After each switch the panel is still open, the focus is where that way leaves it,
- * the switch shows the language as the checked option and everything the page says is in that
- * language; after the second the page reads word for word as it did before the first.
+ * The language of the page switched to the other one and back, in the way `by`, on `screen`:
+ * with the settings panel open, or on a screen without the panel. After each switch the menu
+ * shows what it showed (the panel is still open, or still shut), the focus is where that way
+ * leaves it, the switch has the language as its checked option, everything the page says is in
+ * that language and an ornament that is a picture reads what it read; after the second the page
+ * reads word for word as it did before the first.
  */
-async function switchLanguageAndBack(page, pass, where, by) {
+async function switchLanguageAndBack(page, pass, where, by, screen = PANEL) {
   const own = session.lang;
   const other = otherLanguage(own);
   const first = await readPage(page, []);
@@ -617,17 +640,32 @@ async function switchLanguageAndBack(page, pass, where, by) {
     stage = `${where}: switching to ${lang}`;
     await by.choose(page, lang);
     await frames(page);
-    const wanted = fixedWording(lang, 'settings', pass.touch);
+    const wanted = fixedWording(lang, screen, pass.touch);
     last = await readPage(page, wanted);
     const faults = wordingFaults(last, lang, wanted).concat(reportedByI18n(pass));
-    if (last.view !== 'settings' || !(await visible(page, '#set-language'))) faults.push(`the settings panel is not open any more (the menu shows "${last.view}")`);
+    const panelShown = await visible(page, '#set-language');
+    if (screen === PANEL) {
+      if (last.view !== PANEL || !panelShown) faults.push(`the settings panel is not open any more (the menu shows "${last.view}")`);
+    } else if (last.view !== first.view || panelShown) {
+      faults.push(`the menu shows "${last.view}"${panelShown ? ' with the settings panel open' : ''}, and showed "${first.view}" with the panel shut`);
+    }
     if (by.focusMoves && last.focus !== `set-language-${lang}`) faults.push(`the focus is on ${last.focus || 'nothing'}, expected the chosen option #set-language-${lang}`);
     if (!by.focusMoves && last.focus !== first.focus) faults.push(`the focus is on ${last.focus || 'nothing'}, and was on ${first.focus || 'nothing'}`);
-    check(`${where}: ${by.what} puts the page in ${lang}, the panel stays open, the focus ${by.focusMoves ? 'is on the choice' : 'stays where it was'}`,
+    ORNAMENTS[lang].forEach((ornament, i) => {
+      if (!ornament.picture) return;
+      const [read, reads] = [first, last].map((seen) => seen.ornaments[i].map((el) => el.text).join(' | '));
+      if (reads !== read) faults.push(`the ornament ${ornament.selector} reads ${quote(reads)} in ${lang}, and read ${quote(read)} before the switch: it is the same picture in every language`);
+    });
+    check(`${where}: ${by.what} puts the page in ${lang}, ${screen === PANEL ? 'the panel stays open' : 'the screen stays up'}, the focus ${by.focusMoves ? 'is on the choice' : 'stays where it was'}`,
       faults.length === 0, faults.length ? listed(faults) : `${last.texts.length} texts and ${last.lines.length} lines read`);
   }
-  const was = first.texts;
-  const now = last.texts;
+  // Behind the title and behind a pause the game stands still, and the whole page must read as
+  // before. Behind the report of a run it goes on (the infected keep moving, and a plate of the
+  // HUD may get other words by their doing between two readings): there it is the menu, which
+  // the report is part of, that must read as before.
+  const steady = (seen) => (screen === REPORT ? seen.texts.filter((item) => item.menu) : seen.texts);
+  const was = steady(first);
+  const now = steady(last);
   const at = was.findIndex((item, i) => !now[i] || now[i].text !== item.text);
   let differs = '';
   if (at >= 0) differs = `text ${at + 1} of ${was.length} was ${quote(was[at].text)}, ${was[at].where}, and ${now[at] ? `is now ${quote(now[at].text)}` : 'is gone'}`;
@@ -905,6 +943,15 @@ async function desktopPass(page, pass) {
   check('play-again button visible', await visible(page, '#btn-again'));
   await checkWording(page, pass, 'gameover');
   await shot(page, 'desktop-gameover');
+  if (session.live) {
+    // The report stays up until a button is pressed, so it has to follow a switch like any other
+    // screen. Its buttons are given the focus once their moment of grace is over, and a switch
+    // must leave the focus alone: the switch waits for that moment, or it would see the focus move.
+    stage = 'game over: the buttons taking input';
+    const armed = await until(page, () => !document.querySelector('#menu').classList.contains('is-arming'));
+    check('game over: the buttons take input after their moment of grace', armed);
+    await switchLanguageAndBack(page, pass, 'game over', BY_CALL, REPORT);
+  }
   stage = 'playing again';
   await page.click('#btn-again');
   await frames(page);

@@ -85,8 +85,8 @@ export const BROWSER_LOCALES = { zh: 'zh-CN', en: 'en-US' };
  * pointerLock: 'emulate' | 'deny' | 'real', see POINTER_LOCK_SCRIPTS.
  * mobile: a touch phone in landscape; its viewport is always 844x390, width and height are
  * for the desktop page (page.setViewportSize() resizes either afterwards).
- * lang: 'zh' (default) | 'en': the browser's own language, which the page takes its interface
- * language from (src/i18n.js) unless the address or the page says otherwise.
+ * lang: one of BROWSER_LOCALES, 'zh' unless given: the browser's own language, which the page
+ * takes its interface language from (src/i18n.js) unless the address or the page says otherwise.
  * `errors` holds every console error, page error and failed request; realErrors() leaves out
  * the ones that are not the page's fault.
  * @returns {{browser, context, page, logs:string[], errors:string[], close:Function}}

@@ -14,36 +14,42 @@ import path from 'node:path';
 // and is never rewritten, so --lang needs --out. Such a page does not follow the browser: the
 // smoke test passes on it only when told its language (smoke.mjs --lang).
 // Anything else on the command line stops the tool before it writes: a mistyped flag must not
-// end as a build of another kind into dist/, the bundle that ships.
+// end as a build of another kind into dist/, the bundle that ships. So does --out or --lang left
+// without its value, or given twice: which of two values was meant is not for the tool to guess.
 import fs from 'node:fs';
 import { STRINGS as COMMON } from '../src/lang/common.js';
 import { HTML_LANG, LANGUAGES } from '../src/i18n.js';
 
 const USAGE = `usage: node tools/build.mjs [--dev | --watch] [--out <dir>] [--lang <${LANGUAGES.join('|')}>]`;
+const refuse = (message) => { console.error(`${message}\n${USAGE}`); process.exit(2); };
 const args = process.argv.slice(2);
 const opt = { dev: false, watch: false, out: null, lang: null };
+// The options that take a value: what fits as one, and what the option is said to need.
+const VALUED = {
+  out: { fits: (value) => !value.startsWith('--'), needs: 'a directory' },
+  lang: { fits: (value) => LANGUAGES.includes(value), needs: `one of: ${LANGUAGES.join(', ')}` },
+};
+/**
+ * Take the value of --out or --lang: the argument after it, or what follows its "=". The value is
+ * judged here, as the option is read. Left for later, an option without its value has taken the
+ * next option for it, and the complaint is about some argument further on that was left over.
+ */
+function take(name, value) {
+  if (opt[name] !== null) refuse(`--${name} is given twice`);
+  if (!value || !VALUED[name].fits(value)) refuse(`--${name} needs ${VALUED[name].needs}`);
+  opt[name] = value;
+}
 for (let i = 0; i < args.length; i++) {
   const a = args[i];
   if (a === '--dev') opt.dev = true;
   else if (a === '--watch') opt.watch = true;
-  else if (a === '--out') opt.out = args[++i];
-  else if (a.startsWith('--out=')) opt.out = a.slice('--out='.length);
-  else if (a === '--lang') opt.lang = args[++i];
-  else if (a.startsWith('--lang=')) opt.lang = a.slice('--lang='.length);
-  else { console.error(`unknown arg ${a}\n${USAGE}`); process.exit(2); }
+  else if (a === '--out') take('out', args[++i]);
+  else if (a.startsWith('--out=')) take('out', a.slice('--out='.length));
+  else if (a === '--lang') take('lang', args[++i]);
+  else if (a.startsWith('--lang=')) take('lang', a.slice('--lang='.length));
+  else refuse(`unknown arg ${a}`);
 }
-if (opt.out !== null && (!opt.out || opt.out.startsWith('--'))) {
-  console.error(`--out needs a directory\n${USAGE}`);
-  process.exit(2);
-}
-if (opt.lang !== null && !LANGUAGES.includes(opt.lang)) {
-  console.error(`--lang needs one of: ${LANGUAGES.join(', ')}\n${USAGE}`);
-  process.exit(2);
-}
-if (opt.lang !== null && opt.out === null) {
-  console.error(`--lang writes a page of its own and needs --out <dir>\n${USAGE}`);
-  process.exit(2);
-}
+if (opt.lang !== null && opt.out === null) refuse('--lang writes a page of its own and needs --out <dir>');
 
 /**
  * Whether two paths lead to the same place. Asked of the file system, because the project can be
@@ -71,9 +77,14 @@ function escapeHtml(text) {
 /**
  * The page for one language, from the project's page. Each of the three places must be found
  * exactly once: a page that has changed its head stops the build instead of shipping a page
- * that is half in another language.
+ * that is half in another language. So must the line shown while the bundle loads, once for
+ * every language: the style sheet shows the one <html lang> names, and a page for one language
+ * can still be opened in another (?lang=, the player's choice on it).
  */
 function pageFor(html, lang) {
+  const once = (found, what) => {
+    if (found !== 1) throw new Error(`index.html: expected one ${what}, found ${found}`);
+  };
   const edits = [
     [/<html lang="[^"]*">/g, `<html lang="${HTML_LANG[lang]}" data-lang="${lang}">`],
     [/<title>[^<]*<\/title>/g, `<title>${escapeHtml(COMMON[lang]['common.title'])}</title>`],
@@ -83,10 +94,12 @@ function pageFor(html, lang) {
   let page = html;
   for (const [pattern, replacement] of edits) {
     const found = page.match(pattern);
-    if (!found || found.length !== 1) {
-      throw new Error(`index.html: expected one ${pattern.source}, found ${found ? found.length : 0}`);
-    }
+    once(found ? found.length : 0, pattern.source);
     page = page.replace(pattern, () => replacement);
+  }
+  for (const each of LANGUAGES) {
+    const line = `<p class="boot" lang="${HTML_LANG[each]}">`;
+    once(page.split(line).length - 1, line);
   }
   return page;
 }
@@ -102,8 +115,7 @@ const outPage = path.join(outRoot, 'index.html');
 // project's page, as a link of either kind, and writing to it there would rewrite that page all
 // the same.
 if (opt.lang !== null && samePlace(outPage, ownPage)) {
-  console.error(`--lang would rewrite the project's own index.html: give --out another directory\n${USAGE}`);
-  process.exit(2);
+  refuse(`--lang would rewrite the project's own index.html: give --out another directory`);
 }
 // The page is made before anything is written: one that cannot be made leaves no directory behind.
 let page = null;
