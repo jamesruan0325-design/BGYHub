@@ -4,26 +4,43 @@ import { build, context } from 'esbuild';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 
-//   node tools/build.mjs [--dev | --watch] [--out <dir>]
+//   node tools/build.mjs [--dev | --watch] [--out <dir>] [--lang <zh|en>]
 // --out builds a private copy (<dir>/index.html + <dir>/dist/game.js) and leaves dist/ alone;
 // point the test tools at it with ZG_ROOT=<dir>.
+// --lang makes that copy a page for one language: its title, its description and the line shown
+// while it loads are in that language, and the game starts in it unless the player chose another
+// on that page. The bundle is the same one, with both languages in it. The project's own
+// index.html is the page that follows the browser's language and is never rewritten, so --lang
+// needs --out.
 // Anything else on the command line stops the tool before it writes: a mistyped flag must not
 // end as a build of another kind into dist/, the bundle that ships.
 import fs from 'node:fs';
+import { STRINGS as COMMON } from '../src/lang/common.js';
+import { HTML_LANG, LANGUAGES } from '../src/i18n.js';
 
-const USAGE = 'usage: node tools/build.mjs [--dev | --watch] [--out <dir>]';
+const USAGE = 'usage: node tools/build.mjs [--dev | --watch] [--out <dir>] [--lang <zh|en>]';
 const args = process.argv.slice(2);
-const opt = { dev: false, watch: false, out: null };
+const opt = { dev: false, watch: false, out: null, lang: null };
 for (let i = 0; i < args.length; i++) {
   const a = args[i];
   if (a === '--dev') opt.dev = true;
   else if (a === '--watch') opt.watch = true;
   else if (a === '--out') opt.out = args[++i];
   else if (a.startsWith('--out=')) opt.out = a.slice('--out='.length);
+  else if (a === '--lang') opt.lang = args[++i];
+  else if (a.startsWith('--lang=')) opt.lang = a.slice('--lang='.length);
   else { console.error(`unknown arg ${a}\n${USAGE}`); process.exit(2); }
 }
 if (opt.out !== null && (!opt.out || opt.out.startsWith('--'))) {
   console.error(`--out needs a directory\n${USAGE}`);
+  process.exit(2);
+}
+if (opt.lang !== null && !LANGUAGES.includes(opt.lang)) {
+  console.error(`--lang needs one of: ${LANGUAGES.join(', ')}\n${USAGE}`);
+  process.exit(2);
+}
+if (opt.lang !== null && opt.out === null) {
+  console.error(`--lang writes a page of its own and needs --out <dir>\n${USAGE}`);
   process.exit(2);
 }
 
@@ -40,13 +57,49 @@ function samePlace(a, b) {
   }
 }
 
+function escapeHtml(text) {
+  return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+
+/**
+ * The page for one language, from the project's page. Each of the three places must be found
+ * exactly once: a page that has changed its head stops the build instead of shipping a page
+ * that is half in another language.
+ */
+function pageFor(html, lang) {
+  const edits = [
+    [/<html lang="[^"]*">/g, `<html lang="${HTML_LANG[lang]}" data-lang="${lang}">`],
+    [/<title>[^<]*<\/title>/g, `<title>${escapeHtml(COMMON[lang]['common.title'])}</title>`],
+    [/<meta name="claude:search" content="[^"]*">/g,
+      `<meta name="claude:search" content="${escapeHtml(COMMON[lang]['common.description'])}">`],
+  ];
+  let page = html;
+  for (const [pattern, replacement] of edits) {
+    const found = page.match(pattern);
+    if (!found || found.length !== 1) {
+      throw new Error(`index.html: expected one ${pattern.source}, found ${found ? found.length : 0}`);
+    }
+    page = page.replace(pattern, () => replacement);
+  }
+  return page;
+}
+
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const watch = opt.watch;
 const dev = watch || opt.dev;
 const outRoot = opt.out === null ? root : path.resolve(opt.out);
 const outfile = path.join(outRoot, 'dist/game.js');
+if (opt.lang !== null && samePlace(outRoot, root)) {
+  console.error(`--lang would rewrite the project's own index.html: give --out another directory\n${USAGE}`);
+  process.exit(2);
+}
 fs.mkdirSync(outRoot, { recursive: true });
-if (!samePlace(outRoot, root)) fs.copyFileSync(path.join(root, 'index.html'), path.join(outRoot, 'index.html'));
+if (opt.lang !== null) {
+  const page = pageFor(fs.readFileSync(path.join(root, 'index.html'), 'utf8'), opt.lang);
+  fs.writeFileSync(path.join(outRoot, 'index.html'), page);
+} else if (!samePlace(outRoot, root)) {
+  fs.copyFileSync(path.join(root, 'index.html'), path.join(outRoot, 'index.html'));
+}
 
 const options = {
   entryPoints: [path.join(root, 'src/main.js')],
