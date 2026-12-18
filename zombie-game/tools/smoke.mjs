@@ -1,5 +1,6 @@
 // End-to-end smoke test: loads the built game in headless Chromium and drives it with real input
-// events and the debug hooks (window.__game). Three passes, one browser at a time:
+// events and the debug hooks (window.__game). One session per interface language (--lang), and
+// in each session three passes, one browser at a time:
 //   desktop   title → start under the (emulated) pointer lock → the bot plays the waves
 //             fast-forwarded → Esc pause, settings, resume → death → game over → play again → quit
 //             → Enter starts the next run
@@ -12,7 +13,24 @@
 // The bot plays through the game's own input state, so a control counts as checked only where
 // a pass works it with a real key, button, wheel or touch event of its own.
 //
-//   node tools/smoke.mjs [--waves 3] [--timeout 420] [--scale 10] [--shots dir] [--no-fallback] [--no-mobile]
+// Every pass opens a browser of its own, set to the language of its session, so nothing a pass
+// stores (the language chosen in the settings among it) reaches the next, which a pass makes sure
+// of before anything else. On each screen it comes through, a pass also reads what the page says:
+// <html lang> and the title are the language's, the language switch has that language checked, a
+// few fixed controls read what the string tables have for them, no key shows in place of its
+// string, nothing reads what the tables have for another language, and on an English page nothing
+// is Chinese. Excepted are the few ornaments that are set in a language of their own and marked
+// with it, and those are held to what they are meant to read.
+// The English session also works the language switch of the settings panel: on the title (by a
+// click, and by a call from outside the panel), in the pause menu of the bot's run, and by tap on
+// the touch page.
+// The test holds no wording of either language. It finds a control by id or class, and the words
+// it expects are the entries of the string tables of this tree (src/lang), also when ZG_ROOT
+// points it at another build. A page built for one language (build.mjs --lang) does not follow the
+// browser: it passes in that language only, and a session in another says so and ends.
+//
+//   node tools/smoke.mjs [--lang zh|en|both] [--waves 3] [--timeout 420] [--scale 10] [--shots dir]
+//                        [--no-fallback] [--no-mobile]
 //
 // Nothing waits a fixed time for the game to get somewhere: every wait is on game state, on
 // animation frames or on the run's own clock, under a cap that only a hang reaches.
@@ -22,13 +40,16 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { openGame, realErrors, screenshot, watchPage } from './lib/browser.mjs';
+import { HTML_LANG, LANGUAGES, LANGUAGE_NAMES, stringTables } from '../src/i18n.js';
 
-const USAGE = 'usage: node tools/smoke.mjs [--waves n] [--timeout seconds] [--scale n] [--shots dir] [--no-fallback] [--no-mobile]';
+const EVERY_LANGUAGE = 'both';
+const USAGE = `usage: node tools/smoke.mjs [--lang ${[...LANGUAGES, EVERY_LANGUAGE].join('|')}] [--waves n] [--timeout seconds] [--scale n] [--shots dir] [--no-fallback] [--no-mobile]`;
 const args = process.argv.slice(2);
-const opt = { waves: 3, shots: null, timeout: 420, scale: 10, fallback: true, mobile: true };
+const opt = { lang: EVERY_LANGUAGE, waves: 3, shots: null, timeout: 420, scale: 10, fallback: true, mobile: true };
 for (let i = 0; i < args.length; i++) {
   const a = args[i];
   if (a === '--waves') opt.waves = Number(args[++i]);
+  else if (a === '--lang') opt.lang = args[++i];
   else if (a === '--shots') opt.shots = args[++i];
   else if (a === '--timeout') opt.timeout = Number(args[++i]);
   else if (a === '--scale') opt.scale = Number(args[++i]);
@@ -36,11 +57,19 @@ for (let i = 0; i < args.length; i++) {
   else if (a === '--no-mobile') opt.mobile = false;
   else { console.error(`unknown arg ${a}\n${USAGE}`); process.exit(2); }
 }
-if (!(Number.isInteger(opt.waves) && opt.waves >= 1) || !(opt.timeout > 0) || !(opt.scale > 0) || opt.shots === undefined) {
+if (!(Number.isInteger(opt.waves) && opt.waves >= 1) || !(opt.timeout > 0) || !(opt.scale > 0) || opt.shots === undefined
+    || !(opt.lang === EVERY_LANGUAGE || LANGUAGES.includes(opt.lang))) {
   console.error(USAGE);
   process.exit(2);
 }
 if (opt.shots) fs.mkdirSync(opt.shots, { recursive: true });
+// The language switch is worked in one session only, the English one, so that a run of one
+// language that leaves the switch alone (--lang zh) stays short. That session runs first, so that
+// the next starts in another language and would show at once a choice that outlived the browser
+// it was made in.
+const SWITCH_SESSION = 'en';
+const asked = opt.lang === EVERY_LANGUAGE ? LANGUAGES : [opt.lang];
+const sessionLanguages = [...asked.filter((lang) => lang === SWITCH_SESSION), ...asked.filter((lang) => lang !== SWITCH_SESSION)];
 
 const HANG_MS = 60000;      // cap on a wait that normally lasts a few frames; reaching it is a failure
 const BOOT_LOOK_MS = 100;   // pause between two looks for the game while the page starts up
@@ -49,16 +78,22 @@ const STALL_GAME_S = 150;   // the bot's run is given up after this much game ti
 const REACT_GAME_S = 1;     // game time a control gets to show its effect; the slowest, a grenade leaving the hand, takes 0.2 s
 const HOLD_GAME_S = 0.4;    // game time a movement key, the stick or the aim button is held for
 const MOVE_MIN_M = 0.5;     // the least that must carry the player; a walk from standing covers about 1.8 m in that time
-const WATCHDOG_S = opt.timeout + 300;
+const RELOAD_CLICKS = 5;    // clicks a gun in any state gets to fire: the slowest reload takes three of them, a second apart
+const WATCHDOG_S = (opt.timeout + 300) * sessionLanguages.length;
 
 const firstLine = (err) => String((err && err.message) || err).split('\n')[0];
 
 let failures = 0;
 let stage = 'starting';     // what the test is doing, for the report of a pass that throws or hangs
 let abandoned = false;      // the pass was given up on; a step of it that is still pending reports nothing more
+// The language being run: { lang, live, builtFor, checks, failed, seconds }. live: it works the
+// language switch; builtFor: the other language the page turned out to be built for (the rest of
+// the session is then left out).
+let session = null;
 function record(name, ok, detail = '') {
+  session.checks += 1;
   if (ok) console.log(`  ok   ${name}${detail ? ' — ' + detail : ''}`);
-  else { failures += 1; console.log(`  FAIL ${name}${detail ? ' — ' + detail : ''}`); }
+  else { failures += 1; session.failed += 1; console.log(`  FAIL ${name}${detail ? ' — ' + detail : ''}`); }
 }
 function check(name, ok, detail) {
   if (!abandoned) record(name, ok, detail);
@@ -264,17 +299,352 @@ async function shot(page, name) {
     d.renderEvery = 1; d.timeScale = Math.min(d.timeScale, 1); return s;
   });
   await frames(page, 3);
-  await screenshot(page, path.join(opt.shots, name + '.png'));
+  await screenshot(page, path.join(opt.shots, `${session.lang}-${name}.png`));
   await page.evaluate((s) => { const d = window.__game.debug; d.renderEvery = s.r; d.timeScale = s.t; }, saved);
 }
 
 const fmt = (v) => v.toFixed(3);
 
+// ---- what the page says ---------------------------------------------------------------------------
+const TABLES = stringTables();
+const KEYS = new Set(LANGUAGES.flatMap((lang) => Object.keys(TABLES[lang])));
+const TABLE_NAMES = [...new Set([...KEYS].map((key) => key.split('.')[0]))];
+// A key where its string should be, alone or inside a longer line: a table's name, a dot and more.
+const KEY_SHOWN = new RegExp(`(?:^|[^\\w.])(?:${TABLE_NAMES.join('|')})\\.\\w+`);
+// Chinese characters, and the punctuation and full-width forms that are set with them.
+const CHINESE = /[\p{Script=Han}\u3000-\u303f\uff00-\uffef]/u;
+const CHINESE_LANGUAGE = 'zh';
+const otherLanguage = (lang) => LANGUAGES.find((other) => other !== lang);
+// The page is read with every run of white space as one space. What it is held against is put the
+// same way: an entry of the tables may keep its words together with no-break spaces.
+const tidied = (text) => text.replace(/\s+/g, ' ').trim();
+const PARAMETER = /\{\w+\}/g;
+// Controls that read one entry of the tables each, whatever screen is up: [selector, key].
+const MENU_WORDING = [
+  ['#btn-start span', 'hud.menu.start'], ['#btn-resume span', 'hud.menu.resume'], ['#btn-again span', 'hud.menu.again'],
+  ['#btn-settings', 'hud.settings.title'], ['#btn-settings-back', 'hud.menu.back'], ['#btn-quit', 'hud.menu.quit'],
+  ['#set-language legend', 'hud.settings.language'],
+];
+// The spine of the menu names the screen that is up, or the open panel.
+const SPINE_WORDING = { title: 'common.title', settings: 'hud.settings.title', pause: 'hud.title.pause', gameover: 'hud.title.gameover' };
+// Touch buttons: [class, key of the name a screen reader is told, key of the word under the icon].
+const TOUCH_WORDING = [
+  ['tc-fire', 'game.touch.fire', 'game.touch.fire'], ['tc-jump', 'game.touch.jump', 'game.touch.jump'],
+  ['tc-reload', 'game.touch.reload', 'game.touch.reload'], ['tc-grenade', 'game.touch.grenade', 'game.touch.grenade'],
+  ['tc-swap', 'game.touch.swapName', 'game.touch.swap'], ['tc-pause', 'game.touch.pause', null],
+];
+// The hint of the free-cursor look where the lock was never held: its two lines.
+const HINT_WORDING = ['game.hint.unlocked', 'game.hint.edges'];
+
+const quote = (text) => (text === null ? 'nothing (no such element)' : JSON.stringify(text));
+const SHOWN_LENGTH = 60;
+const shortened = (text) => (text.length > SHOWN_LENGTH ? `${text.slice(0, SHOWN_LENGTH)}…` : text);
+
+/** The entry for `key` in `lang`: what the page shows where that entry stands by itself. */
+function wording(lang, key) {
+  const entry = TABLES[lang][key];
+  if (typeof entry !== 'string') throw new Error(`the string tables (src/lang) have no plain entry "${key}" for ${lang}`);
+  return entry;
+}
+
+/** The elements that must read an entry of the tables on `screen`, each with the words expected in `lang`. */
+function fixedWording(lang, screen, touch) {
+  const list = MENU_WORDING.map(([selector, key]) => ({ selector, attribute: null, expected: wording(lang, key) }));
+  if (SPINE_WORDING[screen]) list.push({ selector: '#menu-title', attribute: null, expected: wording(lang, SPINE_WORDING[screen]) });
+  if (touch) {
+    for (const [name, label, word] of TOUCH_WORDING) {
+      list.push({ selector: `#touch-root .${name}`, attribute: 'aria-label', expected: wording(lang, label) });
+      if (word) list.push({ selector: `#touch-root .${name} span`, attribute: null, expected: wording(lang, word) });
+    }
+  }
+  return list;
+}
+
+// What a page sets in a language of its own and marks with that language (a lang attribute): the
+// seal under the title, the line under the eyebrow, and the options of the language switch. These
+// are all there may be, each once: any other element with such a mark, and a second element that
+// passes for one of these, would be a way to pass off a missing translation.
+const optionOf = (lang) => `label[for="set-language-${lang}"]`;
+const ORNAMENT_SELECTORS = ['.seal', '.name-alt', ...LANGUAGES.map(optionOf)];
+
 /**
- * Open the game, run `body`, then report console errors. Whatever happens (a step throws, the
- * page stops answering), the browser and the server are closed before the next pass.
+ * The ornaments as a page in `lang` has them, in the order of ORNAMENT_SELECTORS: the language
+ * each is marked as and what it reads, so that no other words can hide inside one. The seal is
+ * Chinese on every page; it is a picture made of two characters and in no table, so it must hold
+ * nothing but its text and be hidden from a screen reader. The line under the eyebrow is the
+ * game's name in the other language, in capitals where that language has them. An option of the
+ * switch is its language's own name.
  */
-async function runPass(label, openOptions, body) {
+function ornaments(lang) {
+  const other = otherLanguage(lang);
+  const expected = [
+    { lang: CHINESE_LANGUAGE, picture: true },
+    { lang: other, reads: wording(other, 'common.title'), anyCase: true },
+    ...LANGUAGES.map((own) => ({ lang: own, reads: LANGUAGE_NAMES[own] })),
+  ];
+  return expected.map((ornament, i) => ({ selector: ORNAMENT_SELECTORS[i], ...ornament }));
+}
+
+/**
+ * What a page in `lang` must not read anywhere: the wording another language has for an entry.
+ * One rule per entry of the other languages that is a string: a pattern for the whole of it, a
+ * parameter standing for any text. Left out are an entry that is the same in `lang`, one that is
+ * nothing but parameters, and one that some entry of `lang` reads like (the page may then say it).
+ */
+function foreignWording(lang) {
+  const own = Object.values(TABLES[lang]).filter((entry) => typeof entry === 'string').map(tidied);
+  const rules = [];
+  for (const other of LANGUAGES) {
+    if (other === lang) continue;
+    for (const [key, entry] of Object.entries(TABLES[other])) {
+      if (typeof entry !== 'string' || entry === TABLES[lang][key] || !tidied(entry.replace(PARAMETER, ''))) continue;
+      const fixed = tidied(entry).split(PARAMETER).map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+      const pattern = new RegExp(`^${fixed.join('.+')}$`, 'u');
+      if (!own.some((words) => pattern.test(words))) rules.push({ pattern, key, lang: other });
+    }
+  }
+  return rules;
+}
+
+// An entry the checks need and the tables do not have is named now, not by a pass that stops halfway.
+const ORNAMENTS = {};
+const FOREIGN_WORDING = {};
+try {
+  for (const lang of LANGUAGES) {
+    for (const screen of Object.keys(SPINE_WORDING)) fixedWording(lang, screen, true);
+    for (const key of HINT_WORDING) wording(lang, key);
+    ORNAMENTS[lang] = ornaments(lang);
+    FOREIGN_WORDING[lang] = foreignWording(lang);
+  }
+} catch (err) {
+  console.error(firstLine(err));
+  process.exit(1);
+}
+
+/**
+ * What the page says, for the checks on its language. Text that is not on screen now is read as
+ * well: a plate that is hidden holds what it will show.
+ *   texts   every text node from <body> down and every aria-label, title and placeholder, in
+ *           document order, each with the element it belongs to
+ *   lines   what an element says as a whole where that is more than one piece of text: the game
+ *           sets a line with a number in it as words around an element for the number, and
+ *           another as one element per phrase. The words of an ornament inside are not part of
+ *           the line, and an element that only wraps a line is not another one.
+ *   ornaments  for each of ORNAMENT_SELECTORS, the elements that match it, marked or not
+ *   marks   the other elements that carry a lang attribute, <body> among them
+ * A text and a line name the ornament they are in by its place in ORNAMENT_SELECTORS (-1: none):
+ * the nearest element around them that carries a lang mark, where that is an ornament. Also what
+ * each of the `wanted` elements reads, which options of the language switch are checked, and
+ * where the settings panel and the focus are.
+ */
+const readPage = (page, wanted) => page.evaluate(([list, ornamentSelectors]) => {
+  const tidy = (text) => text.replace(/\s+/g, ' ').trim();
+  const named = (el) => `<${el.tagName.toLowerCase()}${el.id ? '#' + el.id : ''}${el.classList.length ? '.' + Array.from(el.classList).join('.') : ''}>`;
+  const ornamentItself = (el) => ornamentSelectors.findIndex((selector) => el.matches(selector));
+  const ornamentAround = (el) => {
+    const mark = el.closest('[lang]');
+    return mark && mark !== document.documentElement ? ornamentItself(mark) : -1;
+  };
+  const texts = [];
+  const lines = [];
+  const marks = [];
+  const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT);
+  // The walk begins at <body> itself: a mark or a label on it counts like one further in.
+  for (let node = walker.currentNode; node; node = walker.nextNode()) {
+    if (node.nodeType === Node.TEXT_NODE) {
+      const el = node.parentElement;
+      const text = tidy(node.nodeValue);
+      if (text && !el.closest('script, style')) texts.push({ text, where: named(el), ornament: ornamentAround(el) });
+      continue;
+    }
+    for (const attribute of ['aria-label', 'title', 'placeholder']) {
+      const text = tidy(node.getAttribute(attribute) || '');
+      if (text) texts.push({ text, where: `${attribute} of ${named(node)}`, ornament: ornamentAround(node) });
+    }
+    if (node.hasAttribute('lang') && ornamentItself(node) < 0) {
+      marks.push({ where: named(node), lang: node.getAttribute('lang'), text: tidy(node.textContent) });
+    }
+  }
+  const ornaments = ornamentSelectors.map((selector) => Array.from(document.querySelectorAll(selector), (el) => ({
+    where: named(el), lang: el.getAttribute('lang'), text: tidy(el.textContent),
+    hidden: el.getAttribute('aria-hidden') === 'true', plain: el.childElementCount === 0,
+  })));
+  const whole = (el) => {
+    let text = '';
+    let pieces = 0;
+    let most = 0;       // the pieces of the child that holds the most of them
+    for (const child of el.childNodes) {
+      if (child.nodeType === Node.TEXT_NODE) {
+        text += child.nodeValue;
+        if (child.nodeValue.trim()) pieces += 1;
+      } else if (child.nodeType === Node.ELEMENT_NODE && !child.matches('script, style')) {
+        const inner = whole(child);
+        if (ornamentItself(child) < 0) {
+          text += inner.text;
+          pieces += inner.pieces;
+          most = Math.max(most, inner.pieces);
+        }
+      }
+    }
+    if (pieces > 1 && pieces > most) lines.push({ text: tidy(text), where: named(el), ornament: ornamentAround(el) });
+    return { text, pieces };
+  };
+  whole(document.body);
+  const menu = document.querySelector('#menu');
+  const active = document.activeElement;
+  return {
+    htmlLang: document.documentElement.lang,
+    title: document.title,
+    lang: window.__game.i18n.getLanguage(),
+    texts,
+    lines,
+    ornaments,
+    marks,
+    fixed: list.map(({ selector, attribute }) => {
+      const el = document.querySelector(selector);
+      return el ? tidy(attribute ? el.getAttribute(attribute) || '' : el.textContent) : null;
+    }),
+    checked: Array.from(document.querySelectorAll('input[name="set-language"]:checked'), (el) => el.value),
+    view: menu ? menu.dataset.view : '',
+    focus: active && active !== document.body ? active.id || named(active) : '',
+  };
+}, [wanted, ORNAMENT_SELECTORS]);
+
+/** What is wrong with a page read by readPage() that should be in `lang`: one line per fault. */
+function wordingFaults(seen, lang, wanted) {
+  const faults = [];
+  const expect = (what, found, expected) => {
+    if (found !== expected) faults.push(`${what} is ${quote(found)}, expected ${quote(expected)}`);
+  };
+  expect('the language in use', seen.lang, lang);
+  expect('<html lang>', seen.htmlLang, HTML_LANG[lang]);
+  expect('document.title', seen.title, wording(lang, 'common.title'));
+  wanted.forEach(({ selector, attribute, expected }, i) => {
+    expect(attribute ? `${attribute} of ${selector}` : selector, seen.fixed[i], expected);
+  });
+  if (seen.checked.length !== 1 || seen.checked[0] !== lang) {
+    faults.push(`the language switch has ${seen.checked.length ? seen.checked.join(' and ') : 'no option'} checked, expected ${lang}`);
+  }
+  for (const { text, where } of seen.texts) {
+    if (KEYS.has(text) || KEY_SHOWN.test(text)) faults.push(`a key in place of its string: ${quote(text)}, ${where}`);
+  }
+
+  // Every text in the language it is meant to be in: its ornament's, or else the page's.
+  const set = ORNAMENTS[lang];
+  const languageOf = (item) => (item.ornament < 0 ? lang : set[item.ornament].lang);
+  const chineseBarred = (item) => lang !== CHINESE_LANGUAGE && languageOf(item) !== CHINESE_LANGUAGE && CHINESE.test(item.text);
+  for (const item of seen.texts) {
+    if (chineseBarred(item)) faults.push(`Chinese outside the marked ornaments: ${quote(item.text)}, ${item.where}`);
+  }
+  // Chinese that has just been named is not named again as the wording of an entry. Neither is a
+  // line around a text or a line that has been: read from its first word it can match as well,
+  // and it says nothing new. The lines come innermost first.
+  const told = [];
+  const judge = (item) => {
+    if (languageOf(item) !== lang || chineseBarred(item)) return;
+    const rule = FOREIGN_WORDING[lang].find(({ pattern }) => pattern.test(item.text));
+    if (!rule) return;
+    told.push(item.text);
+    faults.push(`the ${rule.lang} wording of ${rule.key}: ${quote(shortened(item.text))}, ${item.where}`);
+  };
+  seen.texts.forEach(judge);
+  for (const line of seen.lines) {
+    if (!told.some((inner) => line.text.includes(inner))) judge(line);
+  }
+
+  set.forEach((ornament, i) => {
+    const found = seen.ornaments[i];
+    if (found.length !== 1) faults.push(`${found.length} elements match ${ornament.selector}, expected 1`);
+    for (const el of found) {
+      if (el.lang === null) faults.push(`the ornament ${el.where} has no lang mark, expected "${HTML_LANG[ornament.lang]}"`);
+      else expect(`the lang mark of ${el.where}`, el.lang, HTML_LANG[ornament.lang]);
+      if (ornament.reads !== undefined) {
+        const [reads, expected] = [el.text, tidied(ornament.reads)].map((text) => (ornament.anyCase ? text.toLowerCase() : text));
+        if (reads !== expected) faults.push(`the ornament ${el.where} reads ${quote(el.text)}, expected ${quote(tidied(ornament.reads))}${ornament.anyCase ? ' in any case' : ''}`);
+      }
+      if (ornament.picture && !el.plain) faults.push(`the ornament ${el.where} holds elements, expected its text alone`);
+      if (ornament.picture && !el.hidden) faults.push(`the ornament ${el.where} is not hidden from a screen reader (aria-hidden)`);
+    }
+  });
+  for (const mark of seen.marks) {
+    faults.push(`marked lang="${mark.lang}" and none of the ${set.length} ornaments: ${mark.where} ${quote(shortened(mark.text))}`);
+  }
+  return faults;
+}
+
+const SHOWN_FAULTS = 4;
+const listed = (faults) => faults.slice(0, SHOWN_FAULTS).join(' | ') + (faults.length > SHOWN_FAULTS ? ` | … ${faults.length - SHOWN_FAULTS} more` : '');
+
+/** The [i18n] lines the console has got since the last look: a key the tables do not have, a listener that threw. */
+function reportedByI18n(pass) {
+  const lines = pass.errors.slice(pass.heard).filter((line) => line.includes('[i18n]'));
+  pass.heard = pass.errors.length;
+  return lines.map((line) => `console: ${line}`);
+}
+
+/** One check: the page as it stands on `screen` is in `lang` (the session's own, unless it was just switched). */
+async function checkWording(page, pass, screen, lang = session.lang) {
+  const wanted = fixedWording(lang, screen, pass.touch);
+  const seen = await readPage(page, wanted);
+  const faults = wordingFaults(seen, lang, wanted).concat(reportedByI18n(pass));
+  check(`${screen}: the page is in ${lang}`, faults.length === 0,
+    faults.length ? listed(faults) : `${seen.texts.length} texts and ${seen.lines.length} lines read, ${wanted.length} elements held to their entries`);
+}
+
+// How the language is switched with the settings panel open. A player presses the option, and the
+// focus is on it afterwards. Any other part of the game, or a tool, calls setLanguage(), and the
+// panel follows without the focus moving (such a call is not the player's choice and is not kept).
+const BY_CLICK = { what: 'a click on the switch', choose: (page, lang) => page.click(optionOf(lang)), focusMoves: true };
+const BY_TAP = { what: 'a tap on the switch', choose: (page, lang) => page.tap(optionOf(lang)), focusMoves: true };
+const BY_CALL = {
+  what: 'a call of setLanguage()',
+  choose: (page, lang) => page.evaluate((to) => { window.__game.i18n.setLanguage(to, { remember: false }); }, lang),
+  focusMoves: false,
+};
+
+/**
+ * The language of the page switched to the other one and back, in the way `by`, with the settings
+ * panel open. After each switch the panel is still open, the focus is where that way leaves it,
+ * the switch shows the language as the checked option and everything the page says is in that
+ * language; after the second the page reads word for word as it did before the first.
+ */
+async function switchLanguageAndBack(page, pass, where, by) {
+  const own = session.lang;
+  const other = otherLanguage(own);
+  const first = await readPage(page, []);
+  let last = first;
+  for (const lang of [other, own]) {
+    stage = `${where}: switching to ${lang}`;
+    await by.choose(page, lang);
+    await frames(page);
+    const wanted = fixedWording(lang, 'settings', pass.touch);
+    last = await readPage(page, wanted);
+    const faults = wordingFaults(last, lang, wanted).concat(reportedByI18n(pass));
+    if (last.view !== 'settings' || !(await visible(page, '#set-language'))) faults.push(`the settings panel is not open any more (the menu shows "${last.view}")`);
+    if (by.focusMoves && last.focus !== `set-language-${lang}`) faults.push(`the focus is on ${last.focus || 'nothing'}, expected the chosen option #set-language-${lang}`);
+    if (!by.focusMoves && last.focus !== first.focus) faults.push(`the focus is on ${last.focus || 'nothing'}, and was on ${first.focus || 'nothing'}`);
+    check(`${where}: ${by.what} puts the page in ${lang}, the panel stays open, the focus ${by.focusMoves ? 'is on the choice' : 'stays where it was'}`,
+      faults.length === 0, faults.length ? listed(faults) : `${last.texts.length} texts and ${last.lines.length} lines read`);
+  }
+  const was = first.texts;
+  const now = last.texts;
+  const at = was.findIndex((item, i) => !now[i] || now[i].text !== item.text);
+  let differs = '';
+  if (at >= 0) differs = `text ${at + 1} of ${was.length} was ${quote(was[at].text)}, ${was[at].where}, and ${now[at] ? `is now ${quote(now[at].text)}` : 'is gone'}`;
+  else if (now.length > was.length) differs = `${now.length - was.length} more text(s) than before, the first ${quote(now[was.length].text)}, ${now[was.length].where}`;
+  else if (last.title !== first.title) differs = `document.title was ${quote(first.title)} and is now ${quote(last.title)}`;
+  else if (last.htmlLang !== first.htmlLang) differs = `<html lang> was ${quote(first.htmlLang)} and is now ${quote(last.htmlLang)}`;
+  check(`${where}: switching back gives the first wording again`, !differs, differs || `${was.length} texts, word for word`);
+}
+
+/**
+ * Open the game in a browser of the session's language, run `body`, then report console errors.
+ * Whatever happens (a step throws, the page stops answering), the browser and the server are
+ * closed before the next pass. `body` gets the page and what the checks on its wording need:
+ * the error lines so far, whether it is the touch page, and how many of the lines were looked at.
+ */
+async function runPass(name, openOptions, body) {
+  const label = `${name}, ${session.lang}`;
   console.log(label);
   stage = `${label}: opening the page`;
   const startedAt = Date.now();
@@ -282,10 +652,10 @@ async function runPass(label, openOptions, body) {
   let watch = null;
   abandoned = false;
   try {
-    s = await openGame(openOptions);
+    s = await openGame({ ...openOptions, lang: session.lang });
     s.page.setDefaultTimeout(HANG_MS);
     watch = watchPage(s.page, HANG_MS);
-    await Promise.race([body(s.page, s.errors), watch.hung]);
+    await Promise.race([body(s.page, { errors: s.errors, touch: openOptions.mobile === true, heard: 0 }), watch.hung]);
   } catch (err) {
     abandoned = true;
     record(`${label}: ran to the end`, false, `stopped at "${stage}": ${firstLine(err)}`);
@@ -309,7 +679,7 @@ async function runPass(label, openOptions, body) {
  * second for one in software GL. A poll that must fit several answers inside a short cap of its
  * own, so as to get back to the error list, can miss a game that is there every time it tries.
  */
-async function boot(page, errors) {
+async function boot(page, { errors }) {
   stage = 'booting';
   const isUp = () => !!window.__game;
   let giveUpAt = Date.now() + HANG_MS;
@@ -325,19 +695,46 @@ async function boot(page, errors) {
   }
   check('game booted', booted, booted ? '' : realErrors(errors)[0] || `no window.__game after ${HANG_MS / 1000} s`);
   if (!booted) return false;
+  // The game stores only what a player chooses or scores, so a new browser holds nothing yet and
+  // its language decides. An entry here means that an earlier pass has reached this one, the
+  // language it chose among what it stored; another language, that or a browser not followed.
+  const begun = await page.evaluate(() => ({
+    stored: Object.keys(window.localStorage), lang: window.__game.i18n.getLanguage(), pageDefault: document.documentElement.dataset.lang || '',
+  }));
+  check('nothing is stored when the pass begins', begun.stored.length === 0, begun.stored.length ? `found ${begun.stored.join(', ')}` : '');
+  // A page built for one language starts in it whatever the browser asks for. Every check of
+  // this session would then fail for that one reason: it is said once, and the session ends.
+  if (begun.pageDefault && begun.lang !== session.lang) {
+    session.builtFor = begun.lang;
+    check(`this page is built for ${begun.lang}: test it with --lang ${begun.lang}`, false,
+      `<html data-lang="${begun.pageDefault}">, so it does not follow the browser, which asks for ${session.lang}`);
+    return false;
+  }
+  check(`the page comes up in the language of its browser, ${session.lang}`, begun.lang === session.lang, begun.lang === session.lang ? '' : `it came up in ${begun.lang}`);
   await page.evaluate(() => window.__game.ctx.events.emit('ui:setting', { key: 'quality', value: 'low' }));
   await installProbe(page);
   await frames(page);
   return true;
 }
 
-async function desktopPass(page, errors) {
-  if (!(await boot(page, errors))) return;
+async function desktopPass(page, pass) {
+  if (!(await boot(page, pass))) return;
   stage = 'title screen';
   let st = await snap(page);
   check('title screen is the first mode', st.mode === 'menu', `mode=${st.mode}`);
   check('start button visible', await visible(page, '#btn-start'));
+  await checkWording(page, pass, 'title');
   await shot(page, 'desktop-title');
+
+  if (session.live) {
+    stage = 'title: the settings panel';
+    await page.click('#btn-settings');
+    check('title: the settings panel opens', await visible(page, '#set-language') && !(await visible(page, '#btn-start')));
+    await switchLanguageAndBack(page, pass, 'title', BY_CLICK);
+    await switchLanguageAndBack(page, pass, 'title, from outside', BY_CALL);
+    await page.click('#btn-settings-back');
+    check('title: the settings panel closes', !(await visible(page, '#set-language')) && await visible(page, '#btn-start'));
+  }
 
   stage = 'starting a run';
   await page.click('#btn-start');
@@ -360,6 +757,7 @@ async function desktopPass(page, errors) {
     turn = (await snap(page)).turned - before;
   }
   check('moving the mouse right turns the view right under the lock', turn < -0.02, `yaw ${fmt(turn)} rad`);
+  await checkWording(page, pass, 'play');
   await shot(page, 'desktop-start');
 
   // --- fast-forward with the bot ---------------------------------------------------------
@@ -398,6 +796,8 @@ async function desktopPass(page, errors) {
   // The crate is reported when it lands, a moment of game time after the wave was cleared.
   const crate = st.cleared > 0 && await until(page, () => window.__smoke.crates > 0);
   check('a supply crate landed after a cleared wave', crate, st.cleared > 0 ? '' : 'no wave was cleared');
+  // The plates now hold what a fight leaves in them: counts, notices of loot and drops, a banner.
+  await checkWording(page, pass, 'play after the waves');
   await shot(page, 'desktop-after-waves');
 
   // --- pause / resume --------------------------------------------------------------------
@@ -408,6 +808,7 @@ async function desktopPass(page, errors) {
   st = await snap(page);
   check('Esc releases the pointer lock and pauses', st.mode === 'paused' && !st.locked && !st.lockHeld, `mode=${st.mode} locked=${st.locked}`);
   check('resume button visible while paused', await visible(page, '#btn-resume'));
+  await checkWording(page, pass, 'pause');
   await shot(page, 'desktop-pause');
   await frames(page, 3);
   check('time stands still while paused', (await snap(page)).time === st.time);
@@ -415,7 +816,13 @@ async function desktopPass(page, errors) {
   stage = 'settings panel';
   await page.click('#btn-settings');
   check('settings panel opens', await visible(page, '#set-volume') && !(await visible(page, '#btn-resume')));
+  await checkWording(page, pass, 'settings');
   await shot(page, 'desktop-settings');
+  if (session.live) {
+    await switchLanguageAndBack(page, pass, 'pause', BY_CLICK);
+    stage = 'settings panel';
+    check('time stands still while the language is switched', (await snap(page)).time === st.time);
+  }
   await page.click('#btn-settings-back');
   check('settings panel closes', !(await visible(page, '#set-volume')) && await visible(page, '#btn-resume'));
 
@@ -425,6 +832,31 @@ async function desktopPass(page, errors) {
   st = await snap(page);
   check('resume button resumes', st.mode === 'playing' && running, `mode=${st.mode}`);
   check('the pointer lock is held again after resuming', st.locked && st.lockHeld && st.look === 'pointerlock', `look=${st.look} locked=${st.locked}`);
+
+  if (session.live) {
+    // The run the language was switched in goes on as a run: its player walks and its gun fires.
+    // The bot may have left the player against a wall and the gun empty or half way through a
+    // reload, so the walk is from where every run starts and the gun gets the clicks a reload takes.
+    stage = 'playing on after the switch';
+    await page.evaluate(() => {
+      const { player, world } = window.__game.ctx;
+      player.pos.set(world.playerStart.x, 0, world.playerStart.z);
+      player.yaw = world.playerStart.yaw;
+    });
+    await page.keyboard.down('KeyW');
+    const went = await walkOver(page, HOLD_GAME_S);
+    await page.keyboard.up('KeyW');
+    check('after the switch in the pause menu W still walks ahead', went.ahead > MOVE_MIN_M, `${went.ahead.toFixed(2)} m ahead, ${went.right.toFixed(2)} m to the right`);
+    const { width, height } = page.viewportSize();
+    let clicks = 0;
+    let shots = 0;
+    while (shots === 0 && clicks < RELOAD_CLICKS) {
+      clicks += 1;
+      shots = await eventsAfter(page, 'weapon:fire', () => page.mouse.click(width / 2, height / 2));
+    }
+    check('after the switch in the pause menu a click still fires', shots > 0, `weapon:fire x${shots} after ${clicks} click(s)`);
+    await checkWording(page, pass, 'play after the switch');
+  }
 
   // --- cover from a blast ------------------------------------------------------------------
   // In one call, so that no frame passes: the same blast at the same distance, once with a container
@@ -471,6 +903,7 @@ async function desktopPass(page, errors) {
   st = await snap(page);
   check('game over releases the pointer lock', !st.locked && !st.lockHeld);
   check('play-again button visible', await visible(page, '#btn-again'));
+  await checkWording(page, pass, 'gameover');
   await shot(page, 'desktop-gameover');
   stage = 'playing again';
   await page.click('#btn-again');
@@ -496,8 +929,8 @@ async function desktopPass(page, errors) {
   check('Enter on the title starts a run', st.mode === 'playing' && st.locked, `mode=${st.mode} locked=${st.locked}`);
 }
 
-async function fallbackPass(page, errors) {
-  if (!(await boot(page, errors))) return;
+async function fallbackPass(page, pass) {
+  if (!(await boot(page, pass))) return;
   const { width, height } = page.viewportSize();
   const cx = Math.round(width / 2);
   const cy = Math.round(height / 2);
@@ -511,7 +944,11 @@ async function fallbackPass(page, errors) {
   check('a run starts although the lock is refused', st.mode === 'playing', `mode=${st.mode}`);
   check('look mode is the free-cursor fallback', st.look === 'fallback' && !st.locked && !st.lockHeld, `look=${st.look} locked=${st.locked}`);
   const hint = await page.evaluate(() => window.__smoke.hint);
-  check('a hint explains the free-cursor look', hint.trim().length > 0, hint.replace(/\s+/g, ' '));
+  const hintLines = HINT_WORDING.map((key) => wording(session.lang, key));
+  const hintRight = hint === hintLines.join('\n');
+  check('a hint explains the free-cursor look', hintRight,
+    hintRight ? hint.replace(/\s+/g, ' ') : `it reads ${quote(hint)}, expected ${quote(hintLines.join('\n'))}`);
+  await checkWording(page, pass, 'play');
 
   stage = 'free-cursor mouse look';
   await page.mouse.move(cx, cy);
@@ -623,6 +1060,7 @@ async function fallbackPass(page, errors) {
   await page.keyboard.press('KeyP');
   check('P pauses', await untilMode(page, 'paused'));
   check('resume button visible while paused', await visible(page, '#btn-resume'));
+  await checkWording(page, pass, 'pause');
   await page.keyboard.press('KeyP');
   await untilMode(page, 'playing');
   await frames(page, 3);
@@ -648,8 +1086,8 @@ async function fallbackPass(page, errors) {
   await shot(page, 'fallback-play');
 }
 
-async function mobilePass(page, errors) {
-  if (!(await boot(page, errors))) return;
+async function mobilePass(page, pass) {
+  if (!(await boot(page, pass))) return;
   const controlsShown = () => page.evaluate(() => Array.from(document.querySelectorAll('#touch-root *')).filter((el) => {
     const r = el.getBoundingClientRect();
     return r.width > 0 && r.height > 0;
@@ -658,6 +1096,7 @@ async function mobilePass(page, errors) {
   let st = await snap(page);
   check('touch detected', st.look === 'touch' && await page.evaluate(() => window.__game.ctx.isTouch === true), `look=${st.look}`);
   check('no touch controls on the title screen', (await controlsShown()) === 0);
+  await checkWording(page, pass, 'title');
   await shot(page, 'mobile-title');
 
   stage = 'starting a run';
@@ -668,10 +1107,11 @@ async function mobilePass(page, errors) {
   check('tap on start begins a run', st.mode === 'playing', `mode=${st.mode}`);
   const shown = await controlsShown();
   check('touch controls shown during play', shown > 0, `${shown} element(s) on screen in #touch-root`);
+  await checkWording(page, pass, 'play');
 
   const cdp = await page.context().newCDPSession(page);
   const touch = (type, x, y) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: type === 'touchEnd' ? [] : [{ x, y, id: 1 }] });
-  const tap = (label) => page.tap(`#touch-root [aria-label="${label}"]`);
+  const tap = (role) => page.tap(`#touch-root .tc-${role}`);
 
   stage = 'look drag';
   const spot = await touchSpot(page, [0.62, 0.7, 0.55], [0.4, 0.3, 0.5]);
@@ -703,35 +1143,48 @@ async function mobilePass(page, errors) {
   stage = 'fire button';
   await gunRaised(page);
   const before = await snap(page);
-  await tap('开火');
+  await tap('fire');
   const fired = await until(page, (n) => (window.__smoke.events['weapon:fire'] || 0) > n, before.fires);
   check('a tap on the fire button fires', fired, `shots ${before.shots} → ${(await snap(page)).shots}`);
 
   stage = 'jump, reload, grenade and weapon buttons';
-  let came = await eventsAfter(page, 'player:jump', () => tap('跳跃'));
+  let came = await eventsAfter(page, 'player:jump', () => tap('jump'));
   check('the jump button jumps', came === 1, `player:jump x${came}`);
   // The shot above left the magazine one round short.
-  came = await eventsAfter(page, 'weapon:reload', () => tap('换弹'));
+  came = await eventsAfter(page, 'weapon:reload', () => tap('reload'));
   check('the reload button reloads', came === 1, `weapon:reload x${came}, magazine at ${(await snap(page)).mag}`);
   const slots = await fullKit(page);
-  came = await eventsAfter(page, 'grenade:throw', () => tap('手雷'));
+  came = await eventsAfter(page, 'grenade:throw', () => tap('grenade'));
   check('the grenade button throws a grenade', came === 1, `grenade:throw x${came}`);
   await weaponUp(page);
   const held = (await snap(page)).weapon;
-  came = await eventsAfter(page, 'weapon:switch', () => tap('切换武器'));
+  came = await eventsAfter(page, 'weapon:switch', () => tap('swap'));
   st = await snap(page);
   check('the weapon button takes the next weapon', came === 1 && st.weapon === slots[(slots.indexOf(held) + 1) % slots.length],
     `weapon:switch x${came}, ${held} → ${st.weapon}`);
 
   stage = 'pause button';
-  await tap('暂停');
+  await tap('pause');
   check('the pause button pauses', await untilMode(page, 'paused'));
   check('touch controls hidden while paused', (await controlsShown()) === 0);
+  await checkWording(page, pass, 'pause');
+  if (session.live) {
+    // The buttons are not on screen behind the menu, but they are the ones that come back: their
+    // names and words are read with the rest of the page after each choice.
+    stage = 'pause: the settings panel';
+    await page.tap('#btn-settings');
+    check('pause: a tap opens the settings panel', await visible(page, '#set-language') && !(await visible(page, '#btn-resume')));
+    await switchLanguageAndBack(page, pass, 'pause', BY_TAP);
+    await page.tap('#btn-settings-back');
+    check('pause: a tap closes the settings panel', !(await visible(page, '#set-language')) && await visible(page, '#btn-resume'));
+    stage = 'pause button';
+  }
   await page.tap('#btn-resume');
   await untilMode(page, 'playing');
   await frames(page, 3);
   st = await snap(page);
   check('tap on resume resumes', st.mode === 'playing' && (await controlsShown()) > 0, `mode=${st.mode}`);
+  if (session.live) await checkWording(page, pass, 'play after the switch');
 
   stage = 'touch fight';
   await page.evaluate((scale) => {
@@ -748,9 +1201,20 @@ async function mobilePass(page, errors) {
   check('run still going on touch', st.mode === 'playing' && st.alive, `mode=${st.mode}`);
 }
 
-await runPass('desktop 1280x720', { width: 1280, height: 720 }, desktopPass);
-if (opt.fallback) await runPass('fallback look 960x540', { width: 960, height: 540, pointerLock: 'deny' }, fallbackPass);
-if (opt.mobile) await runPass('touch 844x390', { mobile: true }, mobilePass);
+const passes = [['desktop 1280x720', { width: 1280, height: 720 }, desktopPass]];
+if (opt.fallback) passes.push(['fallback look 960x540', { width: 960, height: 540, pointerLock: 'deny' }, fallbackPass]);
+if (opt.mobile) passes.push(['touch 844x390', { mobile: true }, mobilePass]);
+const sessions = sessionLanguages.map((lang) => ({ lang, live: lang === SWITCH_SESSION, builtFor: null, checks: 0, failed: 0, seconds: 0 }));
+for (session of sessions) {
+  const startedAt = Date.now();
+  for (const [name, openOptions, body] of passes) {
+    if (session.builtFor) console.log(`${name}, ${session.lang}: left out, the page is built for ${session.builtFor}`);
+    else await runPass(name, openOptions, body);
+  }
+  session.seconds = Math.round((Date.now() - startedAt) / 1000);
+}
 clearTimeout(watchdog);
+console.log('');
+for (const { lang, checks, failed, seconds } of sessions) console.log(`${lang}: ${checks} checks, ${failed} failed, ${seconds} s`);
 console.log(failures ? `\n${failures} check(s) failed` : '\nall checks passed');
 process.exit(failures ? 1 : 0);

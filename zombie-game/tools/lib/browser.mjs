@@ -76,7 +76,8 @@ export const realErrors = (lines) => lines.filter((line) => !NOT_DEFECTS.some((r
 // web fonts alone. A font host that never answers would otherwise keep `load` from firing and
 // every screenshot from being taken.
 const FONT_WAIT_MS = 5000;
-const BROWSER_LOCALES = { zh: 'zh-CN', en: 'en-US' };   // openPage's `lang` → the browser's language
+/** openPage's `lang` → the browser's language: one entry per language of the game (LANGUAGES in src/i18n.js). */
+export const BROWSER_LOCALES = { zh: 'zh-CN', en: 'en-US' };
 
 /**
  * Open a URL and collect console output. If anything fails on the way, the browser is closed
