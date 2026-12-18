@@ -119,7 +119,7 @@ export const STRINGS = {
   },
   en: {
     'hud.title.pause': 'Paused',
-    'hud.title.gameover': 'You fell',
+    'hud.title.gameover': 'Overrun',
     'hud.menu.eyebrow': 'FPS · Wave survival',
     'hud.menu.pitch1': 'A dead station under the moon. You, alone.',
     'hud.menu.pitch2': 'Every wave hits harder. How many can you hold?',

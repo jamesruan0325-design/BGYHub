@@ -4,6 +4,38 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
 <title>尸潮之夜</title>
+<!-- The language of the page until the game has loaded. dist/game.js decides it (detect() in src/i18n.js), and it
+     is most of a megabyte: this script asks the same sources in the same order and gives the root element its
+     lang, which the loading line and the stylesheet follow, and the document its title, before the first paint.
+     test/page-head.test.js holds the two to the same answer. -->
+<script>
+(function () {
+  var root = document.documentElement;
+  var preset = null;
+  var lang = null;
+  var list;
+  var i;
+  function known(value) { return value === 'zh' || value === 'en' ? value : null; }
+  function fromTag(tag) { return typeof tag === 'string' ? known(tag.trim().toLowerCase().split(/[-_]/)[0]) : null; }
+  // Every source may be missing or refuse (storage in a sandboxed frame): the next one is asked.
+  try { preset = fromTag(root.getAttribute('data-lang')); } catch (e) { /* no default of the page */ }
+  try { lang = fromTag(new URLSearchParams(location.search).get('lang')); } catch (e) { /* no address to read */ }
+  if (!lang) {
+    // The choice is stored as JSON; a page with a default keeps its own, apart from other pages.
+    try { lang = known(JSON.parse(localStorage.getItem('zombie-night:language' + (preset ? ':' + preset : '')))); } catch (e) { /* none */ }
+  }
+  if (!lang) lang = preset;
+  if (!lang) {
+    try {
+      list = navigator.languages && navigator.languages.length ? navigator.languages : [navigator.language];
+      for (i = 0; i < list.length && !lang; i++) lang = fromTag(list[i]);
+    } catch (e) { /* no list */ }
+  }
+  if (!lang) lang = 'en';
+  root.lang = lang === 'zh' ? 'zh-CN' : 'en';
+  document.title = lang === 'zh' ? '尸潮之夜' : 'Night of the Horde';
+})();
+</script>
 <meta name="claude:search" content="尸潮之夜是一款在浏览器里直接游玩的第一人称 3D 打僵尸波次生存射击游戏，也可以叫打僵尸 3D 射击游戏或 zombie survival FPS。玩家独自守在月光下的废弃加油站，用手枪、霰弹枪、突击步枪和手雷挡住一波强过一波的尸潮和尸王，争取更高的分数和波次。画面是冷色月夜、钠灯暖光和浓雾，界面像做旧的应急告示牌，支持键盘鼠标和触屏。">
 <!-- Web fonts are optional polish. The sheet is parked on media="print" so a slow or blocked font host can
      never delay the game; src/hud.js switches it to "all" once it has arrived. Every face has a system fallback. -->
@@ -1155,9 +1187,21 @@ html:lang(en) :is(.pitch, .sub, .best, .report-best, .tally, .toast-body, .keys 
 html:lang(en) .score-label { margin-right: -.14em; }
 html:lang(en) .pitch { line-height: 1.5; }
 html:lang(en) #hud-wave-unit { text-transform: none; }   /* the unit of the countdown: "s" */
+/* While a wave runs the plate counts what is left of it, and beside a radar "LEFT 148" reads as a direction: the
+   number goes first, "148 LEFT". The unit is empty exactly then (src/hud.js fills it for a countdown only, whose
+   label stays in front: "NEXT WAVE 4 s"); it changes places with the label, so the gaps of the line stay where
+   they were and the plate keeps its size. */
+html:lang(en) .wave-left:has(> #hud-wave-unit:empty) > #hud-wave-label { order: 1; }
+html:lang(en) #hud-wave-unit:empty { order: 2; }
 html:lang(en) .field--seg:not(.field--lang) .seg label { padding-inline: .25rem; }   /* four words share the width four characters had */
 /* The two languages go by their own names, as written. */
 html:lang(en) .field--lang .seg label { text-transform: none; }
+/* The label column of a narrow panel is as wide as the longest label in the condensed face. In a wider face
+   that stands in for it "SENSITIVITY" would run on over its slider: the column gives way to its label. (Not in
+   the row of a switch, which has columns of its own.) */
+@media (max-width: 640px) {
+  html:lang(en) .field:not(.field--switch) { grid-template-columns: minmax(5.6rem, max-content) minmax(0, 1fr) 2.8rem; }
+}
 /* The title lines of a narrow phone, tracked to stay on one line as the Chinese ones are. */
 @media (max-width: 408px) {
   html:lang(en) .eyebrow { letter-spacing: .08em; }
@@ -1228,6 +1272,13 @@ html:lang(en) .is-touch .combo-count { letter-spacing: .02em; }
   html:lang(en) .is-touch .boss-head { width: fit-content; min-width: 100%; max-width: calc(100% + 1.5rem); }
   html:lang(en) .is-touch .boss-name { min-width: 0; margin: -.6rem 0 -.6rem -.6rem; padding: .6rem 0 .6rem .6rem; overflow: hidden; overflow: clip; }
 }
+/* ... on a phone on its side under 520px of width the bar, which ends where the ammunition begins, is shorter
+   than the name and than the longer warning: both are set smaller and closer there, and end inside it. A name in
+   a wider face is cut off at the bar's end (its box, as above, reaches past the other three edges for the shadow). */
+@media (orientation: landscape) and (max-width: 519px) {
+  html:lang(en) .is-touch .boss-name { font-size: calc(var(--fs-title) * .68); letter-spacing: 0; min-width: 0; margin: -.6rem 0 -.6rem -.6rem; padding: .6rem 0 .6rem .6rem; overflow: hidden; overflow: clip; }
+  html:lang(en) .is-touch .boss-warn { font-size: calc(var(--fs-small) * .82); letter-spacing: .02em; }
+}
 /* ... on a phone on its side the streak and its multiplier have the 9.4rem between the ammunition and the pause
    button: the count gets what the multiplier leaves of 9rem. Where that is too little for the line, the number
    stays and the word goes to a second line, which is not shown ... */
@@ -1249,9 +1300,9 @@ html:lang(en) .is-touch .combo-count { letter-spacing: .02em; }
   html:lang(en) .is-touch .wave-left { gap: .3rem; letter-spacing: .04em; }
   html:lang(en) .is-touch .wave.is-prep :is(.wave-prep, .wave-sep) { display: none; }
 }
-/* A phone on its side has no room for the new weapon's picture between the crosshair and the slots: the plate
-   names it, and its slot lights up. */
-@media (orientation: landscape) {
+/* A touch screen on its side up to 600px high (a phone) has no room for the new weapon's picture between the
+   crosshair and the slots: the plate names it, and its slot lights up. A higher one (a tablet) has. */
+@media (orientation: landscape) and (max-height: 600px) {
   html:lang(en) .is-touch #hud-unlock-icon { display: none; }
 }
 /* An upright phone: the two chips with their names are wider than a 400px screen, and the hint's three entries
@@ -1262,11 +1313,25 @@ html:lang(en) .is-touch .combo-count { letter-spacing: .02em; }
 @media (orientation: portrait) and (max-width: 400px) {
   html:lang(en) .is-touch .chip > span { display: none; }
 }
+/* On the narrowest upright phone the toast column is a few pixels shorter than the longest line there is (a
+   supply crate that gave all it can), and a row of two lines is not shown while another toast is up: the plate
+   is set closer, and the line keeps to one as the Chinese one does. */
+@media (orientation: portrait) and (max-width: 343px) {
+  html:lang(en) .is-touch .toast-body { gap: .35rem; padding-inline: .4rem .5rem; letter-spacing: -.01em; }
+}
 /* A low mouse window lays the chips side by side at the height of the crosshair: with their names they would
    reach it in a window up to 800px wide. */
 @media (orientation: landscape) and (max-height: 370px) and (max-width: 800px) {
   html:lang(en) #hud-root:not(.is-touch) .chip > span { display: none; }
 }
+/* The report of a long run on the narrowest upright phone: the kills by kind take a line more than in Chinese,
+   and the column, which just holds the Chinese report, would scroll. The lines are set closer. */
+@media (orientation: portrait) and (max-width: 344px) {
+  html:lang(en) #over-tally { line-height: 1.4; }
+}
+/* The message shown in place of the game (src/main.js builds it and styles it inline) is a sentence or two in the
+   system face: its lines are evened out, so that the last is not a single word. */
+html:lang(en) #fatal { text-wrap: balance; }
 </style>
 </head>
 <body>

@@ -75,17 +75,17 @@ export const STRINGS = {
     'game.crate.weapon': '{name} acquired',
     'game.crate.supply': 'Supply crate',
     'game.crate.separator': ' · ',
-    'game.crate.ammo': 'ammo refilled',
+    'game.crate.ammo': 'ammo',
     'game.crate.grenade': 'grenade +1',
     'game.crate.health': 'health +{n}',
 
-    'game.page.bootFailed': 'The game could not start. Reload the page; if it still fails, use a current Chrome, Edge or Safari.',
+    'game.page.bootFailed': 'The game could not start. Reload the page; if it still fails, try a current version of Chrome, Edge or Safari.',
     'game.page.runFailed': 'The game hit an error. Reload the page to try again.',
     // The spaces inside a clause do not break: a plate of two lines breaks between its sentences, as
     // the Chinese one does. Three full stops and not the ellipsis character, which a Chinese face
     // draws at mid-height wherever one is the fallback.
     'game.page.contextLost': 'Picture\u00a0lost, restoring... If\u00a0it\u00a0stays\u00a0lost, reload\u00a0the\u00a0page.',
     'game.page.noCanvas': 'The page has no #game-canvas: the game cannot start.',
-    'game.page.noWebGL': 'Could not create a WebGL picture. Use a browser with WebGL, or turn on hardware acceleration in its settings, and try again.',
+    'game.page.noWebGL': 'WebGL is not available. Use a browser that supports it, or turn on hardware acceleration in the browser settings, then reload.',
   },
 };
