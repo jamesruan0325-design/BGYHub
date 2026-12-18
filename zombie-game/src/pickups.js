@@ -6,6 +6,7 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { clamp, resolveCircleAABB, TAU, weightedPick } from './mathutil.js';
+import { t } from './i18n.js';
 
 // ---- loot ---------------------------------------------------------------------------------------
 const HOVER_HEIGHT = 0.8;         // model centre above the ground
@@ -34,7 +35,8 @@ const LOOK = {
 };
 const LOOT_KINDS = Object.keys(LOOK);
 
-const FULL_HINT = { ammo: '备弹已满', health: '生命值已满', grenade: '手雷已满' };
+/** Keys of the string tables: what loot that is left lying says when the player walks into it. */
+const FULL_HINT = { ammo: 'game.full.ammo', health: 'game.full.health', grenade: 'game.full.grenade' };
 
 // ---- crates -------------------------------------------------------------------------------------
 const MAX_CRATES = 3;
@@ -755,21 +757,25 @@ export function createPickups(ctx) {
     const kind = p.kind;
     eventPos.copy(p.pos);
     removeLoot(p);                               // gone first: whatever happens below, it is used once
-    let label = '';
+    // The label is worded here, in the language in use as the loot is taken; `word` words it again
+    // for whoever still shows it when the language changes.
+    let word;
     if (kind === 'ammo') {
       ctx.weapons.addAmmo(cfg.ammoFraction);
-      label = '弹药补给';
+      word = () => t('game.loot.ammo');
     } else if (kind === 'health') {
       const healed = ctx.player.heal(cfg.healthAmount);
-      label = `医疗包 +${Math.max(1, Math.round(typeof healed === 'number' ? healed : cfg.healthAmount))}`;
+      const n = Math.max(1, Math.round(typeof healed === 'number' ? healed : cfg.healthAmount));
+      word = () => t('game.loot.health', { n });
     } else if (kind === 'grenade') {
       ctx.weapons.addGrenades(1);
-      label = '手雷 +1';
+      word = () => t('game.loot.grenade');
     } else {
       startPowerup(kind);
-      label = kind === 'double' ? '双倍伤害' : '无限弹药';
+      const key = kind === 'double' ? 'game.loot.double' : 'game.loot.infinite';
+      word = () => t(key);
     }
-    events.emit('pickup:collect', { kind, position: eventPos, label });
+    events.emit('pickup:collect', { kind, position: eventPos, label: word(), word });
   }
 
   function updateLoot(dt, collecting) {
@@ -792,7 +798,9 @@ export function createPickups(ctx) {
           p.pull = 0;
           if (dist < cfg.collectRadius && !p.hinted) {
             p.hinted = true;
-            events.emit('ui:notify', { text: FULL_HINT[p.kind], tone: 'info' });
+            const key = FULL_HINT[p.kind];
+            const word = () => t(key);
+            events.emit('ui:notify', { text: word(), tone: 'info', word });
             if (!p.active) continue;             // a listener reset the game
           }
         } else if (dist < cfg.collectRadius) {
@@ -930,8 +938,11 @@ export function createPickups(ctx) {
     list.push(c);
     animateCrate(c);
 
-    const def = weaponId && ctx.config.weapons[weaponId];
-    events.emit('ui:notify', { text: def ? `武器空投：${def.name}` : '补给已空投', tone: 'good' });
+    const known = !!weaponId && !!ctx.config.weapons[weaponId];
+    const word = known
+      ? () => t('game.drop.weapon', { name: t(`common.weapon.${weaponId}`) })
+      : () => t('game.drop.supply');
+    events.emit('ui:notify', { text: word(), tone: 'good', word });
     return c;
   }
 
@@ -969,18 +980,26 @@ export function createPickups(ctx) {
     removeCrate(c);
     const weapons = ctx.weapons;
     if (weaponId && weapons.unlock(weaponId)) {
-      const def = ctx.config.weapons[weaponId];
-      events.emit('pickup:collect', { kind: 'crate', position: eventPos, weaponId, label: `获得 ${def ? def.name : weaponId}` });
+      const named = !!ctx.config.weapons[weaponId];
+      const word = () => t('game.crate.weapon', { name: named ? t(`common.weapon.${weaponId}`) : weaponId });
+      events.emit('pickup:collect', { kind: 'crate', position: eventPos, weaponId, label: word(), word });
       return;
     }
     const ammo = weapons.addAmmo(1);
     const grenades = weapons.addGrenades(1);
     const healed = ctx.player.heal(CRATE_HEAL);
-    let label = '补给箱';
-    if (ammo) label += ' · 弹药补满';
-    if (grenades > 0) label += ' · 手雷 +1';
-    if (healed >= 0.5) label += ` · 生命 +${Math.round(healed)}`;
-    events.emit('pickup:collect', { kind: 'crate', position: eventPos, label });
+    // What the crate is, then each thing it gave, in the table's own words and with its separator.
+    const gaveGrenade = grenades > 0;
+    const health = healed >= 0.5 ? Math.round(healed) : 0;
+    const word = () => {
+      const separator = t('game.crate.separator');
+      let label = t('game.crate.supply');
+      if (ammo) label += separator + t('game.crate.ammo');
+      if (gaveGrenade) label += separator + t('game.crate.grenade');
+      if (health) label += separator + t('game.crate.health', { n: health });
+      return label;
+    };
+    events.emit('pickup:collect', { kind: 'crate', position: eventPos, label: word(), word });
   }
 
   function updateCrates(dt, collecting) {

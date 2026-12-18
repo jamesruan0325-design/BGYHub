@@ -30,7 +30,11 @@ export const CONFIG = {
     sprintFovAdd: 6,
   },
 
-  /** Order of `slot` is the 1/2/3 key order. `reserve: Infinity` means endless spare ammo. */
+  /**
+   * Order of `slot` is the 1/2/3 key order. `reserve: Infinity` means endless spare ammo.
+   * `name` is not what the player reads: the name shown is the string `common.weapon.<id>` in
+   * the language in use (src/lang/common.js), whose Chinese entry is kept equal to it.
+   */
   weapons: {
     pistol: {
       id: 'pistol', name: '手枪', slot: 0, auto: false,
@@ -72,7 +76,8 @@ export const CONFIG = {
   /**
    * Zombie archetypes. `scale` multiplies the base humanoid (1.8 m tall at scale 1).
    * `radius`/`height` are the collision cylinder; the head is a sphere of `headRadius`
-   * centred at `height - headRadius` (before any lean).
+   * centred at `height - headRadius` (before any lean). As with the weapons, the name shown is
+   * the string `common.zombie.<id>`, not `name`.
    */
   zombies: {
     walker: {

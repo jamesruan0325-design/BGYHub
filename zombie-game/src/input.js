@@ -3,6 +3,7 @@
 // folds the records into `state` once per frame and endFrame() clears the per-frame part.
 import * as THREE from 'three';
 import { clamp } from './mathutil.js';
+import { localize, onLanguageChange, t } from './i18n.js';
 
 // ---- mouse / keyboard -------------------------------------------------------------------------
 const MOUSE_RAD_PER_PX = 0.0022;   // at sensitivity 1
@@ -68,9 +69,10 @@ const KEY_TO_CODE = {
 const STYLE_ID = 'touch-controls-style';
 // The free-cursor hint is two short lines of text: what is the matter (or what would mend it), and how
 // to turn. Where the page leaves it too little width (see its stylesheet) the longer one wraps.
-const HINT_UNLOCKED = '鼠标未锁定';
-const HINT_RELOCK = '点击画面可重新锁定鼠标';
-const HINT_EDGES = '光标停在画面边缘持续转动';
+// These are the keys of the three lines in the string tables.
+const HINT_UNLOCKED = 'game.hint.unlocked';
+const HINT_RELOCK = 'game.hint.relock';
+const HINT_EDGES = 'game.hint.edges';
 
 // The palette repeats the HUD's (slate plates, bone ink, sodium amber, dried blood) on purpose,
 // but nothing here depends on the page's own stylesheet. The free-cursor hint lies at the left
@@ -80,6 +82,18 @@ const HINT_EDGES = '光标停在画面边缘持续转动';
 // on top of their own. They are not taken from the screen's safe-area insets: the HUD and the
 // menus do not follow those, so controls that did would slide onto HUD plates that stay put, and
 // a page that does not ask for viewport-fit=cover is given zero insets anyway.
+// The html:lang(en) rules are for English alone. A word of seven letters has to lie inside the
+// ring of a button under its icon, where two Chinese characters do: in capitals of a condensed
+// face, sized by the button. font-size-adjust sets whichever face is found to the same width of
+// digit, so that a wide fallback takes no more room than the face the label was drawn for. The
+// hint's two sentences are longer than the Chinese ones, so its type follows the window's width:
+// the plate keeps to the half of a low window that it has and, where it takes a line more than
+// the Chinese one, still ends above the toasts. Upright, the page lays it beside the kill pop-ups
+// and right above the banners, and both are placed by the box of the Chinese plate: twelve
+// characters of 1.06rem and the plate's own 28px wide, two lines of 1.4rem and its padding high.
+// A window under 500px wide has no more room than that, so there the English plate keeps inside
+// that box, in three lines of small type; from 500px up the pop-ups are far enough to the right
+// for its two lines at the full size.
 const STYLE = `
 #touch-root{position:absolute;inset:0;z-index:10;pointer-events:none}
 .tc-layer{position:absolute;inset:0;overflow:hidden;pointer-events:none;touch-action:none;
@@ -131,6 +145,14 @@ const STYLE = `
   line-height:1.5;letter-spacing:.06em;white-space:pre-line;pointer-events:none;opacity:0;
   animation:tc-hint 9s ease both}
 @keyframes tc-hint{0%{opacity:0;transform:translateX(-8px)}5%{opacity:1;transform:none}90%{opacity:1}100%{opacity:0}}
+html:lang(en) .tc-btn{gap:2px;font-family:"Barlow Condensed","DIN Condensed","Roboto Condensed","Arial Narrow","Liberation Sans Narrow",Bahnschrift,sans-serif-condensed,system-ui,sans-serif;
+  font-size:calc(var(--tc-u)*.18);font-size-adjust:ch-width .45;font-stretch:condensed;font-weight:600;line-height:1;
+  letter-spacing:.03em;text-transform:uppercase}
+html:lang(en) .tc-btn span{margin-right:-.03em}
+html:lang(en) .tc-fire{gap:3px;font-size:12px}
+html:lang(en) #touch-root .tc-hint{font-size:clamp(.74rem,1.9vw,1rem);line-height:1.25;letter-spacing:.01em}
+@media (max-width:640px) and (orientation:portrait){html:lang(en) #touch-root .tc-hint{font-size:1rem}}
+@media (max-width:499px) and (orientation:portrait){html:lang(en) #touch-root .tc-hint{max-width:calc(12.72rem + 28px);font-size:.8rem;line-height:1.16}}
 `;
 
 const ICONS = {
@@ -195,12 +217,13 @@ function createTouchControls(root, raw) {
     (parent || layer).appendChild(el);
     return el;
   }
+  /** `label` and `name` are keys of the string tables: the text under the icon, and what a screen reader is told. */
   function addButton(role, label, name) {
     const el = addPart(`tc-btn tc-${role}`, role);
     el.setAttribute('role', 'button');
-    el.setAttribute('aria-label', name || label);
+    el.dataset.i18nLabel = name || label;
     const icon = `<svg viewBox="0 0 24 24" aria-hidden="true">${ICONS[role]}</svg>`;
-    el.innerHTML = role === 'pause' ? `<i>${icon}</i>` : `${icon}<span>${label}</span>`;
+    el.innerHTML = role === 'pause' ? `<i>${icon}</i>` : `${icon}<span data-i18n="${label}"></span>`;
     return el;
   }
 
@@ -208,15 +231,18 @@ function createTouchControls(root, raw) {
   addPart('tc-zone tc-look', 'look');
   const stick = addPart('tc-stick', '');
   const knob = addPart('tc-knob', '', stick);
-  const fireButton = addButton('fire', '开火');
+  const fireButton = addButton('fire', 'game.touch.fire');
   /** Tap buttons: `id` is the touch currently holding the button down (for the pressed look). */
   const taps = [
-    { role: 'jump', el: addButton('jump', '跳跃'), id: null },
-    { role: 'reload', el: addButton('reload', '换弹'), id: null },
-    { role: 'grenade', el: addButton('grenade', '手雷'), id: null },
-    { role: 'swap', el: addButton('swap', '武器', '切换武器'), id: null },
-    { role: 'pause', el: addButton('pause', '暂停'), id: null },
+    { role: 'jump', el: addButton('jump', 'game.touch.jump'), id: null },
+    { role: 'reload', el: addButton('reload', 'game.touch.reload'), id: null },
+    { role: 'grenade', el: addButton('grenade', 'game.touch.grenade'), id: null },
+    { role: 'swap', el: addButton('swap', 'game.touch.swap', 'game.touch.swapName'), id: null },
+    { role: 'pause', el: addButton('pause', 'game.touch.pause'), id: null },
   ];
+  localize(layer);
+  // The buttons are built once and outlive a change of language: their texts are filled in again.
+  onLanguageChange(() => localize(layer));
   root.appendChild(layer);
 
   let unit = 58;          // px, mirrors --tc-u
@@ -569,6 +595,7 @@ export function createInput(ctx) {
   let exitHold = 0;             // seconds the turn still carries on after that
   let hintShown = false;        // once per run, and once more each time the lock has been held in between
   let hint = null;              // the hint element while it is on screen
+  let hintLead = HINT_UNLOCKED; // the key of its first line
 
   let autoFireHold = 0;
   let autoFireSettle = false;   // auto-fire is waiting for the cone to close again
@@ -663,13 +690,18 @@ export function createInput(ctx) {
     hint = null;
   }
 
+  function hintText() {
+    return `${t(hintLead)}\n${t(HINT_EDGES)}`;
+  }
+
   function showFallbackHint() {
     hintShown = true;
     removeHint();
     const el = document.createElement('div');
     el.className = 'tc-hint';
     // A click can only bring the lock back where it has been granted before: never in a sandboxed frame.
-    el.textContent = `${everLocked && lockFailures < MAX_LOCK_FAILURES ? HINT_RELOCK : HINT_UNLOCKED}\n${HINT_EDGES}`;
+    hintLead = everLocked && lockFailures < MAX_LOCK_FAILURES ? HINT_RELOCK : HINT_UNLOCKED;
+    el.textContent = hintText();
     el.addEventListener('animationend', () => {
       if (hint === el) hint = null;
       el.remove();
@@ -1234,6 +1266,8 @@ export function createInput(ctx) {
   events.on('resize', onResize);
   window.addEventListener('resize', onResize);
   events.on('game:start', () => { hintShown = false; });
+  // A hint that is up says the same in the new language, for the rest of its time.
+  onLanguageChange(() => { if (hint) hint.textContent = hintText(); });
 
   return {
     state,

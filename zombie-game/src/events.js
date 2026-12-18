@@ -26,7 +26,8 @@
 //  ui:quit           {}        "back to title" from pause/game over
 //  ui:setting        { key, value }                      player changed a setting in a menu
 //  ui:click          {}        a menu button without its own ui:* event was pressed (settings, back)
-//  ui:notify         { text, tone }                      tone: 'info' | 'good' | 'warn' — HUD toast
+//  ui:notify         { text, tone, word? }               tone: 'info' | 'good' | 'warn' — HUD toast; word() gives
+//                                                        the text again in the language then in use
 //
 //  wave:start        { wave, total, isBoss }
 //  wave:clear        { wave, intermission, bonus, flawless }
@@ -63,7 +64,7 @@
 //  player:jump       {}        player:land { speed }
 //
 //  pickup:spawn      { kind, position:Vec3 }             kind: 'ammo'|'health'|'grenade'|'double'|'infinite'|'crate'
-//  pickup:collect    { kind, position:Vec3, weaponId?:string, label:string }
+//  pickup:collect    { kind, position:Vec3, weaponId?:string, label:string, word?:()=>string }  word: as in ui:notify
 //  powerup:start     { kind:'double'|'infinite', duration }
 //  powerup:end       { kind }
 //  barrel:hit        { position:Vec3 }

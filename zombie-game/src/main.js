@@ -5,6 +5,7 @@ import { CONFIG } from './config.js';
 import { createEvents } from './events.js';
 import { createScore } from './score.js';
 import { loadJSON, saveJSON } from './storage.js';
+import { LANGUAGES, getLanguage, onLanguageChange, setLanguage, t } from './i18n.js';
 import { angleDelta, blastCoverHeight, blastSheltered, clamp, damp, explosionFalloff, lerp, rayAABB, smoothstep } from './mathutil.js';
 import { createInput } from './input.js';
 import { createWorld } from './world.js';
@@ -68,14 +69,23 @@ const OVER_FOCUS_NEAR = 0.54;     // tall screen: the aim moves this fraction of
 // Metres from the camera to the body per metre between them over the ground, on the full orbit.
 const OVER_SLANT = Math.hypot(1, Math.tan(OVER_ELEVATION) + (OVER_PIVOT_HEIGHT - OVER_FOCUS_HEIGHT) / (OVER_DISTANCE * Math.cos(OVER_ELEVATION)));
 
-const TEXT_BOOT_FAILED = '游戏启动失败，请刷新页面重试；若仍无法运行，请换用新版 Chrome、Edge 或 Safari。';
-const TEXT_RUN_FAILED = '游戏运行出错，请刷新页面重试。';
-const TEXT_CONTEXT_LOST = '画面中断，正在恢复…若长时间未恢复，请刷新页面重试。';
+// The page's own messages, as keys of the string tables.
+const TEXT_BOOT_FAILED = 'game.page.bootFailed';
+const TEXT_RUN_FAILED = 'game.page.runFailed';
+const TEXT_CONTEXT_LOST = 'game.page.contextLost';
+const TEXT_NO_CANVAS = 'game.page.noCanvas';
+const TEXT_NO_WEBGL = 'game.page.noWebGL';
 const NOTICE_COMPACT_BELOW = 320; // CSS px of window height under which the notice plate is set smaller
 const NOTICE_NARROW_BELOW = 480;  // CSS px of window width under which it already is so ...
 const NOTICE_NARROW_COMPACT_BELOW = 420;  // ... in a window lower than this
 
-function showFatal(message) {
+// Both messages stay up for as long as their cause lasts, so each remembers the key of its
+// text and says it again in the language the player switches to.
+let fatalKey = '';
+let noticeKey = '';
+
+/** `key` names the message in the string tables. */
+function showFatal(key) {
   let el = document.getElementById('fatal');
   if (!el) {
     el = document.createElement('div');
@@ -84,15 +94,17 @@ function showFatal(message) {
       'padding:24px;background:#0b0e10;color:#e8e2d4;font:16px/1.6 system-ui,sans-serif;text-align:center;z-index:999';
     document.body.appendChild(el);
   }
-  el.textContent = message;
+  fatalKey = key;
+  el.textContent = t(key);
   el.hidden = false;
 }
 
 /**
  * A plate over every screen, under the fatal message. The HUD's toasts cannot carry a notice
  * that has to be read on the title, pause and game-over screens: they are hidden there.
+ * `key` names the message in the string tables.
  */
-function showNotice(message) {
+function showNotice(key) {
   let el = document.getElementById('notice');
   if (!el) {
     el = document.createElement('div');
@@ -104,8 +116,9 @@ function showNotice(message) {
       'text-align:center;word-break:keep-all;text-wrap:balance;pointer-events:none;z-index:900';
     document.body.appendChild(el);
   }
+  noticeKey = key;
   fitNotice(el);
-  el.textContent = message;
+  el.textContent = t(key);
   el.hidden = false;
 }
 
@@ -116,6 +129,9 @@ function showNotice(message) {
  * there, and the report under it, with fewer columns, starts higher up. The small plate's type
  * follows the width, so that it is still one line in a window 360px wide. Narrower than that it
  * takes two, and in a window lower than some 370px the second lies on the top of the digits.
+ * The English sentence has twice the characters at half the width: with the spacing Chinese is
+ * set in it would run a third wider than the Chinese one and break where that does not, so it
+ * gets little spacing, and none in the small plate.
  */
 function fitNotice(el) {
   const compact = window.innerHeight < NOTICE_COMPACT_BELOW
@@ -124,6 +140,8 @@ function fitNotice(el) {
   el.style.padding = compact ? '.1rem .8rem' : '.4rem 1rem';
   el.style.fontSize = compact ? 'clamp(.75em, 3vw, .85em)' : '';
   el.style.lineHeight = compact ? '1.3' : '';
+  if (getLanguage() === 'en') el.style.letterSpacing = compact ? '0' : '.02em';
+  else el.style.letterSpacing = '.08em';
 }
 
 /** The window was resized or turned: a plate that is up is fitted to the new size. */
@@ -135,6 +153,21 @@ function refitNotice() {
 function hideNotice() {
   const el = document.getElementById('notice');
   if (el) el.hidden = true;
+}
+
+/**
+ * What the page says outside the HUD, in the language in use: its title, and a message that is
+ * up. The notice plate is fitted to its sentence, so it is fitted again.
+ */
+function applyLanguage() {
+  document.title = t('common.title');
+  const fatal = document.getElementById('fatal');
+  if (fatal && !fatal.hidden) fatal.textContent = t(fatalKey);
+  const notice = document.getElementById('notice');
+  if (notice && !notice.hidden) {
+    fitNotice(notice);
+    notice.textContent = t(noticeKey);
+  }
 }
 
 function detectTouch() {
@@ -187,7 +220,7 @@ function loadBest() {
 
 function boot() {
   const canvas = document.getElementById('game-canvas');
-  if (!canvas) { showFatal('页面缺少 #game-canvas，无法启动游戏。'); return; }
+  if (!canvas) { showFatal(TEXT_NO_CANVAS); return; }
 
   const isTouch = detectTouch();
   const settings = loadSettings();
@@ -199,7 +232,7 @@ function boot() {
     renderer = new THREE.WebGLRenderer({ canvas, antialias: quality.antialias, powerPreference: 'high-performance' });
   } catch (err) {
     console.error(err);
-    showFatal('无法创建 WebGL 画面。请换用支持 WebGL 的浏览器，或在浏览器设置中开启硬件加速后重试。');
+    showFatal(TEXT_NO_WEBGL);
     return;
   }
   renderer.shadowMap.enabled = true;               // per-light castShadow follows ctx.quality.shadows
@@ -226,6 +259,8 @@ function boot() {
     settings,
     quality,
     rng: Math.random,
+    /** The interface language (src/i18n.js), for tools and tests: read it, switch it, look a string up. */
+    i18n: { getLanguage, setLanguage, t, LANGUAGES },
     /** mode: 'menu' | 'playing' | 'paused' | 'gameover'. time: seconds of play in this run. */
     state: { mode: 'menu', time: 0, dying: false },
     /** renderEvery: draw only every Nth frame (tests fast-forward without paying for pixels). */
@@ -1109,9 +1144,12 @@ function boot() {
   showTitle();
   requestAnimationFrame((t) => { lastMs = t; frame(t); });
 
-  // Hooks for automated tests and debugging from the console.
+  // Hooks for automated tests and debugging from the console. `i18n` is ctx.i18n: getLanguage(),
+  // setLanguage('zh' | 'en') switches the interface while the game runs, t(key, params) is the
+  // string for a key in the language in use, LANGUAGES lists what can be asked for.
   window.__game = {
     ctx,
+    i18n: ctx.i18n,
     start: startRun,
     pause,
     resume,
@@ -1140,6 +1178,9 @@ function safeBoot() {
     showFatal(TEXT_BOOT_FAILED);
   }
 }
+
+applyLanguage();
+onLanguageChange(applyLanguage);
 
 if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', safeBoot);
 else safeBoot();
