@@ -1,4 +1,4 @@
-// Unit tests for the navigation grid / flow field (src/nav.js). Run: node --test test/
+// Unit tests for the navigation grid / flow field (src/nav.js). Run: npm test
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createNav } from '../src/nav.js';

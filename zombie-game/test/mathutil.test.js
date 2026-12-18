@@ -1,4 +1,4 @@
-// Unit tests for the pure helpers in src/mathutil.js. Run: node --test test/
+// Unit tests for the pure helpers in src/mathutil.js. Run: npm test
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {

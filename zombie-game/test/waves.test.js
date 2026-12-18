@@ -1,4 +1,4 @@
-// Unit tests for the wave director (src/waves.js). Run: node --test test/
+// Unit tests for the wave director (src/waves.js). Run: npm test
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createWaveDirector } from '../src/waves.js';

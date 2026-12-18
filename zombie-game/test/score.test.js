@@ -1,4 +1,4 @@
-// Unit tests for score / combo / run statistics (src/score.js). Run: node --test test/
+// Unit tests for score / combo / run statistics (src/score.js). Run: npm test
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createScore } from '../src/score.js';
