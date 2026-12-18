@@ -5,8 +5,13 @@
 // only when a displayed value really changed: every node has a small cache cell remembering what was last
 // written. One-shot feedback (hit marker, damage arcs, banners, toasts) is replayed through persistent
 // Web Animations, so re-triggering never forces a layout and idle frames do no DOM work at all.
+//
+// No wording is written here: every line is an entry of the string table (src/i18n.js). A node whose text
+// is one entry names its key in data-i18n, a line built around numbers keeps what it was built from, and
+// wordAll() words all of them again when the language changes.
 
 import { loadJSON } from './storage.js';
+import { t, getLanguage, setLanguage, onLanguageChange, localize, LANGUAGES, LANGUAGE_NAMES, HTML_LANG } from './i18n.js';
 
 const TAU = Math.PI * 2;
 const HALF_PI = Math.PI / 2;
@@ -44,6 +49,10 @@ const BOSS_WARN_FADE_AT = 0.8;            // … the part of it after which the 
 const BOSS_WARN_HOLD_AT = 0.5;            // … and the part at which a charge's warning is stopped: early, so no late frame finds it fading
 const BOSS_WARN_GRACE = 0.3;              // seconds a held charge warning may outlast the charge's length on paper
 const PHRASE_JOIN = ' · ';                // what joins the parts of a line that names several things
+const SLOT = /\{(\w+)\}/g;                // where a line of the string table leaves room for a number
+// The red seal under the title is a mark of the place, like the signs painted in the world: it is not
+// worded in the interface language, and its markup says so (lang, aria-hidden).
+const SEAL = '封锁';
 
 const TIP_NONE = 0;
 const TIP_LOW = 1;
@@ -173,6 +182,49 @@ function setText(cell, value) {
 }
 
 /**
+ * A node that shows one entry of the string table, remembered by its key: the table is asked only when the
+ * key changes. The node names the key as well, so localize() words it again after a change of language.
+ */
+function keyCell(node) { return { el: node, v: node.dataset.i18n || '' }; }
+function setKey(cell, key) {
+  if (cell.v === key) return;
+  cell.v = key;
+  if (key) {
+    cell.el.dataset.i18n = key;
+    cell.el.textContent = t(key);
+  } else {
+    cell.el.removeAttribute('data-i18n');
+    cell.el.textContent = '';
+  }
+}
+
+/**
+ * Set a line that has elements of its own in it (a number in its own lettering, a counter that is updated
+ * apart from the words). `template` is the line's wording with a {name} where each element stands, in the
+ * order of the language, and `parts` holds the elements by those names. The words become text nodes around
+ * the elements, which are moved and never rebuilt: whatever points at them still does.
+ */
+function setFramed(node, template, parts) {
+  node.textContent = '';
+  let at = 0;
+  SLOT.lastIndex = 0;
+  for (let m = SLOT.exec(template); m; m = SLOT.exec(template)) {
+    if (m.index > at) node.appendChild(document.createTextNode(template.slice(at, m.index)));
+    if (parts[m[1]]) node.appendChild(parts[m[1]]);
+    at = SLOT.lastIndex;
+  }
+  if (at < template.length) node.appendChild(document.createTextNode(template.slice(at)));
+}
+
+/** A number for such a line, in the numerals' face. */
+function numberNode(value) {
+  const node = document.createElement('b');
+  node.className = 'num';
+  node.textContent = value;
+  return node;
+}
+
+/**
  * Set a line whose parts are joined by " · ". Each part goes into a span of its own together with the dot that
  * ends it (the style sheet keeps a span on one line), so where the line has to wrap it breaks after a dot.
  */
@@ -287,58 +339,73 @@ function readPalette() {
 // Markup
 // ---------------------------------------------------------------------------------------------------
 
+// The cards and hints below are lists of entries of the string table. A key cap is the letter printed on the
+// key, or, for a key or button that is named in words, the table's entry for it ('hud.key.…').
 // Two entries to a line. The entries with several key caps share the first column and are kept no wider
 // than the WASD one, so the card stays narrow: its width is taken from the menu column beside it.
 const KEYBOARD_MANUAL = [
-  ['移动', ['W', 'A', 'S', 'D']], ['视角', ['鼠标']],
-  ['开火', ['左键']], ['瞄准', ['右键']],
-  ['武器', ['1-3', 'Q', '滚轮']], ['换弹', ['R']],
-  ['冲刺', ['Shift']], ['跳跃', ['空格']],
-  ['暂停', ['Esc', 'P']], ['手雷', ['G']],
+  ['hud.action.move', ['W', 'A', 'S', 'D']], ['hud.action.look', ['hud.key.mouse']],
+  ['hud.action.fire', ['hud.key.lmb']], ['hud.action.aim', ['hud.key.rmb']],
+  ['hud.action.weapons', ['1-3', 'Q', 'hud.key.wheel']], ['hud.action.reload', ['R']],
+  ['hud.action.sprint', ['Shift']], ['hud.action.jump', ['hud.key.space']],
+  ['hud.action.pause', ['Esc', 'P']], ['common.grenade', ['G']],
 ];
 const TOUCH_MANUAL = [
-  ['左半屏', '拖动摇杆移动，推到底冲刺'],
-  ['右半屏', '滑动转动视角'],
-  ['开火键', '按住射击，按住时也能拖动视角'],
-  ['自动开火', '射程内对准感染者自动射击'],
+  ['hud.touch.left', 'hud.touch.leftDoes'],
+  ['hud.touch.right', 'hud.touch.rightDoes'],
+  ['hud.touch.fire', 'hud.touch.fireDoes'],
+  ['hud.touch.auto', 'hud.touch.autoDoes'],
 ];
 // An entry marked 'more' is one the smallest windows leave out: they have room for the first steps only.
 const KEYBOARD_COACH = [
-  ['WASD', '移动'], ['Shift', '冲刺', 'more'], ['鼠标', '视角'], ['左键', '开火'],
-  ['右键', '瞄准', 'more'], ['R', '换弹', 'more'], ['G', '手雷', 'more'],
+  ['WASD', 'hud.action.move'], ['Shift', 'hud.action.sprint', 'more'], ['hud.key.mouse', 'hud.action.look'], ['hud.key.lmb', 'hud.action.fire'],
+  ['hud.key.rmb', 'hud.action.aim', 'more'], ['R', 'hud.action.reload', 'more'], ['G', 'common.grenade', 'more'],
 ];
-const TOUCH_COACH = [['左侧摇杆', '移动'], ['右侧滑动', '视角'], ['开火键', '射击']];
+const TOUCH_COACH = [['hud.coach.stick', 'hud.action.move'], ['hud.coach.swipe', 'hud.action.look'], ['hud.coach.fire', 'hud.action.shoot']];
 // Where the mouse cannot be locked (src/input.js, mode 'fallback') the cursor turns the view only as far as the
 // frame reaches; resting it at an edge keeps turning. The card and the first-run hint say so in that mode
 // (the hint in an entry of its own, which narrow windows leave out as well).
-const FREE_LOOK_NOTE = '光标停在画面边缘持续转动';
-const FREE_LOOK_COACH = ['光标停在画面边缘', '持续转动'];
+const FREE_LOOK_NOTE = 'hud.look.note';
+const FREE_LOOK_COACH = ['hud.look.coachWhere', 'hud.look.coachDoes'];
 const MANUAL_LOOK_ENTRY = 1;              // index of the look entry in KEYBOARD_MANUAL: the note belongs to it
 const COACH_LOOK_ENTRY = 2;               // ... and in KEYBOARD_COACH: the extra entry follows it
 
-const TIP_TEXT_KEYBOARD = ['', '弹匣将空 · 按 R 换弹', '弹匣已空 · 按 R 换弹', '弹药耗尽 · 按 1 换手枪', '换弹中'];
-const TIP_TEXT_TOUCH = ['', '弹匣将空 · 点换弹键', '弹匣已空 · 点换弹键', '弹药耗尽 · 点武器键', '换弹中'];
+const TIP_KEYS_KEYBOARD = ['', 'hud.tip.low', 'hud.tip.empty', 'hud.tip.out', 'hud.tip.reloading'];
+const TIP_KEYS_TOUCH = ['', 'hud.tip.touchLow', 'hud.tip.touchEmpty', 'hud.tip.touchOut', 'hud.tip.reloading'];
 const TIP_TONE = ['', 'warn', 'bad', 'bad', ''];
 
+const isTableKey = (cap) => cap.startsWith('hud.');
+
+/** The card's markup names its entries; localize() fills them in. */
 function manualMarkup(isTouch) {
   if (isTouch) {
-    return TOUCH_MANUAL.map(([where, what]) => `<div><dt>${where}</dt><dd>${what}</dd></div>`).join('');
+    return TOUCH_MANUAL.map(([where, what]) => `<div><dt data-i18n="${where}"></dt><dd data-i18n="${what}"></dd></div>`).join('');
   }
+  const cap = (k) => (isTableKey(k) ? `<kbd data-i18n="${k}"></kbd>` : `<kbd>${k}</kbd>`);
   return KEYBOARD_MANUAL.map(([what, keys], i) =>
-    `<div><dt>${keys.map((k) => `<kbd>${k}</kbd>`).join('')}</dt><dd>${what}</dd>${
-      i === MANUAL_LOOK_ENTRY ? `<dd class="keys-note" id="manual-look" hidden>${FREE_LOOK_NOTE}</dd>` : ''}</div>`).join('');
+    `<div><dt>${keys.map(cap).join('')}</dt><dd data-i18n="${what}"></dd>${
+      i === MANUAL_LOOK_ENTRY ? `<dd class="keys-note" id="manual-look" hidden data-i18n="${FREE_LOOK_NOTE}"></dd>` : ''}</div>`).join('');
 }
 
+/** The hint is rebuilt whole, in the language in use, whenever its entries or that language change. */
 function coachMarkup(isTouch, freeLook) {
   let out = '';
   const list = isTouch ? TOUCH_COACH : KEYBOARD_COACH;
   for (let i = 0; i < list.length; i++) {
-    out += `<span${list[i][2] ? ' class="coach-more"' : ''}><em>${list[i][0]}</em>${list[i][1]}</span>`;
+    const cap = list[i][0];
+    out += `<span${list[i][2] ? ' class="coach-more"' : ''}><em>${isTableKey(cap) ? t(cap) : cap}</em>${t(list[i][1])}</span>`;
     if (freeLook && !isTouch && i === COACH_LOOK_ENTRY) {
-      out += `<span class="coach-more coach-free"><em>${FREE_LOOK_COACH[0]}</em>${FREE_LOOK_COACH[1]}</span>`;
+      out += `<span class="coach-more coach-free"><em>${t(FREE_LOOK_COACH[0])}</em>${t(FREE_LOOK_COACH[1])}</span>`;
     }
   }
   return out;
+}
+
+/** One option per language, each under its own name and marked as text of that language. */
+function languageMarkup() {
+  return LANGUAGES.map((lang) =>
+    `<input type="radio" name="set-language" id="set-language-${lang}" value="${lang}">` +
+    `<label for="set-language-${lang}" lang="${HTML_LANG[lang]}">${LANGUAGE_NAMES[lang]}</label>`).join('');
 }
 
 function slotsMarkup(config) {
@@ -370,17 +437,17 @@ function hudMarkup(config, isTouch) {
   <canvas class="radar" id="hud-radar"></canvas>
   <div class="wave" id="hud-wave">
     <div class="wave-plate">
-      <span class="wave-no">第<b class="num" id="hud-wave-no">1</b>波</span>
-      <span class="wave-prep">备战</span>
-      <span class="wave-tag">${boss.name}</span>
+      <span class="wave-no"><b class="num" id="hud-wave-no">1</b></span>
+      <span class="wave-prep" data-i18n="hud.wave.prep"></span>
+      <span class="wave-tag" data-i18n="common.zombie.boss"></span>
       <i class="wave-sep"></i>
-      <span class="wave-left"><span id="hud-wave-label">剩余</span><b class="num" id="hud-wave-left">0</b><span id="hud-wave-unit"></span></span>
+      <span class="wave-left"><span id="hud-wave-label" data-i18n="hud.wave.left"></span><b class="num" id="hud-wave-left">0</b><span id="hud-wave-unit"></span></span>
     </div>
     <div class="wave-track"><i id="hud-wave-bar"></i></div>
   </div>
   <div class="boss" id="hud-boss">
     <div class="boss-head">
-      <span class="boss-name">${boss.name}</span>
+      <span class="boss-name" data-i18n="common.zombie.boss"></span>
       <span class="boss-warn" id="hud-boss-warn"></span>
       <span class="num boss-pct"><span id="hud-boss-pct">100</span>%</span>
     </div>
@@ -398,9 +465,9 @@ function hudMarkup(config, isTouch) {
   </div>
   <div class="toasts" id="hud-toasts"></div>
   <div class="scorebox">
-    <div class="score"><span class="score-label">得分</span><b class="num score-num" id="hud-score">0</b></div>
+    <div class="score"><span class="score-label" data-i18n="hud.score"></span><b class="num score-num" id="hud-score">0</b></div>
     <div class="combo" id="hud-combo">
-      <span class="combo-count"><b class="num" id="hud-combo-count">0</b>连杀</span>
+      <span class="combo-count"><b class="num" id="hud-combo-count">0</b></span>
       <b class="num combo-mult" id="hud-combo-mult">×1.0</b>
       <span class="combo-track"><i id="hud-combo-bar"></i></span>
     </div>
@@ -413,12 +480,12 @@ function hudMarkup(config, isTouch) {
   </div>
   <div class="unlock" id="hud-unlock">
     <span id="hud-unlock-icon"></span>
-    <span><span class="unlock-label">新武器</span><span class="unlock-name" id="hud-unlock-name"></span></span>
+    <span><span class="unlock-label" data-i18n="hud.unlock"></span><span class="unlock-name" id="hud-unlock-name"></span></span>
   </div>
   <div class="arsenal">
     <div class="powerups">
-      <div class="chip" id="hud-chip-double">${ICON.double}<span>双倍伤害</span><b class="num" id="hud-chip-double-s">0</b><i class="chip-bar" id="hud-chip-double-bar"></i></div>
-      <div class="chip" id="hud-chip-infinite">${ICON.infinity}<span>无限弹药</span><b class="num" id="hud-chip-infinite-s">0</b><i class="chip-bar" id="hud-chip-infinite-bar"></i></div>
+      <div class="chip" id="hud-chip-double">${ICON.double}<span data-i18n="hud.chip.double"></span><b class="num" id="hud-chip-double-s">0</b><i class="chip-bar" id="hud-chip-double-bar"></i></div>
+      <div class="chip" id="hud-chip-infinite">${ICON.infinity}<span data-i18n="hud.chip.infinite"></span><b class="num" id="hud-chip-infinite-s">0</b><i class="chip-bar" id="hud-chip-infinite-bar"></i></div>
     </div>
     <div class="slots" id="hud-slots">${slotsMarkup(config)}</div>
     <div class="ammo" id="hud-ammo">
@@ -440,7 +507,7 @@ function hudMarkup(config, isTouch) {
     <div class="hit-head" id="hud-hit-head"><i></i></div>
   </div>
   <div class="tip" id="hud-tip"><span id="hud-tip-text"></span><i id="hud-tip-bar"></i></div>
-  <div class="coach" id="hud-coach">${coachMarkup(isTouch, false)}</div>
+  <div class="coach" id="hud-coach"></div>
 </div>`;
 }
 
@@ -453,80 +520,84 @@ function menuMarkup(isTouch) {
   <div class="menu-scrim"></div>
   <div class="menu-frame">
     <div class="spine">
-      <h1 class="spine-title" id="menu-title">尸潮之夜</h1>
-      <b class="seal" data-for="title" aria-hidden="true">封锁</b>
+      <h1 class="spine-title" id="menu-title"></h1>
+      <b class="seal" data-for="title" aria-hidden="true" lang="${HTML_LANG.zh}">${SEAL}</b>
     </div>
     <div class="menu-col" id="menu-col">
       <div class="menu-main" id="menu-main">
-        <p class="eyebrow" data-for="title">第一人称 · 波次生存</p>
-        <p class="name-en" data-for="title" lang="en">NIGHT OF THE HORDE</p>
-        <p class="pitch" data-for="title"><span>月下废站，孤身一人。</span><span>尸潮一波强过一波，你能撑到第几波？</span></p>
+        <p class="eyebrow" data-for="title" data-i18n="hud.menu.eyebrow"></p>
+        <p class="name-alt" data-for="title"></p>
+        <p class="pitch" data-for="title"><span data-i18n="hud.menu.pitch1"></span><span data-i18n="hud.menu.pitch2"></span></p>
         <p class="sub" data-for="pause" id="pause-sub"></p>
-        <section class="report" data-for="gameover" aria-label="本局战报">
+        <section class="report" data-for="gameover" data-i18n-label="hud.report.label">
           <div class="report-score">
-            <div><span class="report-label">得分</span><b class="num report-total" id="over-score">0</b></div>
-            <b class="stamp" id="over-stamp">新纪录</b>
-            <span class="report-best" id="over-best">最高纪录 <b class="num" id="over-best-score">0</b></span>
+            <div><span class="report-label" data-i18n="hud.score"></span><b class="num report-total" id="over-score">0</b></div>
+            <b class="stamp" id="over-stamp" data-i18n="hud.report.newBest"></b>
+            <span class="report-best" id="over-best"><b class="num" id="over-best-score">0</b></span>
           </div>
           <dl class="stats">
-            <div><dt>抵达波次</dt><dd class="num" id="over-wave">0</dd></div>
-            <div><dt>存活时间</dt><dd class="num" id="over-time">00:00</dd></div>
-            <div><dt>击杀</dt><dd class="num" id="over-kills">0</dd></div>
-            <div><dt>爆头</dt><dd><span class="num" id="over-headshots">0</span><small id="over-headshot-rate"></small></dd></div>
-            <div><dt>命中率</dt><dd><span class="num" id="over-accuracy">0</span><small>%</small></dd></div>
-            <div><dt>最高连杀</dt><dd class="num" id="over-combo">0</dd></div>
+            <div><dt data-i18n="hud.report.wave"></dt><dd class="num" id="over-wave">0</dd></div>
+            <div><dt data-i18n="hud.report.time"></dt><dd class="num" id="over-time">00:00</dd></div>
+            <div><dt data-i18n="hud.report.kills"></dt><dd class="num" id="over-kills">0</dd></div>
+            <div><dt data-i18n="hud.report.headshots"></dt><dd><span class="num" id="over-headshots">0</span><small id="over-headshot-rate"></small></dd></div>
+            <div><dt data-i18n="hud.report.accuracy"></dt><dd><span class="num" id="over-accuracy">0</span><small>%</small></dd></div>
+            <div><dt data-i18n="hud.report.streak"></dt><dd class="num" id="over-combo">0</dd></div>
           </dl>
           <p class="tally" id="over-tally"></p>
         </section>
         <div class="actions" id="menu-actions">
-          <button type="button" class="btn btn--go" id="btn-start" data-for="title">${ICON.play}<span>开始战斗</span>${isTouch ? '' : '<kbd>Enter</kbd>'}</button>
-          <button type="button" class="btn btn--go" id="btn-resume" data-for="pause">${ICON.play}<span>继续</span></button>
-          <button type="button" class="btn btn--go" id="btn-again" data-for="gameover">${ICON.play}<span>再来一局</span></button>
-          <button type="button" class="btn" id="btn-restart" data-for="pause">重新开始</button>
-          <button type="button" class="btn" id="btn-settings" data-for="title pause">设置</button>
-          <button type="button" class="btn" id="btn-quit" data-for="pause gameover">返回标题</button>
+          <button type="button" class="btn btn--go" id="btn-start" data-for="title">${ICON.play}<span data-i18n="hud.menu.start"></span>${isTouch ? '' : '<kbd>Enter</kbd>'}</button>
+          <button type="button" class="btn btn--go" id="btn-resume" data-for="pause">${ICON.play}<span data-i18n="hud.menu.resume"></span></button>
+          <button type="button" class="btn btn--go" id="btn-again" data-for="gameover">${ICON.play}<span data-i18n="hud.menu.again"></span></button>
+          <button type="button" class="btn" id="btn-restart" data-for="pause" data-i18n="hud.menu.restart"></button>
+          <button type="button" class="btn" id="btn-settings" data-for="title pause" data-i18n="hud.settings.title"></button>
+          <button type="button" class="btn" id="btn-quit" data-for="pause gameover" data-i18n="hud.menu.quit"></button>
         </div>
         <p class="best" data-for="title" id="title-best"></p>
       </div>
-      <section class="settings" id="settings" aria-label="设置">
+      <section class="settings" id="settings" data-i18n-label="hud.settings.title">
         <div class="field">
-          <label for="set-sensitivity">灵敏度</label>
+          <label for="set-sensitivity" data-i18n="hud.settings.sensitivity"></label>
           <input type="range" id="set-sensitivity" min="0.3" max="2.5" step="0.05" value="1">
           <output class="num" id="out-sensitivity" for="set-sensitivity">1.00</output>
         </div>
         <div class="field">
-          <label for="set-volume">音量</label>
+          <label for="set-volume" data-i18n="hud.settings.volume"></label>
           <input type="range" id="set-volume" min="0" max="1" step="0.01" value="0.8">
           <output class="num" id="out-volume" for="set-volume">80%</output>
         </div>
         <fieldset class="field field--seg" id="set-quality">
-          <legend>画质</legend>
+          <legend data-i18n="hud.settings.quality"></legend>
           <div class="seg">
-            <input type="radio" name="set-quality" id="set-quality-auto" value="auto"><label for="set-quality-auto">自动</label>
-            <input type="radio" name="set-quality" id="set-quality-low" value="low"><label for="set-quality-low">低</label>
-            <input type="radio" name="set-quality" id="set-quality-medium" value="medium"><label for="set-quality-medium">中</label>
-            <input type="radio" name="set-quality" id="set-quality-high" value="high"><label for="set-quality-high">高</label>
+            <input type="radio" name="set-quality" id="set-quality-auto" value="auto"><label for="set-quality-auto" data-i18n="hud.settings.qualityAuto"></label>
+            <input type="radio" name="set-quality" id="set-quality-low" value="low"><label for="set-quality-low" data-i18n="hud.settings.qualityLow"></label>
+            <input type="radio" name="set-quality" id="set-quality-medium" value="medium"><label for="set-quality-medium" data-i18n="hud.settings.qualityMedium"></label>
+            <input type="radio" name="set-quality" id="set-quality-high" value="high"><label for="set-quality-high" data-i18n="hud.settings.qualityHigh"></label>
           </div>
-          <p class="tally" id="set-quality-note" hidden>抗锯齿：重新载入后生效</p>
+          <p class="tally" id="set-quality-note" hidden data-i18n="hud.settings.reloadNote"></p>
         </fieldset>
         <div class="field field--switch">
-          <label for="set-muted">静音</label>
+          <label for="set-muted" data-i18n="hud.settings.muted"></label>
           <input type="checkbox" id="set-muted" role="switch">
         </div>
         <div class="field field--switch">
-          <label for="set-invert-y">反转 Y 轴</label>
+          <label for="set-invert-y" data-i18n="hud.settings.invertY"></label>
           <input type="checkbox" id="set-invert-y" role="switch">
         </div>
         <div class="field field--switch"${touchOnly}>
-          <label for="set-auto-fire">触屏自动开火</label>
+          <label for="set-auto-fire" data-i18n="hud.settings.autoFire"></label>
           <input type="checkbox" id="set-auto-fire" role="switch">
         </div>
-        <button type="button" class="btn" id="btn-settings-back">返回</button>
+        <button type="button" class="btn" id="btn-settings-back" data-i18n="hud.menu.back"></button>
+        <fieldset class="field field--seg field--lang" id="set-language">
+          <legend data-i18n="hud.settings.language"></legend>
+          <div class="seg">${languageMarkup()}</div>
+        </fieldset>
       </section>
     </div>
   </div>
-  <aside class="manual" id="manual" data-for="title pause" aria-label="操作说明">
-    <h2 class="manual-title">操作</h2>
+  <aside class="manual" id="manual" data-for="title pause" data-i18n-label="hud.manual.label">
+    <h2 class="manual-title" data-i18n="hud.manual.title"></h2>
     <dl class="keys">${manualMarkup(isTouch)}</dl>
   </aside>
 </div>
@@ -568,11 +639,13 @@ export function createHud(ctx) {
   const screenParts = Array.from(menu.querySelectorAll('[data-for]'), (node) => ({ node, screens: node.dataset.for.split(' ') }));
 
   const text = {
-    waveNo: textCell($('hud-wave-no')), waveLabel: textCell($('hud-wave-label')), waveLeft: textCell($('hud-wave-left')),
-    waveUnit: textCell($('hud-wave-unit')), bossPct: textCell($('hud-boss-pct')), bossWarn: textCell($('hud-boss-warn')),
+    waveNo: textCell($('hud-wave-no')), waveLeft: textCell($('hud-wave-left')), bossPct: textCell($('hud-boss-pct')),
     score: textCell($('hud-score')), comboCount: textCell($('hud-combo-count')), comboMult: textCell($('hud-combo-mult')),
-    hp: textCell($('hud-hp')), weapon: textCell($('hud-weapon')), mag: textCell($('hud-mag')), res: textCell($('hud-res')),
-    tip: textCell($('hud-tip-text')),
+    hp: textCell($('hud-hp')), mag: textCell($('hud-mag')), res: textCell($('hud-res')),
+  };
+  const words = {
+    waveLabel: keyCell($('hud-wave-label')), waveUnit: keyCell($('hud-wave-unit')), bossWarn: keyCell($('hud-boss-warn')),
+    weapon: keyCell($('hud-weapon')), tip: keyCell($('hud-tip-text')), unlock: keyCell($('hud-unlock-name')),
   };
   const flags = {
     wavePrep: flagCell($('hud-wave'), 'is-prep'), waveBoss: flagCell($('hud-wave'), 'is-boss'),
@@ -613,10 +686,10 @@ export function createHud(ctx) {
   const countLabel = $('hud-count-label');
   const countNum = $('hud-count-num');
   const unlockIcon = $('hud-unlock-icon');
-  const unlockName = $('hud-unlock-name');
   const coachEl = $('hud-coach');
   const manualLook = $('manual-look');             // absent on a touch page
-  const tipTexts = isTouch ? TIP_TEXT_TOUCH : TIP_TEXT_KEYBOARD;
+  const otherName = menu.querySelector('.name-alt');
+  const tipKeys = isTouch ? TIP_KEYS_TOUCH : TIP_KEYS_KEYBOARD;
 
   // ---- one-shot animations ----------------------------------------------------------------------
   const anim = {
@@ -643,10 +716,18 @@ export function createHud(ctx) {
    * A stack whose rows can differ in height (a toast may wrap) calls measure(): each row then also carries
    * its own height (`--h`) and the summed height of the rows above it (`--above`), and the style sheet
    * stacks by those.
+   * After a change of language reword() has each row worded again, the ones that have left the screen too
+   * (a row keeps its last line until it is claimed again). A line that came worded from another system
+   * cannot be: on screen it finishes as it is, and no line of the old language stays in the pool.
    */
   function createStack(container, count, className, bodyMarkup, motion) {
     const rows = [];
     let sequence = 0;
+
+    function empty(row) {
+      row.stale = false;
+      for (let i = 0; i < row.parts.length; i++) row.parts[i].textContent = '';
+    }
 
     function layout() {
       for (let i = 0; i < rows.length; i++) {
@@ -670,6 +751,7 @@ export function createHud(ctx) {
     function release(row) {
       if (!row.active) return;
       row.active = false;
+      if (row.stale) empty(row);
       layout();
     }
 
@@ -680,7 +762,8 @@ export function createHud(ctx) {
       container.appendChild(node);
       const row = {
         node, body: node.firstElementChild, parts: node.firstElementChild.children,
-        active: false, fresh: false, order: 0, slot: -1, height: 0, above: 0, anim: null,
+        active: false, fresh: false, stale: false, order: 0, slot: -1, height: 0, above: 0, anim: null,
+        word: null, kind: '', count: 0,     // what the row's line is worded from (see toast and pop)
       };
       row.anim = oneShot(row.body, motion, calm);
       if (row.anim) row.anim.onfinish = () => release(row);
@@ -697,6 +780,7 @@ export function createHud(ctx) {
         }
         row.active = true;
         row.fresh = true;
+        row.stale = false;
         row.order = ++sequence;
         layout();
         replay(row.anim);
@@ -713,7 +797,19 @@ export function createHud(ctx) {
         layout();
       },
       clear() {
-        for (let i = 0; i < rows.length; i++) { halt(rows[i].anim); rows[i].active = false; }
+        for (let i = 0; i < rows.length; i++) {
+          halt(rows[i].anim);
+          rows[i].active = false;
+          if (rows[i].stale) empty(rows[i]);
+        }
+      },
+      /** `again(row)` words a row's line in the language in use, or returns false for a line it cannot word. */
+      reword(again) {
+        for (let i = 0; i < rows.length; i++) {
+          if (again(rows[i])) continue;
+          if (rows[i].active) rows[i].stale = true;
+          else empty(rows[i]);
+        }
       },
     };
   }
@@ -750,6 +846,12 @@ export function createHud(ctx) {
   let popAmount = 0;
   let popKills = 0;
   let popHeads = 0;
+  const popCount = { n: 0 };      // scratch parameters for a pop-up's line
+
+  // What the banner and the countdown last showed, kept as numbers: their lines are worded from these, and
+  // worded again when the language changes (in flight or over, no line of the old language stays in them).
+  const bannerNow = { kind: '', wave: 0, total: 0, bonus: 0, flawless: 0 };
+  let countWave = 0;              // 0: no countdown yet
 
   const hurtFrames = [{ opacity: HURT_FLASH_MAX }, { opacity: 0 }];   // scratch keyframes, rewritten per hit
   let hurtPeak = HURT_FLASH_MAX;
@@ -763,13 +865,21 @@ export function createHud(ctx) {
   let warnHeld = false;           // it has been stopped, at full strength
 
   // ---- feedback helpers -------------------------------------------------------------------------
-  function toast(message, tone, iconMarkup) {
+  /** `word` returns the line again in the language in use; a notice from another system has none. */
+  function toast(message, tone, iconMarkup, word) {
     if (!message) return;
     const row = toasts.push();
+    row.word = word || null;
     row.node.dataset.tone = tone === 'warn' || tone === 'info' ? tone : 'good';
     row.parts[0].innerHTML = iconMarkup || '';
     setPhrases(row.parts[1], String(message));
     toasts.measure();
+  }
+
+  function rewordToast(row) {
+    if (!row.word) return false;
+    setPhrases(row.parts[1], row.word());
+    return true;
   }
 
   /** Banners and countdowns take width from the toast column on some layouts, so its lines may wrap anew. */
@@ -779,11 +889,28 @@ export function createHud(ctx) {
     toasts.measure();
   }
 
-  function pop(kind, amountText, tag) {
+  /**
+   * A pop-up's words come from what it counts: the kills of one burst beside the points they brought, or the
+   * length of a streak that ended.
+   */
+  function wordPop(row) {
+    popCount.n = row.count;
+    if (row.kind === 'end') {
+      row.parts[0].textContent = t('hud.pop.streakEnd');
+      row.parts[1].textContent = t('hud.pop.streak', popCount);
+    } else {
+      row.parts[0].textContent = row.count > 1 ? t('hud.pop.kills', popCount) : (row.kind === 'head' ? t('hud.pop.headshot') : '');
+    }
+    return true;
+  }
+
+  function pop(kind, count, points) {
     const row = pops.push();
+    row.kind = kind;
+    row.count = count;
     row.node.dataset.kind = kind;
-    row.parts[0].textContent = tag;
-    row.parts[1].textContent = amountText;
+    row.parts[1].textContent = kind === 'end' ? '' : `+${formatInt(points)}`;
+    wordPop(row);
   }
 
   /** The red flash is as strong as the hit: a scratch tints the screen, only a heavy blow floods it. */
@@ -800,14 +927,41 @@ export function createHud(ctx) {
     replay(hurt);
   }
 
-  function banner(kind, main, bonus, sub) {
-    halt(anim.count);
-    bannerEl.dataset.kind = kind;
+  function wordBanner() {
+    const b = bannerNow;
+    let main = '';
+    let bonus = '';
+    let sub = '';
+    if (b.kind === 'boss') {
+      main = t('hud.banner.boss', { name: t('common.zombie.boss') });
+      sub = t('hud.banner.bossWave', { n: b.wave });
+    } else if (b.kind === 'wave') {
+      main = t('hud.banner.wave', { n: b.wave });
+      if (b.total > 0) sub = t('hud.banner.closing', { n: b.total });
+    } else if (b.kind === 'clear') {
+      main = t('hud.banner.clear');
+      if (b.bonus > 0) bonus = `+${formatInt(b.bonus)}`;
+      if (b.flawless > 0) sub = t('hud.banner.flawless', { n: formatInt(b.flawless) });
+    } else {
+      return;
+    }
     bannerText.textContent = main;
     bannerBonus.textContent = bonus;
     bannerSub.textContent = sub;
+  }
+
+  /** Show the banner for what bannerNow holds. */
+  function banner(kind) {
+    halt(anim.count);
+    bannerNow.kind = kind;
+    bannerEl.dataset.kind = kind;
+    wordBanner();
     replay(anim.banner);
     announceUntil = performance.now() + MOTION.banner.ms;
+  }
+
+  function wordCount() {
+    if (countWave > 0) countLabel.textContent = t('hud.banner.wave', { n: countWave });
   }
 
   /** Clockwise angle (radians) from the player's facing direction to a horizontal world offset. */
@@ -914,22 +1068,24 @@ export function createHud(ctx) {
 
   events.on('wave:start', (e) => {
     if (!e) return;
-    if (e.isBoss) banner('boss', `${config.zombies.boss.name}来袭`, '', `第 ${e.wave} 波`);
-    else banner('wave', `第 ${e.wave} 波`, '', e.total > 0 ? `${e.total} 只感染者逼近` : '');
+    bannerNow.wave = e.wave;
+    bannerNow.total = e.total;
+    banner(e.isBoss ? 'boss' : 'wave');
   });
 
   events.on('wave:clear', (e) => {
     if (!e) return;
     // score.onWaveClear folds the flawless bonus into `bonus`; show the two parts separately.
-    const flawless = e.flawless ? config.score.flawlessBonus : 0;
-    const base = (e.bonus || 0) - flawless;
-    banner('clear', '清场完成', base > 0 ? `+${formatInt(base)}` : '', flawless > 0 ? `无伤奖励 +${formatInt(flawless)}` : '');
+    bannerNow.flawless = e.flawless ? config.score.flawlessBonus : 0;
+    bannerNow.bonus = (e.bonus || 0) - bannerNow.flawless;
+    banner('clear');
   });
 
   events.on('wave:countdown', (e) => {
     if (!e) return;
     halt(anim.banner);
-    countLabel.textContent = `第 ${e.wave} 波`;
+    countWave = e.wave;
+    wordCount();
     countNum.textContent = e.seconds;
     replay(anim.count);
     announceUntil = performance.now() + COUNT_HOLD_MS;
@@ -950,7 +1106,7 @@ export function createHud(ctx) {
   });
 
   events.on('combo:end', (e) => {
-    if (e && e.count >= COMBO_END_SHOWN_FROM) pop('end', `${e.count} 连杀`, '连杀中断');
+    if (e && e.count >= COMBO_END_SHOWN_FROM) pop('end', e.count, 0);
   });
 
   events.on('player:hurt', (e) => {
@@ -963,18 +1119,18 @@ export function createHud(ctx) {
   events.on('player:heal', () => replay(anim.heal));
 
   events.on('pickup:collect', (e) => {
-    if (e && e.label) toast(e.label, 'good', PICKUP_ICON[e.kind]);
+    if (e && e.label) toast(e.label, 'good', PICKUP_ICON[e.kind], e.word);
   });
 
   events.on('ui:notify', (e) => {
-    if (e) toast(e.text, e.tone, '');
+    if (e) toast(e.text, e.tone, '', e.word);
   });
 
   events.on('weapon:unlock', (e) => {
     const def = e && config.weapons[e.weaponId];
     if (!def) return;
     unlockIcon.innerHTML = ICON[def.id] || '';
-    unlockName.textContent = def.name;
+    setKey(words.unlock, `common.weapon.${def.id}`);
     replay(anim.unlock);
     endCoach();
   });
@@ -986,12 +1142,13 @@ export function createHud(ctx) {
     if (e) replay(e.what === 'grenade' ? anim.noNades : slotShakes[e.index]);
   });
 
-  events.on('boss:spawn', () => toast(`${config.zombies.boss.name}现身`, 'warn', ''));
+  const bossHere = () => t('hud.boss.here', { name: t('common.zombie.boss') });
+  events.on('boss:spawn', () => toast(bossHere(), 'warn', '', bossHere));
 
   events.on('boss:telegraph', (e) => {
     if (!e) return;
     const slam = e.kind === 'slam';
-    setText(text.bossWarn, slam ? '震地 · 跳起躲开' : '冲锋 · 持续横移');
+    setKey(words.bossWarn, slam ? 'hud.boss.slam' : 'hud.boss.charge');
     replay(anim.bossWarn);
     // A slam lands while its warning shows. A charge misses only a player who keeps moving sideways until
     // the boss has arrived, well after the warning would have gone: that one is kept up while the charge
@@ -1059,7 +1216,7 @@ export function createHud(ctx) {
     const def = cur.def;
     if (lastWeaponId !== cur.id) {
       lastWeaponId = cur.id;
-      setText(text.weapon, def.name);
+      setKey(words.weapon, `common.weapon.${cur.id}`);
     }
     const mag = cur.mag > 0 ? cur.mag : 0;
     const endless = cur.reserve === Infinity;
@@ -1103,7 +1260,7 @@ export function createHud(ctx) {
       lastTip = tip;
       setFlag(flags.tipOn, tip !== TIP_NONE);
       if (tip !== TIP_NONE) {
-        setText(text.tip, tipTexts[tip]);
+        setKey(words.tip, tipKeys[tip]);
         tipEl.dataset.tone = TIP_TONE[tip];
       }
     }
@@ -1119,9 +1276,9 @@ export function createHud(ctx) {
     setFlag(flags.wavePrep, wave === 0);
     setFlag(flags.waveBoss, !resting && !!director.isBoss);
     setText(text.waveNo, wave);
-    setText(text.waveLabel, resting ? (wave === 0 ? '开战' : '下一波') : '剩余');
+    setKey(words.waveLabel, resting ? (wave === 0 ? 'hud.wave.first' : 'hud.wave.next') : 'hud.wave.left');
     setText(text.waveLeft, shown);
-    setText(text.waveUnit, resting ? '秒' : '');
+    setKey(words.waveUnit, resting ? 'hud.wave.seconds' : '');
     // The thin line under the plate fills as the wave is cleared.
     const total = director.total > 0 ? director.total : 0;
     setScale(fills.waveBar, resting ? (wave === 0 ? 0 : 1) : (total > 0 ? 1 - shown / total : 0));
@@ -1253,8 +1410,7 @@ export function createHud(ctx) {
       pendingHead = false;
     }
     if (popKills > 0) {
-      const tag = popKills > 1 ? `${popKills} 杀` : (popHeads > 0 ? '爆头' : '');
-      pop(popHeads > 0 ? 'head' : 'kill', `+${formatInt(popAmount)}`, tag);
+      pop(popHeads > 0 ? 'head' : 'kill', popKills, popAmount);
       replay(anim.scoreBump);
       popAmount = 0;
       popKills = 0;
@@ -1526,7 +1682,7 @@ export function createHud(ctx) {
   // ---- menus ------------------------------------------------------------------------------------
   const focusOpts = { preventScroll: true };
   const primaryButton = { title: $('btn-start'), pause: $('btn-resume'), gameover: $('btn-again') };
-  const screenTitles = { title: '尸潮之夜', pause: '暂停', gameover: '你倒下了' };
+  const screenTitles = { title: 'common.title', pause: 'hud.title.pause', gameover: 'hud.title.gameover' };
 
   // A document the user has not acted on yet may not move the focus by script: a sandboxed frame refuses
   // it, with an error on the console each time. Until then a request is only remembered, and the first key
@@ -1561,6 +1717,7 @@ export function createHud(ctx) {
     invertY: $('set-invert-y'), autoFire: $('set-auto-fire'),
   };
   const qualityInputs = Array.from(root.querySelectorAll('input[name="set-quality"]'));
+  const languageInputs = Array.from(root.querySelectorAll('input[name="set-language"]'));
   const outSensitivity = $('out-sensitivity');
   const outVolume = $('out-volume');
   const qualityNote = $('set-quality-note');
@@ -1647,6 +1804,19 @@ export function createHud(ctx) {
   for (let i = 0; i < qualityInputs.length; i++) {
     qualityInputs[i].addEventListener('change', (e) => { if (e.target.checked) commitSetting('quality', e.target.value); });
   }
+
+  /** The language is not one of ctx.settings: src/i18n.js keeps the choice and tells every system of a change. */
+  function showLanguage() {
+    const lang = getLanguage();
+    for (let i = 0; i < languageInputs.length; i++) languageInputs[i].checked = languageInputs[i].value === lang;
+  }
+  for (let i = 0; i < languageInputs.length; i++) {
+    languageInputs[i].addEventListener('change', (e) => {
+      if (!e.target.checked) return;
+      events.emit('ui:click', {});
+      setLanguage(e.target.value);
+    });
+  }
   events.on('settings:change', (e) => {
     if (!e) return;
     showSetting(e.key, e.value);
@@ -1664,10 +1834,44 @@ export function createHud(ctx) {
     if (screen && view === 'settings') showQualityNote();
   });
 
+  /**
+   * The spine names the screen, or the open panel. The game's own name, where it is of several words, is set
+   * as a lead-in and its last word, each in an element of its own: the style sheet makes a lockup of the two.
+   */
+  function showMenuTitle() {
+    const named = view !== 'settings' && screen !== 'pause' && screen !== 'gameover';
+    const title = t(view === 'settings' ? 'hud.settings.title' : (screenTitles[screen] || screenTitles.title));
+    const cut = named ? title.lastIndexOf(' ') : -1;
+    if (cut < 0) {
+      menuTitle.textContent = title;
+      return;
+    }
+    menuTitle.textContent = '';
+    const lead = document.createElement('span');
+    lead.className = 'spine-lead';
+    lead.textContent = title.slice(0, cut);
+    const last = document.createElement('span');
+    last.className = 'spine-last';
+    last.textContent = title.slice(cut + 1);
+    menuTitle.append(lead, ' ', last);
+  }
+
+  /**
+   * The line under the eyebrow gives the game's name in the language that is not in use, in capitals where
+   * that language has them: beside the title it is an ornament, and it is marked as text of that language.
+   */
+  function showOtherName() {
+    const lang = getLanguage();
+    let other = lang;
+    for (let i = 0; i < LANGUAGES.length && other === lang; i++) other = LANGUAGES[i];
+    otherName.lang = HTML_LANG[other];
+    otherName.textContent = t('common.title', null, other).toUpperCase();
+  }
+
   function setView(next) {
     view = next;
     menu.dataset.view = next;
-    menuTitle.textContent = next === 'settings' ? '设置' : (screenTitles[screen] || screenTitles.title);
+    showMenuTitle();
     menuCol.scrollTop = 0;          // every view opens at its top, wherever the one before it was scrolled to
   }
 
@@ -1688,22 +1892,58 @@ export function createHud(ctx) {
     focusOn(primaryButton[screen] || $('btn-settings'));
   }
 
-  function fillTitle(data) {
-    const best = (data && data.best) || {};
+  // What the three screens' own lines were last built from: they are worded again from these when the
+  // language changes, whichever screen is up (null: the line has not been built yet).
+  let shownBest = null;           // title: the record
+  let shownPause = null;          // pause: { wave, points }
+  let shownStats = null;          // game over: the run's statistics
+
+  function wordTitle() {
+    const best = shownBest;
     const line = $('title-best');
     if (best.score > 0) {
-      line.innerHTML = `最高纪录<b class="num">${formatInt(best.score)}</b>分 · 第<b class="num">${best.wave | 0}</b>波`;
+      setFramed(line, t('hud.menu.best'), { score: numberNode(formatInt(best.score)), wave: numberNode(best.wave | 0) });
     } else {
-      line.textContent = '还没有纪录，今晚是第一夜';
+      line.textContent = t('hud.menu.noBest');
+    }
+  }
+
+  function fillTitle(data) {
+    shownBest = (data && data.best) || {};
+    wordTitle();
+  }
+
+  function wordPause() {
+    const line = $('pause-sub');
+    if (shownPause.wave > 0) {
+      setFramed(line, t('hud.menu.paused'), { wave: numberNode(shownPause.wave), score: numberNode(formatInt(shownPause.points)) });
+    } else {
+      line.textContent = t('hud.menu.pausedPrep');
     }
   }
 
   function fillPause() {
-    const wave = ctx.director ? ctx.director.wave | 0 : 0;
-    const points = ctx.score ? ctx.score.score : 0;
-    $('pause-sub').innerHTML = wave > 0
-      ? `第 <b class="num">${wave}</b> 波 · <b class="num">${formatInt(points)}</b> 分`
-      : '备战中';
+    shownPause = { wave: ctx.director ? ctx.director.wave | 0 : 0, points: ctx.score ? ctx.score.score : 0 };
+    wordPause();
+  }
+
+  /** Kills by zombie type, in the order of CONFIG.zombies; names come from the string table, counts are numbers. */
+  function wordTally() {
+    const st = shownStats;
+    const line = $('over-tally');
+    const byType = st.byType || {};
+    line.textContent = '';
+    const add = (name, n) => {
+      const item = document.createElement('span');
+      item.append(name, numberNode(n));
+      line.appendChild(item);
+    };
+    for (const type in config.zombies) {
+      const n = byType[type] | 0;
+      if (n > 0) add(t(`common.zombie.${type}`), n);
+    }
+    if ((st.grenadeKills | 0) > 0) add(t('hud.report.explosive'), st.grenadeKills | 0);
+    line.hidden = !line.firstChild;
   }
 
   function fillGameOver(stats) {
@@ -1721,18 +1961,8 @@ export function createHud(ctx) {
     $('over-headshot-rate').textContent = kills > 0 ? `${Math.round((headshots / kills) * 100)}%` : '';
     $('over-accuracy').textContent = Math.round((st.accuracy > 0 ? Math.min(1, st.accuracy) : 0) * 100);
     $('over-combo').textContent = st.bestCombo | 0;
-
-    // Kills by zombie type, in the order of CONFIG.zombies; names come from the config, counts are numbers.
-    let tally = '';
-    const byType = st.byType || {};
-    for (const type in config.zombies) {
-      const n = byType[type] | 0;
-      if (n > 0) tally += `<span>${config.zombies[type].name}<b class="num">${n}</b></span>`;
-    }
-    if ((st.grenadeKills | 0) > 0) tally += `<span>爆炸击杀<b class="num">${st.grenadeKills | 0}</b></span>`;
-    const line = $('over-tally');
-    line.innerHTML = tally;
-    line.hidden = tally === '';
+    shownStats = st;
+    wordTally();
   }
 
   function showScreen(name, data) {
@@ -1884,6 +2114,42 @@ export function createHud(ctx) {
     });
   }
 
+  // ---- wording -----------------------------------------------------------------------------------
+  // Lines with a counter of their own inside them: the words around it are the table's.
+  const framedLines = [
+    { node: text.waveNo.el.parentNode, key: 'hud.wave.plate', parts: { n: text.waveNo.el } },
+    { node: text.comboCount.el.parentNode, key: 'hud.combo.plate', parts: { n: text.comboCount.el } },
+    { node: $('over-best'), key: 'hud.report.best', parts: { score: $('over-best-score') } },
+  ];
+
+  /**
+   * Word everything in the language in use. A node that names its entry is filled by localize(); the rest is
+   * what was built around numbers or out of several entries, from what each of them last showed.
+   */
+  function wordAll() {
+    localize(root);
+    for (let i = 0; i < framedLines.length; i++) setFramed(framedLines[i].node, t(framedLines[i].key), framedLines[i].parts);
+    showMenuTitle();
+    showOtherName();
+    coachEl.innerHTML = coachMarkup(isTouch, freeLook);
+    if (shownBest) wordTitle();
+    if (shownPause) wordPause();
+    if (shownStats) wordTally();
+    wordBanner();
+    wordCount();
+    showLanguage();
+  }
+
+  // A change of language can come at any moment and from anywhere, with any screen up. The controls are not
+  // rebuilt, so the focus stays where it is; what was sized by a text is fitted to the new one.
+  onLanguageChange(() => {
+    wordAll();
+    toasts.reword(rewordToast);
+    pops.reword(wordPop);
+    toasts.measure();
+    if (screen && view === 'settings') showQualityNote();
+  });
+
   // ---- start-up ---------------------------------------------------------------------------------
   // Promote the parked font stylesheet (see index.html) once it has loaded.
   const fontLink = document.getElementById('font-css');
@@ -1899,6 +2165,7 @@ export function createHud(ctx) {
     document.documentElement.style.setProperty('--app-w', `${app.clientWidth}px`);
     document.documentElement.style.setProperty('--app-h', `${app.clientHeight}px`);
   }
+  wordAll();
   showAllSettings();
 
   return { showScreen, update, reset };

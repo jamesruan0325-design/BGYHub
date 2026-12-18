@@ -147,6 +147,8 @@ body {
   position: absolute; left: var(--pad); bottom: var(--pad); margin: 0;
   color: var(--ash); font-size: var(--fs-small); letter-spacing: .3em;
 }
+/* The page carries the line in each language; the one that is not the page's is left out. */
+html:lang(zh) .boot:lang(en), html:lang(en) .boot:lang(zh) { display: none; }
 
 /* ---------- shared atoms ---------- */
 .num {
@@ -232,7 +234,7 @@ kbd {
   content: ""; width: 2.2rem; height: .55rem; flex: none;
   background: repeating-linear-gradient(-45deg, var(--sodium) 0 .28rem, transparent .28rem .56rem);
 }
-.name-en { margin: -.6rem 0 0; color: var(--ash); font: 600 var(--fs-small)/1.2 var(--font-num); letter-spacing: .5em; }
+.name-alt { margin: -.6rem 0 0; color: var(--ash); font: 600 var(--fs-small)/1.2 var(--font-num); letter-spacing: .5em; }
 .pitch { margin: 0; font-size: var(--fs-lead); line-height: 1.7; text-shadow: var(--shade); }
 .pitch span { display: block; text-wrap: balance; }
 .sub { margin: 0; color: var(--ash); font-size: var(--fs-body); letter-spacing: .12em; text-shadow: var(--shade); }
@@ -390,6 +392,46 @@ input[type="checkbox"]:focus-visible { outline: 2px solid var(--sodium); outline
 .is-touch .field--switch > label { align-self: stretch; display: flex; align-items: center; min-height: var(--tap); }
 .is-touch input[type="checkbox"]::after { content: ""; position: absolute; inset: min(0px, (1.9rem - var(--tap)) / 2 - 1px) 0; left: -1rem; }
 .is-touch .seg label { display: flex; align-items: center; justify-content: center; min-height: var(--tap); }
+
+/* The language switch is the last thing in the panel and takes no line of its own: it keeps the far end of the
+   line the way back is on, as high as that button. Every layout below is tightened until the panel just fits its
+   smallest screen, and one more row would make the smallest of them scroll. Each language goes by its own name,
+   so the group's label is shown only where there is width to spare (it stays what the group is called). */
+.settings { position: relative; }
+.settings .field--lang { position: absolute; right: 0; bottom: 0; width: auto; height: 3.2rem; min-height: 0; padding: 0; border: 0; }
+.settings .field--lang > legend { position: absolute; top: 0; right: 100%; float: none; width: auto; margin: 0 .8rem 0 0; line-height: 3.2rem; white-space: nowrap; }
+.field--lang .seg { height: 100%; align-items: center; }
+.field--lang .seg label { flex: none; }
+.field--lang .seg label:lang(en) { letter-spacing: .04em; }   /* a name in Latin letters is not tracked as characters are */
+@media (max-width: 479px) {
+  .settings .field--lang > legend { clip-path: inset(50%); }
+}
+/* In a column too narrow for the button and the switch as they are, the button and the two names are set
+   tighter. */
+@media (max-width: 350px) {
+  .settings .btn { padding-inline: .6rem; }
+  .settings .field--lang .seg label { padding-inline: .3rem; }
+}
+/* On a phone on its side the button shares its line with the auto-fire switch, and the language switch gets a line
+   under it. Up to 365px of height the panel has no room for that line: there the auto-fire switch and the button
+   move over by as much as the language switch lacks, and the label is left out. They move no further than the
+   auto-fire label can spare: it keeps to one line. Under 540px of width the three fit only with the button and
+   the two names set tighter. */
+@media (max-height: 460px) and (min-width: 480px) {
+  .is-touch .settings .field--lang { position: relative; justify-self: end; margin-top: .6rem; }
+}
+@media (max-height: 365px) and (min-width: 480px) {
+  .is-touch .settings .field--lang { position: absolute; margin-top: 0; }
+  .is-touch .settings .field--lang > legend { clip-path: inset(50%); }
+  .is-touch #set-auto-fire { margin-right: 1.6rem; }
+  .is-touch .settings .btn { margin-left: -1.6rem; }
+  .is-touch .field:has(> #set-auto-fire) > label { white-space: nowrap; }
+}
+@media (max-height: 365px) and (min-width: 480px) and (max-width: 539px) {
+  .is-touch #set-auto-fire { margin-right: 1rem; }
+  .is-touch .settings .btn { margin-left: -1rem; padding-inline: .6rem; }
+  .is-touch .settings .field--lang .seg label { padding-inline: .3rem; }
+}
 
 /* Field manual: the controls for this device, bolted to the bottom-right corner. */
 .manual {
@@ -836,7 +878,7 @@ input[type="checkbox"]:focus-visible { outline: 2px solid var(--sodium); outline
    width, so each step is set for the tallest frame of its width. First the English name is tracked tighter so that
    it stays on one line (the column needs every line it has) ... */
 @media (max-width: 408px) {
-  .name-en { letter-spacing: .26em; }
+  .name-alt { letter-spacing: .26em; }
 }
 /* ... then the start plate has no room for its key hint ... */
 @media (max-width: 366px) {
@@ -845,7 +887,7 @@ input[type="checkbox"]:focus-visible { outline: 2px solid var(--sodium); outline
 /* ... and on the narrowest both title lines are tighter still */
 @media (max-width: 344px) {
   .eyebrow { letter-spacing: .2em; }
-  .name-en { letter-spacing: .18em; }
+  .name-alt { letter-spacing: .18em; }
 }
 /* square and portrait windows wider than a phone (side panels, tablets held upright): beside the spine there is
    no width for the manual as a third column, so it goes under the menu as it does on a narrow screen */
@@ -1078,13 +1120,160 @@ input[type="checkbox"]:focus-visible { outline: 2px solid var(--sodium); outline
 @media (orientation: landscape) and (max-height: 370px) and (max-width: 600px) {
   #hud-root:not(.is-touch) .chip > span { display: none; }
 }
+
+/* ---------- English ---------- */
+/* Everything above is set for Chinese: a brush face for the display lines, and tracking wide enough for square
+   characters. English is set in the condensed face of the numerals wherever a line is a label, a plate or a
+   title: in capitals (the string table keeps its entries in normal case) with tracking of its own. A line that
+   is a sentence is set in the system face. Sizes and line heights are the Chinese ones, so no plate changes its
+   height. What stays Chinese on an English screen (the seal, the game's Chinese name, the name of the other
+   language) is marked lang="zh-CN" and keeps the Chinese faces.
+   Where the web font does not arrive the capitals fall back on a condensed face of the system: by name where it
+   has one, and by width (font-stretch) where the narrow cut belongs to a family with a width axis (Bahnschrift on
+   Windows) or is the system's condensed sans (sans-serif-condensed on Android). */
+html:lang(en) {
+  --font-caps: "Barlow Condensed", "DIN Condensed", "Bahnschrift", "Roboto Condensed", sans-serif-condensed, "Arial Narrow", "Liberation Sans Narrow", system-ui, sans-serif;
+  --font-display: var(--font-caps);
+  --font-body: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+}
+html:lang(en) :lang(zh) {
+  --font-caps: "Noto Sans SC", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "WenQuanYi Micro Hei", "WenQuanYi Zen Hei", system-ui, sans-serif;
+  --font-display: "Ma Shan Zheng", "Xingkai SC", "STXingkai", "华文行楷", "Noto Sans SC", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+}
+html:lang(en) :is(.boot, .eyebrow, .btn, .stamp, .report-label, .stats dt, .field > label, .field > legend, .seg label, .manual-title,
+  .keys dd, .keys dt, .wave-plate, .boss-name, .boss-warn, .banner-main, .banner-sub, .count-label, .score-label, .combo-count, .pop-tag,
+  .unlock-label, .unlock-name, .chip, .ammo-name, .tip, .coach) {
+  font-family: var(--font-caps); font-stretch: 75%; text-transform: uppercase;
+}
+html:lang(en) :is(.boot, .manual-title, .count-label) { letter-spacing: .2em; }
+html:lang(en) :is(.eyebrow, .report-label, .score-label, .unlock-label, .banner-sub, .wave-prep) { letter-spacing: .14em; }
+html:lang(en) :is(.btn, .stamp, .stats dt, .field > label, .field > legend, .keys dd, .keys dt, .wave-no, .wave-tag, .wave-left,
+  .boss-warn, .combo-count, .unlock-name, .chip, .ammo-name, .tip, .coach) { letter-spacing: .08em; }
+html:lang(en) :is(.seg label, .pop-tag, .banner-main) { letter-spacing: .04em; }
+html:lang(en) .boss-name { letter-spacing: .02em; white-space: nowrap; }
+html:lang(en) :is(.pitch, .sub, .best, .report-best, .tally, .toast-body, .keys .keys-note) { letter-spacing: .01em; }
+html:lang(en) .score-label { margin-right: -.14em; }
+html:lang(en) .pitch { line-height: 1.5; }
+html:lang(en) #hud-wave-unit { text-transform: none; }   /* the unit of the countdown: "s" */
+html:lang(en) .field--seg:not(.field--lang) .seg label { padding-inline: .25rem; }   /* four words share the width four characters had */
+/* The two languages go by their own names, as written. */
+html:lang(en) .field--lang .seg label { text-transform: none; }
+/* The title lines of a narrow phone, tracked to stay on one line as the Chinese ones are. */
+@media (max-width: 408px) {
+  html:lang(en) .eyebrow { letter-spacing: .08em; }
+}
+@media (max-width: 344px) {
+  html:lang(en) .eyebrow { letter-spacing: .02em; }
+}
+
+/* The spine. Words cannot stand one letter to a line as characters do: the title is turned on its side and reads
+   down the spine, as wide as the brush column: the last word of the game's name in letters that fill it, the
+   words before it small beside it. It is never set smaller than the smallest brush title. The seal stays the
+   red Chinese stamp it is. */
+html:lang(en) .spine-title {
+  width: auto; word-break: normal; white-space: nowrap; writing-mode: vertical-rl; text-align: start;
+  font: 700 condensed calc(var(--fs-hero) * .9)/.78 var(--font-caps); text-transform: uppercase; letter-spacing: .02em;
+}
+html:lang(en) :is([data-screen="pause"], [data-screen="gameover"]) .spine-title,
+html:lang(en) .menu[data-view="settings"] .spine-title { font-size: calc(var(--fs-hero) * .8); }
+html:lang(en) .spine-lead, html:lang(en) .spine-last { display: block; }
+html:lang(en) .spine-lead { font-size: .26em; line-height: 1.25; letter-spacing: .3em; }
+/* Under the eyebrow, where the Chinese screen has the English name, the English one has the Chinese name. A
+   window both narrow and low has no line to spare for it: the pitch takes four there. */
+html:lang(en) .name-alt { font: 400 var(--fs-title)/1.15 var(--font-display); font-synthesis: none; letter-spacing: .3em; }
+@media (max-width: 479px) and (max-height: 359px) {
+  html:lang(en) .name-alt { display: none; }
+}
+/* Nor has the narrowest upright phone, where the pitch takes five: without that line, and with the pitch and
+   the column set closer, the column ends at the best score as the Chinese one does, also when a long record
+   in a wide system face takes two lines. */
+@media (max-width: 344px) and (max-height: 640px) {
+  html:lang(en) .name-alt { display: none; }
+  html:lang(en) .pitch { line-height: 1.35; }
+}
+@media (max-width: 344px) and (min-height: 461px) and (max-height: 640px) {
+  html:lang(en) .menu-main { gap: .9rem; }   /* a lower window sets the column closer than this in both languages */
+}
+
+/* On touch the card says where and what in sentences. Beside the menu it is kept as wide as the Chinese card,
+   which leaves the menu its column; the sentences wrap. (A length, not a share of the column: the column is as
+   wide as the card asks, and would follow the longest sentence if the card's limit were measured against it.) */
+html:lang(en) .is-touch .keys dt { flex: none; min-width: 6.4em; white-space: nowrap; }
+html:lang(en) .is-touch .keys dd, html:lang(en) .keys .keys-note { font-family: var(--font-body); font-stretch: normal; text-transform: none; letter-spacing: .01em; }
+@media (min-width: 641px) {
+  html:lang(en) .is-touch .manual { max-width: 21rem; }
+}
+
+/* The boss's name is as long as the bar is wide on a small screen. Where the two do not fit side by side a
+   warning takes the name's place for as long as it shows, as it does on an upright phone in Chinese. */
+html:lang(en) .is-touch .boss-head { position: relative; }
+html:lang(en) .is-touch .boss-warn { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; margin: 0; background: var(--night); }
+@media (max-width: 879px), (max-aspect-ratio: 7/5) {
+  html:lang(en) .boss-head { position: relative; }
+  html:lang(en) .boss-warn { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; margin: 0; background: var(--night); }
+}
+/* The strip along the top of a touch screen: the boss tag of the wave plate would push the plate under the
+   ammunition (the bar below it names the boss), and the weapon's name stays on one line beside the grenades. */
+html:lang(en) .is-touch .wave.is-boss .wave-tag { display: none; }
+html:lang(en) .is-touch .ammo-head { gap: .4rem; }
+html:lang(en) .is-touch .ammo-name { letter-spacing: .02em; white-space: nowrap; }
+html:lang(en) .is-touch .combo-count { letter-spacing: .02em; }
+/* The plates are measured for the condensed face. One of the system's that stands in for it may be wider, and
+   three plates have no room to give. On an upright phone the boss's bar ends 6.2rem short of the score's edge,
+   and the widest multiplier, in the widest numerals and as it swells on a kill, leaves 1.5rem of that. The line
+   over the bar may be that much longer than the bar (in the condensed face the name passes the bar's end by
+   1.4rem on the narrowest phone), so a warning still covers the whole name; a name longer than that is cut off
+   there. (The name's box reaches .6rem past its other three edges, where its shadow is, and is cut at the box.) */
+@media (orientation: portrait) {
+  html:lang(en) .is-touch .boss-head { width: fit-content; min-width: 100%; max-width: calc(100% + 1.5rem); }
+  html:lang(en) .is-touch .boss-name { min-width: 0; margin: -.6rem 0 -.6rem -.6rem; padding: .6rem 0 .6rem .6rem; overflow: hidden; overflow: clip; }
+}
+/* ... on a phone on its side the streak and its multiplier have the 9.4rem between the ammunition and the pause
+   button: the count gets what the multiplier leaves of 9rem. Where that is too little for the line, the number
+   stays and the word goes to a second line, which is not shown ... */
+@media (orientation: landscape) {
+  html:lang(en) .is-touch .combo { grid-template-columns: minmax(0, 1fr) auto; max-width: 9rem; }
+  html:lang(en) .is-touch .combo-count { max-height: 1.9rem; overflow: hidden; overflow: visible clip; text-align: right; }
+}
+/* ... and in a low mouse window the ammunition tip lies level with the weapon slots, where the longest Chinese
+   line, 12.7rem with its plate, ends at the first slot's key: a line wider than that is set on two, parted at
+   its dot (the only place the string table lets it break). (Up to 340px of height a second line would lie on
+   the weapon's name.) */
+@media (orientation: landscape) and (min-height: 341px) and (max-height: 430px) and (max-width: 760px) {
+  html:lang(en) #hud-root:not(.is-touch) .tip { max-width: 12.7rem; white-space: normal; text-align: center; }
+}
+/* Up to 539px of width the wave plate hangs between the thumbs, and the English one would reach under the jump
+   button where the Chinese one is clear: it is set closer, and before a wave it shows the countdown alone. */
+@media (orientation: landscape) and (max-width: 539px) {
+  html:lang(en) .is-touch .wave-plate { gap: .45rem; padding-inline: .5rem; }
+  html:lang(en) .is-touch .wave-left { gap: .3rem; letter-spacing: .04em; }
+  html:lang(en) .is-touch .wave.is-prep :is(.wave-prep, .wave-sep) { display: none; }
+}
+/* A phone on its side has no room for the new weapon's picture between the crosshair and the slots: the plate
+   names it, and its slot lights up. */
+@media (orientation: landscape) {
+  html:lang(en) .is-touch #hud-unlock-icon { display: none; }
+}
+/* An upright phone: the two chips with their names are wider than a 400px screen, and the hint's three entries
+   are set tight enough for one row. */
+@media (orientation: portrait) {
+  html:lang(en) .is-touch .coach { gap: .5rem .6rem; padding-inline: .7rem; letter-spacing: .04em; }
+}
+@media (orientation: portrait) and (max-width: 400px) {
+  html:lang(en) .is-touch .chip > span { display: none; }
+}
+/* A low mouse window lays the chips side by side at the height of the crosshair: with their names they would
+   reach it in a window up to 800px wide. */
+@media (orientation: landscape) and (max-height: 370px) and (max-width: 800px) {
+  html:lang(en) #hud-root:not(.is-touch) .chip > span { display: none; }
+}
 </style>
 </head>
 <body>
 <div id="app">
   <canvas id="game-canvas"></canvas>
   <div id="touch-root"></div>
-  <div id="hud-root"><p class="boot">正在载入…</p></div>
+  <div id="hud-root"><p class="boot" lang="zh-CN">正在载入…</p><p class="boot" lang="en">Loading…</p></div>
 </div>
 <script src="dist/game.js"></script>
 </body>
