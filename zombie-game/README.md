@@ -99,7 +99,7 @@ npm run shot -- --game --out a.png   # 截图
 
 - `src/i18n.js`：`LANGUAGES`、`LANGUAGE_NAMES`（这种语言对自己的称呼，设置里的选项显示的就是它）、`HTML_LANG`（写进 `<html lang>` 的值）和 `tables` 的初始对象各加一项
 - `src/lang/` 的三张表各加一整块译文
-- `index.html`：加一行这种语言的 `.boot`（写法和现有的几行一样：`<p class="boot" lang="…">`，`lang` 是 `HTML_LANG` 里的值；`build.mjs --lang` 按这个写法去数），并补上只让当前语言那一行显示的规则；`<head>` 里那段语言脚本要认得这种语言（`known()` 里的名单），给出它写进 `<html lang>` 的值（和 `HTML_LANG` 一致）和它的页面标题；`test/page-head.test.js` 的 `OTHER`、`PRESETS`、浏览器语言列表和写明答案的情形里也补上它；末尾那一大段 `html:lang(en)` 规则是为英文排版写的（西文字体、全大写、字距，以及各处放不下时怎么让位），新语言的排版和中文不一样的话要照样写一段自己的。`src/input.js` 的样式字符串里也有一小段 `html:lang(en)`（触屏按键上的字和视角提示），`src/main.js` 的 `fitNotice()` 按语言定提示牌的字距
+- `index.html`：加一行这种语言的 `.boot`（写法和现有的几行一样：`<p class="boot" lang="…">`，`lang` 是 `HTML_LANG` 里的值；`build.mjs --lang` 按这个写法去数），并补上只让当前语言那一行显示的规则；`<head>` 里那段语言脚本要认得这种语言（`known()` 里的名单），给出它写进 `<html lang>` 的值（和 `HTML_LANG` 一致）和它的页面标题；`test/page-head.test.js` 的 `OTHER`、`PRESETS`、浏览器语言列表和写明答案的情形里也补上它；末尾那一大段 `html:lang(en)` 规则是为英文排版写的（西文字体、全大写、字距，以及各处放不下时怎么让位），新语言的排版和中文不一样的话要照样写一段自己的。窄触屏上尸王警告怎么放，是按每种语言那两句警告的长度量出来的（中文那几条在 `html:lang(zh) .is-touch` 底下，英文的在末尾那一段里），新语言要自己量一遍。`src/input.js` 的样式字符串里也有一小段 `html:lang(en)`（触屏按键上的字和视角提示），`src/main.js` 的 `fitNotice()` 按语言定提示牌的字距
 - `tools/lib/browser.mjs` 的 `BROWSER_LOCALES`：这种语言对应的浏览器语言，`openGame({ lang })` 和 `shot.mjs --lang` 靠它才认得
 - `tools/smoke.mjs`：`--lang both` 把 `LANGUAGES` 里的每一种都跑一遍，“不许出现中文”的检查对中文以外的语言都生效，“不许出现别的语言的文案”的规则按文案表自动生成；语言切换的检查固定在英文那一遍（`SWITCH_SESSION`），切到的是 `LANGUAGES` 里排在最前的另一种语言；标了 `lang` 的装饰是哪几处、各该是什么语言什么字，写在 `ornaments()` 里
 - 三个工具用法里的语言列表（`build.mjs --lang`、`smoke.mjs --lang`、`shot.mjs --lang`）都是从 `LANGUAGES` 或 `BROWSER_LOCALES` 生成的，不用改；本文件以及 `smoke.mjs`、`shot.mjs` 开头的注释里写着 `zh|en` 的几处要跟着改

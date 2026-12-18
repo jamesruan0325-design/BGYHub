@@ -994,6 +994,30 @@ input[type="checkbox"]:focus-visible { outline: 2px solid var(--sodium); outline
   .is-touch .coach { bottom: 3.4rem; gap: .2rem 1rem; padding: .3rem .8rem .35rem; }
   .is-touch .unlock { display: none; }
 }
+/* ... up to 571px wide the boss bar, which ends where the ammunition begins, has no room for the Chinese warning
+   beside the boss's name: the warning takes the name's place for as long as it shows, as it does on an upright
+   phone, and begins where the bar begins; the name keeps the gap the warning held open beside it. Up to 510px the
+   bar is shorter than the warning itself, which is set closer there, and up to 500px smaller as well; under 488px
+   it is still longer than the bar and runs past its end, by 7.5px on a screen 480px wide. There the plate reaches
+   .5rem past the words and is drawn over what it meets: the longest weapon name makes the ammunition block begin
+   .33rem from the bar's end, and the first cells of its magazine gauge would touch the words or stand right
+   beside them. These widths are the web face's: a system face may set the dot and the spaces narrower (WenQuanYi
+   does), and with the font host out of reach the warning then takes each of these steps a few px of width before
+   it has to; it is never cut. (The English warning is shorter and has rules of its own at the end.) */
+@media (orientation: landscape) and (max-width: 571px) {
+  html:lang(zh) .is-touch .boss-head { position: relative; }
+  html:lang(zh) .is-touch .boss-name { margin-right: .8rem; }
+  html:lang(zh) .is-touch .boss-warn { position: absolute; inset: 0 auto 0 0; z-index: 1; display: flex; align-items: center; min-width: 100%; overflow: visible; background: var(--night); }
+}
+@media (orientation: landscape) and (max-width: 510px) {
+  html:lang(zh) .is-touch .boss-warn { letter-spacing: 0; }
+}
+@media (orientation: landscape) and (max-width: 500px) {
+  html:lang(zh) .is-touch .boss-warn { font-size: calc(var(--fs-small) * .86); }
+}
+@media (orientation: landscape) and (max-width: 487px) {
+  html:lang(zh) .is-touch .boss-warn { padding-right: .5rem; }
+}
 /* Touch, landscape, from 961px wide and no squarer than 3:2: the chips, with their names, end short of the widest
    banner. (On a 4:3 tablet they would still reach under it.) */
 @media (orientation: landscape) and (min-width: 961px) and (min-aspect-ratio: 3/2) {
@@ -1032,6 +1056,16 @@ input[type="checkbox"]:focus-visible { outline: 2px solid var(--sodium); outline
   .is-touch .toasts { top: 14.4rem; left: 50%; width: 94%; transform: translate(-50%, 0); }
   .is-touch .hud.is-announcing .toasts { width: 94%; transform: translate(-50%, 5.2rem); }
   .is-touch .toast { justify-content: center; }
+}
+/* ... on a phone up to 341px wide the boss bar, between the radar and the score, is shorter than the Chinese
+   warning that takes the name's place on it: the warning is set closer there, and up to 330px smaller as well,
+   and ends inside the bar on a phone 320px wide. (These widths, too, are the web face's. The English one is
+   shorter.) */
+@media (orientation: portrait) and (max-width: 341px) {
+  html:lang(zh) .is-touch .boss-warn { letter-spacing: 0; }
+}
+@media (orientation: portrait) and (max-width: 330px) {
+  html:lang(zh) .is-touch .boss-warn { font-size: calc(var(--fs-small) * .86); }
 }
 /* ... on a screen under 780px high a banner leaves one row above the crosshair: the oldest toast has it, the
    others show as they move up */
