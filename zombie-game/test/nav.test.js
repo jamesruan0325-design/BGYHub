@@ -426,22 +426,34 @@ test('nav: chasing a moving target never puts an agent into a blocked cell', () 
   assert.ok(agents.every((a) => a.caught), 'every agent should have caught up with the target at least once');
 });
 
-test('nav: from a blocked cell agents steer to the nearest open cell, then carry on', () => {
+/** Asserts that sampleDir at (x, z) succeeds and points at (tx, tz). */
+function assertHeadsFor(nav, x, z, tx, tz, label) {
+  const out = { x: 0, z: 0 };
+  assert.equal(nav.sampleDir(x, z, out), true, label);
+  const len = Math.hypot(tx - x, tz - z);
+  assert.ok(Math.abs(out.x - (tx - x) / len) < 1e-9 && Math.abs(out.z - (tz - z) / len) < 1e-9,
+    `${label}: expected to head for ${tx},${tz}, got ${out.x},${out.z}`);
+}
+
+test('nav: from a blocked cell agents leave through the open cell with the shortest way on', () => {
   const bounds = { minX: 0, maxX: 20, minZ: 0, maxZ: 20 };
   const nav = createNav({ bounds, colliders: [box(10, 12, 10, 12)], cellSize: 1, agentRadius: 0.6 });
   nav.updateTarget(17.5, 11.5);
-  // (9.7, 11.2) is outside the box but inside its grown margin: cell (9, 11) is blocked.
+  // (9.7, 11.2) is outside the box but inside its grown margin: cell (9, 11) is blocked. The
+  // open cells around it are (8, 10), (8, 11) and (8, 12). The way round the box is shortest
+  // south of it, so (8, 12) has the shortest path (10.8 m against 11.8 and 12.2), and with
+  // the straight legs to their centres (1.77, 1.24 and 1.39 m) it stays the best: the nearest
+  // cell, (8, 11), would only send the agent out of the margin to turn south after all.
   assert.equal(nav.isWalkable(9.7, 11.2), false);
-  const out = { x: 0, z: 0 };
-  assert.equal(nav.sampleDir(9.7, 11.2, out), true);
-  const ex = 8.5 - 9.7;      // nearest open cell centre is (8.5, 11.5)
-  const ez = 11.5 - 11.2;
-  const el = Math.hypot(ex, ez);
-  assert.ok(Math.abs(out.x - ex / el) < 1e-9 && Math.abs(out.z - ez / el) < 1e-9, `got ${out.x},${out.z}`);
-  assert.ok(Number.isFinite(nav.distanceTo(9.7, 11.2)));
-  assert.ok(nav.distanceTo(9.7, 11.2) > nav.distanceTo(8.5, 11.5));
+  assert.ok(Math.abs(nav.distanceTo(8.5, 12.5) - 10.8) < 1e-9);
+  assert.ok(Math.abs(nav.distanceTo(8.5, 11.5) - 11.8) < 1e-9);
+  assert.ok(Math.abs(nav.distanceTo(8.5, 10.5) - 12.2) < 1e-9);
+  assertHeadsFor(nav, 9.7, 11.2, 8.5, 12.5, 'margin');
+  // distanceTo measures the same way out.
+  assert.ok(Math.abs(nav.distanceTo(9.7, 11.2) - (Math.hypot(1.2, 1.3) + nav.distanceTo(8.5, 12.5))) < 1e-9);
 
   // Follow it: the agent leaves the margin within a few steps and never comes back.
+  const out = { x: 0, z: 0 };
   let x = 9.7;
   let z = 11.2;
   let left = -1;
@@ -453,6 +465,168 @@ test('nav: from a blocked cell agents steer to the nearest open cell, then carry
   }
   assert.ok(left >= 0 && left <= 6, `took ${left} steps to leave the margin`);
   assert.ok(Math.hypot(17.5 - x, 11.5 - z) <= 0.25, 'did not arrive');
+});
+
+test('nav: the way out of a margin never leads through the box', () => {
+  // A wall 0.2 m thick, from x = 5 to 15: with its margin it blocks row 10 only. The target is
+  // south of it.
+  const bounds = { minX: 0, maxX: 20, minZ: 0, maxZ: 20 };
+  const nav = createNav({ bounds, colliders: [box(5, 15, 10.4, 10.6)], cellSize: 1, agentRadius: 0.3 });
+  nav.updateTarget(8.5, 14.5);
+  assert.equal(nav.isWalkable(8.3, 10.3), false);
+  assert.equal(nav.isWalkable(8.3, 9.3), true);
+  assert.equal(nav.isWalkable(8.3, 11.3), true);
+  assert.ok(Math.abs(nav.distanceTo(8.5, 11.5) - 3) < 1e-9);
+  assert.ok(Math.abs(nav.distanceTo(7.5, 9.5) - 10.2) < 1e-9);
+  // North of the wall, in its margin: the cells south of the wall are 3 m from the target and
+  // the ones north of it over 10 m (round the wall's west end), but the wall is in between.
+  // Of the northern cells the one towards that end, (7, 9), is the best.
+  assertHeadsFor(nav, 8.3, 10.3, 7.5, 9.5, 'north of the wall');
+  assert.ok(Math.abs(nav.distanceTo(8.3, 10.3) - (Math.hypot(0.8, 0.8) + nav.distanceTo(7.5, 9.5))) < 1e-9);
+  // South of the wall, in the same blocked cell: straight on.
+  assertHeadsFor(nav, 8.3, 10.7, 8.5, 11.5, 'south of the wall');
+  assert.ok(Math.abs(nav.distanceTo(8.3, 10.7) - (Math.hypot(0.2, 0.8) + 3)) < 1e-9);
+
+  // Walking it from the north side the agent goes round the end of the wall and arrives.
+  const out = { x: 0, z: 0 };
+  let x = 8.3;
+  let z = 10.3;
+  let walked = 0;
+  for (let s = 0; s < 400 && Math.hypot(8.5 - x, 14.5 - z) > 0.25; s++) {
+    assert.equal(nav.sampleDir(x, z, out), true);
+    const nx = x + out.x * STEP;
+    const nz = z + out.z * STEP;
+    // No step takes it from one side of the wall to the other.
+    assert.ok(!(x > 5 && x < 15 && nx > 5 && nx < 15 && (z < 10.5) !== (nz < 10.5)), `stepped through the wall at ${x},${z}`);
+    x = nx;
+    z = nz;
+    walked += STEP;
+  }
+  assert.ok(Math.hypot(8.5 - x, 14.5 - z) <= 0.25, `did not arrive: ${x},${z}`);
+  assert.ok(walked > 9 && walked < 12, `walked ${walked} m: round the end of the wall is at least 9.1 m`);
+});
+
+test('nav: starting on a face of the box is not crossing it, and corners are not cut', () => {
+  const bounds = { minX: 0, maxX: 20, minZ: 0, maxZ: 20 };
+  const nav = createNav({ bounds, colliders: [box(10, 12, 10, 12)], cellSize: 1, agentRadius: 0.6 });
+  nav.updateTarget(17.5, 11.5);
+  // (10, 11.2) lies on the box's west face, two cells inside the margin. The first ring of
+  // cells around it is all blocked; in the second, the cells of row 13 from (10, 13) on have
+  // the shortest ways on but lie behind the box's corner. (9, 13) is the best that the agent
+  // can walk straight to.
+  assertHeadsFor(nav, 10, 11.2, 9.5, 13.5, 'on the face');
+  assert.ok(Math.abs(nav.distanceTo(10, 11.2) - (Math.hypot(0.5, 2.3) + nav.distanceTo(9.5, 13.5))) < 1e-9);
+});
+
+test('nav: a straight leg that only touches a corner of a box is not crossing it', () => {
+  // Off whole metres, so that a leg to a cell centre can graze the corner. From (10, 12),
+  // north-west of the box's corner at (10.25, 12.25), the leg to (11.5, 13.5) runs through
+  // that corner and on past the box's north face: it is the way out with the shortest way on.
+  const bounds = { minX: 0, maxX: 20, minZ: 0, maxZ: 20 };
+  const nav = createNav({ bounds, colliders: [box(10.25, 12.25, 10.25, 12.25)], cellSize: 1, agentRadius: 0.5 });
+  nav.updateTarget(17.5, 11.5);
+  assert.equal(nav.isWalkable(10, 12), false);
+  assertHeadsFor(nav, 10, 12, 11.5, 13.5, 'past the corner');
+});
+
+test('nav: the third ring of cells is searched when the first two have no way out', () => {
+  // A slot 0.8 m wide between two thin boxes, blocked by their margins. From (12, 11.4) in it
+  // every open cell of the first two rings lies across a box; the slot's end, in the third
+  // ring, is the way out, although open cells across the near box are nearer.
+  const bounds = { minX: 0, maxX: 30, minZ: 0, maxZ: 30 };
+  const nav = createNav({ bounds, colliders: [box(5, 15, 10, 11), box(5, 15, 11.8, 12.8)], cellSize: 1, agentRadius: 0.5 });
+  nav.updateTarget(25.5, 11.5);
+  assert.equal(nav.isWalkable(14.5, 11.5), false);
+  assert.equal(nav.isWalkable(12.5, 9.5), true);
+  assertHeadsFor(nav, 12, 11.4, 15.5, 11.5, 'along the slot');
+});
+
+test('nav: with no way out nearby, the nearest open cell that has a path is taken, not one that has none', () => {
+  // A closed ring of walls 2 m thick round an open pocket that nothing can reach. From inside
+  // its west wall the pocket is the nearest open ground, but the way on is out to the west.
+  const bounds = { minX: 0, maxX: 30, minZ: 0, maxZ: 30 };
+  const walls = [box(8, 19, 8, 10), box(8, 19, 17, 19), box(8, 10, 8, 19), box(17, 19, 8, 19)];
+  const nav = createNav({ bounds, colliders: walls, cellSize: 1, agentRadius: 0.5 });
+  nav.updateTarget(2.5, 13.5);
+  assert.equal(nav.isWalkable(10.5, 13.5), true);
+  assert.equal(nav.distanceTo(10.5, 13.5), Infinity, 'the pocket has no path');
+  assertHeadsFor(nav, 9.4, 13.5, 7.5, 13.5, 'out of the wall');
+  assert.ok(Math.abs(nav.distanceTo(9.4, 13.5) - (1.9 + nav.distanceTo(7.5, 13.5))) < 1e-9);
+});
+
+test('nav: the second ring of cells is searched only when the first has no way out', () => {
+  // A margin two cells wide.
+  const bounds = { minX: 0, maxX: 20, minZ: 0, maxZ: 20 };
+  const nav = createNav({ bounds, colliders: [box(10, 12, 10, 12)], cellSize: 1, agentRadius: 1.6 });
+  nav.updateTarget(3.5, 11.5);
+  assert.equal(nav.isWalkable(8.7, 11.2), false);
+  assert.equal(nav.isWalkable(7.5, 11.5), true);
+  // From (9.7, 11.2), cell (9, 11): nothing open next to it, (7, 11) two cells off.
+  assertHeadsFor(nav, 9.7, 11.2, 7.5, 11.5, 'deep in the margin');
+  // From (8.7, 11.2), cell (8, 11): (7, 11) is next to it, and nothing farther is looked at.
+  assertHeadsFor(nav, 8.7, 11.2, 7.5, 11.5, 'at the edge of the margin');
+  assert.ok(Math.abs(nav.distanceTo(8.7, 11.2) - (Math.hypot(1.2, 0.3) + 4)) < 1e-9);
+});
+
+test('nav: from two cells away the goal cell itself is the way out of a margin', () => {
+  // The target hugs the west face of a box, inside its margin; the field ends in (8, 12).
+  const bounds = { minX: 0, maxX: 24, minZ: 0, maxZ: 24 };
+  const nav = createNav({ bounds, colliders: [box(10, 14, 10, 14)], cellSize: 1, agentRadius: 0.6 });
+  nav.updateTarget(9.2, 12.5);
+  assert.equal(nav.isWalkable(9.2, 12.5), false);
+  assert.equal(nav.distanceTo(8.5, 12.5), 0);
+  // An agent that comes along the same face, at (9.7, 10.4) in cell (9, 10): the goal cell is
+  // two rows on. Straight to it is shorter (2.42 m) than by way of (8, 11) (1.63 m + 1 m), so
+  // the agent heads for the target itself, along the face, instead of out of the margin first.
+  assert.equal(nav.isWalkable(9.7, 10.4), false);
+  assertHeadsFor(nav, 9.7, 10.4, 9.2, 12.5, 'two cells away');
+  assert.ok(Math.abs(nav.distanceTo(9.7, 10.4) - Math.hypot(1.2, 2.1)) < 1e-9);
+  // From three cells away it is not looked at: out through (8, 10), the best cell next to it.
+  assert.equal(nav.isWalkable(9.7, 9.6), false);
+  assertHeadsFor(nav, 9.7, 9.6, 8.5, 10.5, 'three cells away');
+  // Behind the box's corner the goal cell is no way out, however near: from (10.45, 9.95),
+  // north of the box, the straight way to (8, 10) cuts through the corner. Out through (9, 8).
+  nav.updateTarget(9.2, 10.5);
+  assert.equal(nav.distanceTo(8.5, 10.5), 0);
+  assert.equal(nav.isWalkable(10.45, 9.95), false);
+  assertHeadsFor(nav, 10.45, 9.95, 9.5, 8.5, 'behind the corner');
+});
+
+test('nav: where no open cell around can be walked to, the nearest one with a path serves', () => {
+  const bounds = { minX: 0, maxX: 24, minZ: 0, maxZ: 24 };
+  const nav = createNav({ bounds, colliders: [box(10, 14, 10, 14)], cellSize: 1, agentRadius: 0.5 });
+  nav.updateTarget(20.5, 12.5);
+  // Inside the box itself (shoved in, or dropped on top of it): every straight way out
+  // crosses it.
+  assertHeadsFor(nav, 10.3, 12.4, 9.5, 12.5, 'inside the box');
+  assert.ok(Math.abs(nav.distanceTo(10.3, 12.4) - (Math.hypot(0.8, 0.1) + nav.distanceTo(9.5, 12.5))) < 1e-9);
+  // Deep inside a large one, farther from open ground than the rings that are searched.
+  const big = createNav({ bounds, colliders: [box(4, 20, 4, 20)], cellSize: 1, agentRadius: 0.5 });
+  big.updateTarget(22.5, 12.5);
+  assertHeadsFor(big, 11.7, 12.2, 3.5, 12.5, 'deep inside');
+  assert.ok(Number.isFinite(big.distanceTo(11.7, 12.2)));
+});
+
+test('nav: the field ends on the target\'s own side of a thin wall it hugs', () => {
+  // A wall 0.1 m thick whose margin blocks row 10; the target stands south of it, 0.15 m
+  // from its face. The nearest open cell centre is (8.5, 9.5), north of the wall.
+  const bounds = { minX: 0, maxX: 20, minZ: 0, maxZ: 20 };
+  const nav = createNav({ bounds, colliders: [box(5, 15, 10.05, 10.15)], cellSize: 1, agentRadius: 0.4 });
+  assert.equal(nav.isWalkable(8.5, 10.3), false);
+  assert.equal(nav.isWalkable(8.5, 9.5), true);
+  assert.equal(nav.isWalkable(8.5, 11.5), true);
+  nav.updateTarget(8.5, 10.3);
+  assert.equal(nav.distanceTo(8.5, 11.5), 0, 'the goal cell is the one south of the wall');
+  assert.ok(Math.abs(nav.distanceTo(8.5, 9.5) - 10) < 1e-9, `north of the wall it is round the end: ${nav.distanceTo(8.5, 9.5)}`);
+  assertHeadsFor(nav, 8.5, 11.5, 8.5, 10.3, 'from the goal cell');
+  // The same point north of the wall: the other side.
+  nav.updateTarget(8.5, 9.9);
+  assert.equal(nav.isWalkable(8.5, 9.9), true, 'row 9 is open: the target has its own cell');
+  assert.equal(nav.distanceTo(8.5, 9.5), 0);
+  // A target with no open cell on its side nearby (inside a box) takes the nearest of all.
+  const solid = createNav({ bounds, colliders: [box(4, 16, 4, 16)], cellSize: 1, agentRadius: 0.5 });
+  solid.updateTarget(5.2, 10.4);
+  assert.equal(solid.distanceTo(3.5, 10.5), 0);
 });
 
 test('nav: an unreachable target reports false and the straight direction', () => {

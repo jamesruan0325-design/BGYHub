@@ -4,8 +4,8 @@ import assert from 'node:assert/strict';
 import {
   TAU, clamp, clamp01, lerp, invLerp, smoothstep, damp, wrapAngle, angleDelta,
   mulberry32, randRange, randInt, pick, weightedPick, explosionFalloff, damageFalloff,
-  rayAABB, raySphere, rayCylinderY, circleIntersectsAABB, resolveCircleAABB,
-  blastCoverHeight, blastSheltered,
+  rayAABB, raySphere, rayCylinderY, circleIntersectsAABB, resolveCircleAABB, segmentNearAABB,
+  blastCoverHeight, blastSheltered, segmentHitsAABB, givesWay, holdsUp,
 } from '../src/mathutil.js';
 import { CONFIG } from '../src/config.js';
 
@@ -488,6 +488,8 @@ test('mathutil: rayCylinderY agrees with a brute-force march (random rays)', () 
 // ---- circle vs box (XZ plane) -------------------------------------------------------------
 
 const FLAT = { minX: 0, maxX: 2, minZ: 0, maxZ: 2 };
+// segmentNearAABB reads its segment and margin from an array.
+const segNear = (x0, z0, x1, z1, margin, box) => segmentNearAABB(Float64Array.of(x0, z0, x1, z1, margin), box);
 
 test('mathutil: circleIntersectsAABB', () => {
   assert.equal(circleIntersectsAABB(1, 1, 0.1, FLAT), true, 'centre inside');
@@ -499,6 +501,161 @@ test('mathutil: circleIntersectsAABB', () => {
   assert.equal(circleIntersectsAABB(2.4, 2.4, 0.5, FLAT), false);
   assert.equal(circleIntersectsAABB(1, 2.2, 0.5, FLAT), true);
   assert.equal(circleIntersectsAABB(0, 0, 0, FLAT), false, 'a zero radius never intersects');
+});
+
+test('mathutil: segmentNearAABB with no margin is true only for a segment that reaches into the box', () => {
+  assert.equal(segNear(-1, 1, 3, 1, 0, FLAT), true, 'straight through');
+  assert.equal(segNear(3, 1, -1, 1, 0, FLAT), true, 'and back');
+  assert.equal(segNear(-1, -0.5, 1, 3, 0, FLAT), true, 'aslant through two faces');
+  assert.equal(segNear(-1, 1, 0.5, 1, 0, FLAT), true, 'ends inside');
+  assert.equal(segNear(0.5, 1, 1.5, 1.2, 0, FLAT), true, 'lies inside');
+  assert.equal(segNear(1, 1, 1, 1, 0, FLAT), true, 'a point inside');
+  assert.equal(segNear(-1, 1.5, 1.4, -1, 0, FLAT), true, 'cuts a corner off');
+  assert.equal(segNear(-1, 1, -0.1, 1, 0, FLAT), false, 'stops short of it');
+  assert.equal(segNear(-1, 3, 3, 3, 0, FLAT), false, 'passes beside it');
+  assert.equal(segNear(-1, 0.5, 0.4, -1, 0, FLAT), false, 'passes the corner outside');
+  // Bodies stand and walk right at a prop: running along a face, ending on one and touching
+  // a corner are not crossing.
+  assert.equal(segNear(-1, 0, 3, 0, 0, FLAT), false, 'along a face');
+  assert.equal(segNear(0, -1, 0, 3, 0, FLAT), false, 'along another');
+  assert.equal(segNear(-1, 1, 0, 1, 0, FLAT), false, 'ends on a face');
+  assert.equal(segNear(-1, 1, 1, -1, 0, FLAT), false, 'touches a corner');
+  assert.equal(segNear(-2, -2, -2, -2, 0, FLAT), false, 'a point outside');
+});
+
+test('mathutil: segmentNearAABB with a margin also counts a segment that passes closer than that', () => {
+  // Beside a face, 0.3 m off.
+  assert.equal(segNear(-1, -0.3, 3, -0.3, 0.31, FLAT), true);
+  assert.equal(segNear(-1, -0.3, 3, -0.3, 0.3, FLAT), false, 'exactly the margin away is clear');
+  assert.equal(segNear(-1, -0.3, 3, -0.3, 0.29, FLAT), false);
+  assert.equal(segNear(2.3, 5, 2.3, -5, 0.31, FLAT), true);
+  assert.equal(segNear(2.3, 5, 2.3, -5, 0.29, FLAT), false);
+  // An end of the segment near a face: prey that leans on a prop, 0.41 m from it.
+  assert.equal(segNear(-3, 1, -0.41, 1, 0.3, FLAT), false);
+  assert.equal(segNear(-3, 1, -0.41, 1, 0.45, FLAT), true);
+  assert.equal(segNear(-0.41, 1, -3, 1, 0.45, FLAT), true, 'either end');
+  // Past a corner: the line x + z = -0.5 comes within 0.354 m of the corner at the origin.
+  assert.equal(segNear(-2, 1.5, 1.5, -2, 0.36, FLAT), true);
+  assert.equal(segNear(-2, 1.5, 1.5, -2, 0.35, FLAT), false);
+  assert.equal(segNear(1.5, -2, -2, 1.5, 0.36, FLAT), true);
+  // ...and the same past the far corner, at (2, 2).
+  assert.equal(segNear(4, 0.5, 0.5, 4, 0.36, FLAT), true);
+  assert.equal(segNear(4, 0.5, 0.5, 4, 0.35, FLAT), false);
+  // A segment that ends before it gets there does not count, however it points.
+  assert.equal(segNear(-3, 1, -1, 1, 0.3, FLAT), false);
+  assert.equal(segNear(-2, -2, -0.5, -0.5, 0.3, FLAT), false);
+  assert.equal(segNear(-2, -2, -0.2, -0.2, 0.3, FLAT), true);
+  // Crossing counts whatever the margin.
+  assert.equal(segNear(-1, 1, 3, 1, 0.3, FLAT), true);
+  assert.equal(segNear(1, 1, 1, 1, 0.3, FLAT), true);
+});
+
+test('mathutil: segmentNearAABB agrees with the distance from sampled points of the segment', () => {
+  const rng = mulberry32(77);
+  const b = { minX: -0.8, maxX: 1.3, minZ: 0.2, maxZ: 0.82 };
+  let nearCount = 0;
+  let clearCount = 0;
+  for (let i = 0; i < 4000; i++) {
+    const x0 = randRange(rng, -4, 4);
+    const z0 = randRange(rng, -4, 4);
+    const x1 = randRange(rng, -4, 4);
+    const z1 = randRange(rng, -4, 4);
+    const margin = i % 5 === 0 ? 0 : randRange(rng, 0.05, 1.2);
+    let best = Infinity;
+    let inside = false;
+    for (let k = 0; k <= 2000; k++) {
+      const x = x0 + ((x1 - x0) * k) / 2000;
+      const z = z0 + ((z1 - z0) * k) / 2000;
+      const ex = x - clamp(x, b.minX, b.maxX);
+      const ez = z - clamp(z, b.minZ, b.maxZ);
+      best = Math.min(best, Math.hypot(ex, ez));
+      if (x > b.minX + 0.01 && x < b.maxX - 0.01 && z > b.minZ + 0.01 && z < b.maxZ - 0.01) inside = true;
+    }
+    // Leave out what the sampling cannot decide: within a step of the margin, or grazing.
+    if (Math.abs(best - margin) < 0.01 || (best < 0.01 && !inside)) continue;
+    const expected = inside || best < margin;
+    assert.equal(segNear(x0, z0, x1, z1, margin, b), expected, `segment ${x0},${z0} - ${x1},${z1} margin ${margin}: nearest ${best}`);
+    assert.equal(segNear(x1, z1, x0, z0, margin, b), expected, 'the same from the other end');
+    if (expected) nearCount++; else clearCount++;
+  }
+  assert.ok(nearCount > 500 && clearCount > 500, `${nearCount} near, ${clearCount} clear`);
+});
+
+test('mathutil: segmentHitsAABB is true for a sight line with two ends against a box', () => {
+  const box = { minX: -1, minY: 0, minZ: -1, maxX: 1, maxY: 2, maxZ: 1 };
+  // Straight through, either way round.
+  assert.equal(segmentHitsAABB(-5, 1, 0, 5, 1, 0, box), true);
+  assert.equal(segmentHitsAABB(5, 1, 0, -5, 1, 0, box), true);
+  // It ends short of the box, or starts beyond it: a ray would hit, the segment does not.
+  assert.equal(segmentHitsAABB(-5, 1, 0, -1.5, 1, 0, box), false);
+  assert.equal(segmentHitsAABB(1.5, 1, 0, 5, 1, 0, box), false);
+  // An end inside the box, and a segment that lies wholly inside it.
+  assert.equal(segmentHitsAABB(-5, 1, 0, 0, 1, 0, box), true);
+  assert.equal(segmentHitsAABB(-0.5, 0.5, -0.5, 0.5, 1.5, 0.5, box), true);
+  // Over the top: from eye height to a chest beyond a box lower than both.
+  assert.equal(segmentHitsAABB(-5, 2.5, 0, 5, 2.2, 0, box), false);
+  // Down across the top edge it is caught.
+  assert.equal(segmentHitsAABB(-5, 3, 0, 5, 0.5, 0, box), true);
+  // Past the side, parallel to a face (no extent along x or y), and along a face (touching counts).
+  assert.equal(segmentHitsAABB(1.2, 1, -5, 1.2, 1, 5, box), false);
+  assert.equal(segmentHitsAABB(1, 1, -5, 1, 1, 5, box), true);
+  // Diagonally past a corner, and diagonally through it.
+  assert.equal(segmentHitsAABB(-3, 1, 0, 0, 1, 3, box), false);
+  assert.equal(segmentHitsAABB(-2, 1, 0, 0, 1, 2, box), true);
+  assert.equal(segmentHitsAABB(-1.5, 1, 0, 0, 1, 1.5, box), true);
+  // A segment of no length is a point test.
+  assert.equal(segmentHitsAABB(0, 1, 0, 0, 1, 0, box), true);
+  assert.equal(segmentHitsAABB(3, 1, 0, 3, 1, 0, box), false);
+});
+
+test('mathutil: givesWay makes exactly one of two zombies in each other\'s way give way', () => {
+  const band = 0.75;
+  // The one with the longer path to the prey gives way.
+  assert.equal(givesWay(12, 10, 1, 2, band), true);
+  assert.equal(givesWay(10, 12, 1, 2, band), false);
+  assert.equal(givesWay(10, 12, 2, 1, band), false);
+  // Level within the band: the later arrival (the higher id) does, whichever is asked first.
+  assert.equal(givesWay(10.5, 10, 1, 2, band), false);
+  assert.equal(givesWay(10, 10.5, 2, 1, band), true);
+  assert.equal(givesWay(10, 10, 7, 3, band), true);
+  assert.equal(givesWay(10, 10, 3, 7, band), false);
+  // Never both and never neither, on either side of the band and on its edge.
+  for (const [pa, pb] of [[10, 10], [10, 10.75], [10.75, 10], [10, 10.76], [3, 40], [40, 3], [0, 0]]) {
+    for (const [ia, ib] of [[1, 2], [2, 1], [5, 900]]) {
+      assert.notEqual(givesWay(pa, pb, ia, ib, band), givesWay(pb, pa, ib, ia, band), `paths ${pa} / ${pb}, ids ${ia} / ${ib}`);
+    }
+  }
+});
+
+test('mathutil: holdsUp lets a light body be shoved aside, except where it waits for a place at the prey', () => {
+  const walker = CONFIG.zombies.walker.radius ** 2;
+  const runner = CONFIG.zombies.runner.radius ** 2;
+  const brute = CONFIG.zombies.brute.radius ** 2;
+  const boss = CONFIG.zombies.boss.radius ** 2;
+  // Out in the field the old mass rule: half the mass or more holds a zombie up.
+  assert.equal(holdsUp(walker, walker, 0, 0), true);
+  assert.equal(holdsUp(walker, runner, 0, 0), true);
+  assert.equal(holdsUp(brute, walker, 0, 0), false);
+  assert.equal(holdsUp(boss, brute, 0, 0), false);
+  assert.equal(holdsUp(walker, brute, 0, 0), true);
+  assert.equal(holdsUp(1, 0.5, 0, 0), true);
+  assert.equal(holdsUp(1, 0.49, 0, 0), false);
+  // The front rank at the prey is still shouldered aside by the big ones...
+  assert.equal(holdsUp(brute, walker, 1, 0), false);
+  assert.equal(holdsUp(boss, runner, 1, 0), false);
+  assert.equal(holdsUp(brute, walker, 1, 3), false);
+  for (const place of [2, 3, 12]) {
+    // ...nobody on its way comes barging into the queue behind it, however deep...
+    assert.equal(holdsUp(brute, walker, place, 0), true);
+    assert.equal(holdsUp(boss, walker, place, 0), true);
+    assert.equal(holdsUp(walker, walker, place, 0), true);
+    // ...and a big one that has joined the queue shoulders its way through it to the front,
+    // while bodies of about its own mass still hold it up there.
+    assert.equal(holdsUp(brute, walker, place, place + 1), false);
+    assert.equal(holdsUp(boss, runner, place, 2), false);
+    assert.equal(holdsUp(walker, walker, place, place + 1), true);
+    assert.equal(holdsUp(brute, brute, place, place + 1), true);
+  }
 });
 
 test('mathutil: resolveCircleAABB leaves separate circles alone', () => {

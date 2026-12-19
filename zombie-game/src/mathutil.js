@@ -241,6 +241,73 @@ export function blastSheltered(world, x, fromY, z, tx, tz, radius, midY, topY, f
   return true;
 }
 
+/**
+ * True when the straight segment from (x0, y0, z0) to (x1, y1, z1) meets a box
+ * {minX,minY,minZ,maxX,maxY,maxZ}. Touching a face counts. For sight lines: rayAABB wants a
+ * normalised direction, a sight line has two ends.
+ */
+export function segmentHitsAABB(x0, y0, z0, x1, y1, z1, box) {
+  let near = 0;
+  let far = 1;
+  let d = x1 - x0;
+  if (Math.abs(d) < 1e-9) {
+    if (x0 < box.minX || x0 > box.maxX) return false;
+  } else {
+    const a = (box.minX - x0) / d;
+    const b = (box.maxX - x0) / d;
+    near = Math.max(near, Math.min(a, b));
+    far = Math.min(far, Math.max(a, b));
+    if (near > far) return false;
+  }
+  d = y1 - y0;
+  if (Math.abs(d) < 1e-9) {
+    if (y0 < box.minY || y0 > box.maxY) return false;
+  } else {
+    const a = (box.minY - y0) / d;
+    const b = (box.maxY - y0) / d;
+    near = Math.max(near, Math.min(a, b));
+    far = Math.min(far, Math.max(a, b));
+    if (near > far) return false;
+  }
+  d = z1 - z0;
+  if (Math.abs(d) < 1e-9) {
+    if (z0 < box.minZ || z0 > box.maxZ) return false;
+  } else {
+    const a = (box.minZ - z0) / d;
+    const b = (box.maxZ - z0) / d;
+    near = Math.max(near, Math.min(a, b));
+    far = Math.min(far, Math.max(a, b));
+    if (near > far) return false;
+  }
+  return true;
+}
+
+/**
+ * Whether a body holds up a zombie that walks into it. `mass` is the zombie's, `other` the
+ * body's; `place` is where the body stands in the queue at the prey (1: at the prey itself, 2
+ * and on: waiting behind it, 0: not in it) and `own` where the zombie stands in it. A body of
+ * less than half the zombie's mass is shoved aside, except one waiting in that queue while the
+ * zombie is still on its way: nobody comes barging into the queue at full tilt. Once a big one
+ * has joined the queue it shoulders its way through to the front, and the front rank itself
+ * is always shouldered aside by the big ones.
+ */
+export function holdsUp(mass, other, place, own) {
+  return other >= mass * 0.5 || (place > 1 && own === 0);
+}
+
+/**
+ * Right of way between two walkers that are in each other's way: true when the first is the
+ * one behind, which gives way. `pathA` and `pathB` are their path distances to where both are
+ * going. Within `band` of each other they count as level and the later comer (the higher id)
+ * gives way, so that two bodies side by side do not swap roles with every step. For any two
+ * different ids exactly one of givesWay(a, b) and givesWay(b, a) is true.
+ */
+export function givesWay(pathA, pathB, idA, idB, band) {
+  if (pathA > pathB + band) return true;
+  if (pathB > pathA + band) return false;
+  return idA > idB;
+}
+
 // ---------------------------------------------------------------------------------------
 // 2D (XZ-plane) collision of circles against axis-aligned boxes {minX,maxX,minZ,maxZ}.
 // ---------------------------------------------------------------------------------------
@@ -251,6 +318,67 @@ export function circleIntersectsAABB(x, z, radius, box) {
   const ddx = x - nx;
   const ddz = z - nz;
   return ddx * ddx + ddz * ddz < radius * radius;
+}
+
+/**
+ * True when the segment (x0, z0)-(x1, z1) comes closer than `margin` to a box's footprint, or
+ * crosses it: a body of that radius walking the segment would run into the box. With a margin
+ * of zero only a segment that reaches into the box counts. The five numbers are read from `s`
+ * = [x0, z0, x1, z1, margin] (a Float64Array in per-frame code): a fractional number handed
+ * to a function is boxed on the heap, an array of them is not.
+ */
+export function segmentNearAABB(s, box) {
+  const x0 = s[0];
+  const z0 = s[1];
+  const x1 = s[2];
+  const z1 = s[3];
+  const margin = s[4];
+  const minX = box.minX;
+  const maxX = box.maxX;
+  const minZ = box.minZ;
+  const maxZ = box.maxZ;
+  const dx = x1 - x0;
+  const dz = z1 - z0;
+  if ((dx < 0 ? x0 : x1) + margin <= minX || (dx < 0 ? x1 : x0) - margin >= maxX
+    || (dz < 0 ? z0 : z1) + margin <= minZ || (dz < 0 ? z1 : z0) - margin >= maxZ) return false;
+  // Crossing: the slab test, on the stretch of the segment (as fractions of it) inside the box.
+  let near = 0;
+  let far = 1;
+  let cross = true;
+  if (dx !== 0) {
+    const a = (minX - x0) / dx;
+    const b = (maxX - x0) / dx;
+    near = Math.max(near, Math.min(a, b));
+    far = Math.min(far, Math.max(a, b));
+  } else if (x0 <= minX || x0 >= maxX) cross = false;
+  if (dz !== 0) {
+    const a = (minZ - z0) / dz;
+    const b = (maxZ - z0) / dz;
+    near = Math.max(near, Math.min(a, b));
+    far = Math.min(far, Math.max(a, b));
+  } else if (z0 <= minZ || z0 >= maxZ) cross = false;
+  if (cross && near < far) return true;
+  if (!(margin > 0)) return false;
+  // Not crossing: the two are nearest each other at an end of the segment or at a corner of
+  // the box.
+  const m2 = margin * margin;
+  let ex = x0 - clamp(x0, minX, maxX);
+  let ez = z0 - clamp(z0, minZ, maxZ);
+  if (ex * ex + ez * ez < m2) return true;
+  ex = x1 - clamp(x1, minX, maxX);
+  ez = z1 - clamp(z1, minZ, maxZ);
+  if (ex * ex + ez * ez < m2) return true;
+  const len2 = dx * dx + dz * dz;
+  if (len2 < 1e-12) return false;
+  for (let k = 0; k < 4; k++) {
+    const cx = (k & 1 ? maxX : minX) - x0;
+    const cz = (k & 2 ? maxZ : minZ) - z0;
+    const t = clamp01((cx * dx + cz * dz) / len2);
+    ex = cx - dx * t;
+    ez = cz - dz * t;
+    if (ex * ex + ez * ez < m2) return true;
+  }
+  return false;
 }
 
 /**

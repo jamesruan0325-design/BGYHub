@@ -20,6 +20,7 @@ const BUCKET_MASK = BUCKET_COUNT - 1;
 
 const BLOCK_EPS = 1e-6;             // a centre exactly on the grown edge of a box stays walkable
 const LOOKAHEAD_CELLS = 8;          // how far sampleDir looks down the field for a straighter heading
+const SIDE_RINGS = 3;               // rings of cells searched for an open cell on a point's own side of the obstacles
 
 // pickSpawn tuning.
 const SPAWN_PROBES = 32;            // random probes before falling back to a full scan
@@ -99,6 +100,20 @@ export function createNav({ bounds, colliders, cellSize = 1, agentRadius = 0.5 }
     }
   }
 
+  // The boxes themselves, four numbers each (minX, maxX, minZ, maxZ). A blocked cell only says
+  // that a box is near; on which side of it a point stands takes the box.
+  let boxCount = 0;
+  for (let k = 0; k < colliders.length; k++) {
+    const box = colliders[k];
+    if (box && box.solid && box.active !== false) boxCount++;
+  }
+  const boxes = new Float64Array(boxCount * 4);
+  for (let k = 0, n = 0; k < colliders.length; k++) {
+    const box = colliders[k];
+    if (!box || !box.solid || box.active === false) continue;
+    boxes[n++] = box.minX; boxes[n++] = box.maxX; boxes[n++] = box.minZ; boxes[n++] = box.maxZ;
+  }
+
   let walkableCount = 0;
   for (let i = 0; i < cellCount; i++) if (!blocked[i]) walkableCount++;
   const walkable = new Int32Array(walkableCount);
@@ -156,17 +171,53 @@ export function createNav({ bounds, colliders, cellSize = 1, agentRadius = 0.5 }
   }
 
   /**
+   * True when the scratch segment `seg` passes through the inside of a solid box. Running
+   * along a face or touching a corner is not crossing: bodies stand and walk right there.
+   */
+  function crossesBox() {
+    const x0 = seg[0];
+    const z0 = seg[1];
+    const dx = seg[2] - x0;
+    const dz = seg[3] - z0;
+    const loX = dx < 0 ? x0 + dx : x0;
+    const hiX = dx < 0 ? x0 : x0 + dx;
+    const loZ = dz < 0 ? z0 + dz : z0;
+    const hiZ = dz < 0 ? z0 : z0 + dz;
+    for (let k = 0; k < boxes.length; k += 4) {
+      // Nearly every box is ruled out by where it stands. What is left overlaps the segment's
+      // own bounds on both axes, so an axis the segment does not move along needs no test.
+      if (hiX <= boxes[k] || loX >= boxes[k + 1] || hiZ <= boxes[k + 2] || loZ >= boxes[k + 3]) continue;
+      let near = 0;       // the stretch of the segment (as fractions of it) inside the box
+      let far = 1;
+      if (dx !== 0) {
+        const a = (boxes[k] - x0) / dx;
+        const b = (boxes[k + 1] - x0) / dx;
+        if (a < b) { if (a > near) near = a; if (b < far) far = b; } else { if (b > near) near = b; if (a < far) far = a; }
+      }
+      if (dz !== 0) {
+        const a = (boxes[k + 2] - z0) / dz;
+        const b = (boxes[k + 3] - z0) / dz;
+        if (a < b) { if (a > near) near = a; if (b < far) far = b; } else { if (b > near) near = b; if (a < far) far = a; }
+      }
+      if (near < far) return true;
+    }
+    return false;
+  }
+
+  /**
    * Nearest open cell to a point, searching outward ring by ring (measured to cell centres;
    * ties go to the cell closer to the target). With `reachableOnly` the cell must also have a
-   * path to the current target. Returns -1 when there is none.
+   * path to the current target. With `sameSide` the straight way from the cell's centre to the
+   * point must cross no solid box, and only the first SIDE_RINGS rings are searched (this
+   * overwrites the scratch segment). Returns -1 when there is none.
    */
-  function nearestOpen(x, z, reachableOnly) {
+  function nearestOpen(x, z, reachableOnly, sameSide) {
     const gx = (x - originX) * inv;
     const gz = (z - originZ) * inv;
     const start = cellAt(x, z);
     const c0 = (start % stride) - 1;
     const r0 = ((start / stride) | 0) - 1;
-    const maxRing = Math.max(cols, rows);
+    const maxRing = sameSide ? SIDE_RINGS : Math.max(cols, rows);
     let best = -1;
     let bestD2 = Infinity;
     for (let ring = 0; ring <= maxRing; ring++) {
@@ -188,6 +239,12 @@ export function createNav({ bounds, colliders, cellSize = 1, agentRadius = 0.5 }
           const dz = r + 0.5 - gz;
           const d2 = dx * dx + dz * dz;
           if (d2 < bestD2 - 1e-9 || (best >= 0 && d2 <= bestD2 + 1e-9 && dist[i] < dist[best])) {
+            if (sameSide) {
+              putCentre(i, seg, 0);
+              seg[2] = x;
+              seg[3] = z;
+              if (crossesBox()) continue;
+            }
             best = i;
             bestD2 = d2;
           }
@@ -198,13 +255,72 @@ export function createNav({ bounds, colliders, cellSize = 1, agentRadius = 0.5 }
   }
 
   /**
+   * The open cell through which an agent at (x, z), inside blocked cell `cell`, leaves the
+   * margin: the one that gives the shortest way to the goal (the straight leg to its centre
+   * plus its path) among the open cells around it that have a path and can be walked to
+   * without crossing a solid box. So a body shoved into a margin goes on with the stream
+   * instead of back into it, and one that leans on a thin prop is not sent through it. The
+   * goal cell is a candidate from two cells away as well: the last steps to a target that
+   * hugs a prop lead through its margin. Where nothing around qualifies (deep inside a nook,
+   * or inside a box) it falls back on the nearest cell that has a path, which always exists:
+   * the goal cell qualifies. Overwrites the scratch segment.
+   */
+  function exitCell(cell, x, z) {
+    const gx = (x - originX) * inv;
+    const gz = (z - originZ) * inv;
+    const c0 = (cell % stride) - 1;
+    const r0 = ((cell / stride) | 0) - 1;
+    seg[0] = x;
+    seg[1] = z;
+    let best = -1;
+    let bestCost = Infinity;
+    for (let ring = 1; ring <= SIDE_RINGS && best < 0; ring++) {
+      const rLo = r0 - ring;
+      const rHi = r0 + ring;
+      const cLo = c0 - ring;
+      const cHi = c0 + ring;
+      for (let r = rLo; r <= rHi; r++) {
+        if (r < 0 || r >= rows) continue;
+        const hop = r === rLo || r === rHi ? 1 : 2 * ring;
+        for (let c = cLo; c <= cHi; c += hop) {
+          if (c < 0 || c >= cols) continue;
+          const i = (r + 1) * stride + c + 1;
+          if (blocked[i] || dist[i] === UNREACHED) continue;
+          const dx = c + 0.5 - gx;
+          const dz = r + 0.5 - gz;
+          const cost = Math.sqrt(dx * dx + dz * dz) * COST_ORTHO + dist[i];
+          if (cost >= bestCost) continue;
+          endAtCell(i);
+          if (crossesBox()) continue;
+          best = i;
+          bestCost = cost;
+        }
+      }
+      if (ring === 1 && goal >= 0) {
+        const dc = ((goal % stride) - 1) - c0;
+        const dr = (((goal / stride) | 0) - 1) - r0;
+        if (dc >= -2 && dc <= 2 && dr >= -2 && dr <= 2 && (dc === 2 || dc === -2 || dr === 2 || dr === -2)) {
+          const dx = c0 + dc + 0.5 - gx;
+          const dz = r0 + dr + 0.5 - gz;
+          const cost = Math.sqrt(dx * dx + dz * dz) * COST_ORTHO;
+          if (cost < bestCost) {
+            endAtCell(goal);
+            if (!crossesBox()) { best = goal; bestCost = cost; }
+          }
+        }
+      }
+    }
+    return best >= 0 ? best : nearestOpen(x, z, true, false);
+  }
+
+  /**
    * Where a point stands for sight lines: itself on open ground, otherwise (inside an
    * obstacle's margin, or on top of an obstacle) the centre of the nearest open cell.
    * Writes `snap`; false when the grid has no open cell.
    */
   function snapToOpen(x, z) {
     if (!blocked[cellAt(x, z)]) { snap[0] = x; snap[1] = z; return true; }
-    const i = nearestOpen(x, z, false);
+    const i = nearestOpen(x, z, false, false);
     if (i < 0) return false;
     putCentre(i, snap, 0);
     return true;
@@ -338,8 +454,11 @@ export function createNav({ bounds, colliders, cellSize = 1, agentRadius = 0.5 }
 
   /**
    * Recompute the field toward (x, z). A point that is not on open ground (inside the grown
-   * margin of an obstacle, or outside the bounds) is served by the nearest open cell.
-   * Allocation-free; a target that stays in its cell costs nothing.
+   * margin of an obstacle, or outside the bounds) is served by an open cell near it: the
+   * nearest one from which it can be walked to in a straight line without crossing a solid
+   * box, so that the field ends on the target's own side of a barrier it hugs; the nearest
+   * one of all when there is none such close by (a target inside or on top of a box).
+   * Allocation-free; a target that stays in its open cell costs nothing.
    */
   function updateTarget(x, z) {
     hasTarget = true;
@@ -350,7 +469,10 @@ export function createNav({ bounds, colliders, cellSize = 1, agentRadius = 0.5 }
       goalPoint[0] = x;
       goalPoint[1] = z;
     } else {
-      if (blocked[cell]) cell = nearestOpen(x, z, false);
+      if (blocked[cell]) {
+        cell = nearestOpen(x, z, false, true);
+        if (cell < 0) cell = nearestOpen(x, z, false, false);
+      }
       if (cell < 0) {             // the grid has no open cell at all
         if (goal >= 0) dist.fill(UNREACHED);
         goal = -1;
@@ -379,12 +501,13 @@ export function createNav({ bounds, colliders, cellSize = 1, agentRadius = 0.5 }
     const cell = cellAt(x, z);
 
     if (blocked[cell]) {
-      // Inside an obstacle's margin (agents are thinner than the margin, or got shoved):
-      // leave through the nearest cell that has a path (there always is one: the goal cell
-      // itself qualifies). Right beside the goal cell head for the target itself, which may
-      // be standing in the margin too.
-      const exit = nearestOpen(x, z, true);
-      if (exit !== goal) endAtCell(exit);
+      // Inside an obstacle's margin (agents are thinner than the margin, or got shoved): leave
+      // through the open cell that exitCell() picks. When that is the goal cell head for the
+      // target itself, which may be standing in the margin too.
+      const exit = exitCell(cell, x, z);
+      seg[0] = x;
+      seg[1] = z;
+      if (exit !== goal) endAtCell(exit); else endAtTarget();
       segDirection(out);
       return true;
     }
@@ -420,9 +543,9 @@ export function createNav({ bounds, colliders, cellSize = 1, agentRadius = 0.5 }
     if (goal < 0) return Infinity;
     const cell = cellAt(x, z);
     if (!blocked[cell]) return dist[cell] === UNREACHED ? Infinity : (dist[cell] / COST_ORTHO) * size;
-    // From inside an obstacle's margin: the way out to the nearest cell with a path (at
-    // worst the goal cell), plus the path from there.
-    const exit = nearestOpen(x, z, true);
+    // From inside an obstacle's margin: the way out to the cell sampleDir leaves through,
+    // plus the path from there.
+    const exit = exitCell(cell, x, z);
     const dx = centreX(exit) - x;
     const dz = centreZ(exit) - z;
     return Math.sqrt(dx * dx + dz * dz) + (dist[exit] / COST_ORTHO) * size;
@@ -431,7 +554,7 @@ export function createNav({ bounds, colliders, cellSize = 1, agentRadius = 0.5 }
   /**
    * True when the straight segment crosses no blocked cell. An end point that is not on open
    * ground (someone hugging a wall stands inside its margin; the player may climb onto a
-   * crate) looks out from the nearest open cell, like targets and agents do elsewhere here.
+   * crate) looks out from the nearest open cell.
    */
   function hasLineOfSight(x0, z0, x1, z1) {
     if (!snapToOpen(x0, z0)) return false;

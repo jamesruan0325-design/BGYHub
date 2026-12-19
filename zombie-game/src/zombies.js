@@ -12,7 +12,7 @@
 import * as THREE from 'three';
 import {
   TAU, clamp, clamp01, damp, smoothstep, angleDelta, wrapAngle,
-  explosionFalloff, blastCoverHeight, blastSheltered, raySphere, rayCylinderY, rayAABB, resolveCircleAABB,
+  explosionFalloff, blastCoverHeight, blastSheltered, raySphere, rayCylinderY, rayAABB, resolveCircleAABB, segmentNearAABB, segmentHitsAABB, givesWay, holdsUp,
 } from './mathutil.js';
 import { MUZZLE_REFLASH } from './effects.js';
 
@@ -28,7 +28,8 @@ const GLOB_CAP = 16;
 const MOUND_CAP = 48;
 
 // ---- behaviour tuning that is not part of CONFIG -------------------------------------------
-const DIRECT_RANGE = 9;           // with line of sight inside this range zombies walk straight in
+const DIRECT_RANGE = 9;           // inside this range zombies walk straight in when no prop stands in the way
+const WAY_MARGIN = 0.3;           // m to either side of the straight line to its prey that has to be clear of props for that: less than the thinnest body, so a zombie that slides along a prop still walks straight at prey leaning on the same prop
 const MELEE_TRIGGER = 0.92;       // fraction of its attack range at which a zombie starts a swing
 const MELEE_SLACK = 0.35;         // extra reach granted when the swing lands
 const MELEE_ARC = 1.0;            // half-angle (rad) in front of the zombie that a swing covers
@@ -68,15 +69,33 @@ const STUCK_FLIP_AFTER = 4;       // ...before trying the other side
 const STUCK_REEMERGE_AFTER = 6;   // samples of being held in place before burrowing to a fresh spawn point
 const REEMERGE_DRAWS = 4;         // draws for a fresh spawn point clear of the drums before it stays where it is
 const STUCK_CLEAR_GAIN = 0.9;     // m of path gained that frees a sidestepping zombie (just short of a nav cell)
-const CROWD_RANGE = 9;            // inside this range a blocked zombie is queueing, not stuck
+const QUEUE_DEPTH = 12;           // bodies deep that the queue at the prey reaches back
+const PATH_LEVEL = 0.75;          // m of path to the prey within which two zombies count as level
+const ROUND_AHEAD = 0.25;         // m short of touching within which a zombie on its way minds the bodies in it and beside it, at the least...
+const ROUND_TIME = 0.3;           // ...and s of its own stride, for one that is faster: it steers round them from that far off
+const ROUND_GAIN = 0.25;          // share of its own speed by which a zombie has to be closing on a body for that body to be in its way: one that keeps nearly its pace is followed
+const ROUND_BRAKE = 8;            // 1/s: a zombie closes on a body in its way no faster than this times the room left
+const VEER_OUT = 4;               // rad/s at which a zombie turns off its way to get round a body...
+const VEER_BACK = 1.2;            // ...and at which it comes back to it: too slowly to weave from one body to the next
+const ROUND_MAX = 2;              // rad: a zombie turns no farther than this off its way to get round a body that stands...
+const ROUND_PASS = 1.2;           // ...and no farther than this to pass one that is on its way too
+const ROUND_ROOM = 0.9;           // m of open ground ahead of the turn a zombie takes to go round a body on that side: a body's width and a little
+const ROUND_GRAZE = 0.5;          // share of its radius that a prop may come to that ground: a turn along a prop's face is open, one into it is not
+const ROUND_BESIDE = 1.05;        // rad to either side of a body that is not in its way that a turn keeps clear of
+const SPAN_CAP = 16;              // bodies round a zombie that the turn past them is reckoned from; past that, one in its way takes the last one's place
+const ROUND_SWITCH = 0.6;         // rad by which the other side has to be the shorter way round before it changes sides
+const VIEW_RANGE = 30;            // m within which the player would see a zombie vanish
 const QUEUE_SLACK = 0.06;         // m of overlap with the zombie ahead at which a queueing one stops pushing
 const QUEUE_HELD = 0.3;           // queue level from which a zombie counts as held up by the one ahead
-const BESIDE_MARGIN = 1;          // m beyond its attack range within which a zombie counts as beside its prey
 const WAY_TURNED = 0.5;           // cosine of the turn from which the way to its prey counts as swung round
 const BARREL_SLIP = 0.5;          // share of a stride into a drum that is turned into a slide round it
 const BARREL_HEAD_ON = 0.1;       // below this sideways share of its heading a zombie has to pick a side
 const BARREL_GIVE_UP = 0.45;      // sideways share of its heading, against the side it took, from which its stride outdoes the slide: sin(atan(BARREL_SLIP))
 const BARREL_SIDE_HOLD = 0.5;     // s a zombie remembers the side it took after it last leant on a drum
+const PROP_SLIP = 0.5;            // share of a stride into a prop that is turned into a slide along it
+const PROP_SIDE_HOLD = 0.5;       // s a zombie remembers the side it took after it last leant on a prop
+const PROP_STANDOFF = 0.1;        // m a zombie held up by the bodies ahead keeps off the props beside it...
+const STANDOFF_RATE = 4;          // 1/s: ...and how quickly it steps off them
 const BOSS_SPECIAL_GAP = 1.4;     // breathing room between two boss abilities, and before the swing after a charge that struck
 const SLAM_COVER_HEIGHT = 1.8;    // only cover the player cannot see over stops the slam's shockwave
 const SLAM_COVER_SPREAD = 0.35;   // m to either side that must be covered too: a post or a trunk is no shelter
@@ -1113,6 +1132,11 @@ const SUB_SLAM_TELE = 4;
 const SUB_SLAM_END = 5;
 const SUB_ROAR = 6;
 
+// Keep the record under 128 fields. Measured in Chromium: with 128 or more, every fractional
+// number written to a record was boxed on the heap, and the zombie frame made four times the
+// garbage (26 KB a frame with 46 zombies against 6.6 KB); Node's V8 does the same. It has 119:
+// what is worked out and used within one pass (separate()'s scratch) lives in typed arrays by
+// index instead, and test/zombies.test.js fails when the record reaches 128.
 function makeRecord() {
   return {
     // ---- public (see the contract) ----
@@ -1123,7 +1147,9 @@ function makeRecord() {
     speed: 0, damageMul: 1, modHp: 1, modSpeed: 1, modBossHp: 1, mass: 1, stopDist: 1, arriveDist: ARRIVE_DIST,
     stateT: 0, sub: SUB_NONE, struck: false,
     vel: 0, kvx: 0, kvz: 0, fx: 0, fz: -1, sepX: 0, sepZ: 0, blocked: false, press: 0, queue: 0, flank: 1,
-    drumSide: 0, drumHold: 0,
+    place: 0, atPrey: false, goes: false, waits: false, still: false,
+    wx: 0, wz: -1, spanIn: new Float64Array(2 + 6 * SPAN_CAP), spanN: 0, pace: 0, side: 0, veer: 0, unseen: 0, standOff: 0,
+    drumSide: 0, drumHold: 0, propSide: 0, propHold: 0, slides: false,
     prevX: 0, prevZ: 0, fwdSpeed: 0, wantMove: false,
     atkCd: 0, spitCd: 0, chargeCd: 0, slamCd: 0, specialCd: 0, summonsDone: 0, summonQueue: 0,
     los: true, losT: 0, sidestep: 0, stuckT: 0, stuckN: 0, stuckHeld: 0, stuckPush: 0, stuckX: 0, stuckZ: 0,
@@ -1229,6 +1255,24 @@ export function createZombies(ctx) {
 
   // ---- scratch ------------------------------------------------------------------------------
   const navDir = { x: 0, z: 0 };
+  const pushDir = { x: 0, z: 0 };
+  const segTest = new Float64Array(5);   // a ground segment and its margin, for segmentNearAABB()
+  const meetIn = new Float64Array(6);    // what meet() is told about a body, as numbers (see there)
+  const turnIn = new Float64Array(1);    // the turn that turnClear() tests
+  // separate()'s own scratch, by a zombie's index in `list` during that pass (kept off the
+  // record, which has to stay under 128 fields: see makeRecord()).
+  const sepPlace = new Int32Array(ALIVE_CAP);     // its place in the queue as this frame works it out
+  const sepPreyD = new Float64Array(ALIVE_CAP);   // squared distance to the prey
+  const sepLean = new Float64Array(ALIVE_CAP);    // how far it leans on a body that holds it up
+  const sepShove = new Float64Array(ALIVE_CAP);   // how far it is into a body in its way
+  const sepBarred = new Uint8Array(ALIVE_CAP);    // 1: a body is in its way
+  const sepAhead = new Float64Array(ALIVE_CAP);   // m ahead of touching that it minds bodies from
+  const sepPath = new Float64Array(ALIVE_CAP);    // path distance to the prey, -1 until looked up
+  const spanAng = new Float64Array(2 * SPAN_CAP);   // turnSpans() for the zombie that think() is at
+  const wayProps = [];      // the props near enough to the prey to stand in a straight way to it
+  let wayPropCount = -1;    // how many of them this frame; -1 until the first zombie asks
+  const groundProps = [];   // the solid props and walls that bodies walk into, the drums left out
+  let groundPropCount = -1; // how many of them this frame; -1 until the first zombie asks
   const spawnOpts = { minDist: cfg.waves.spawnMinDist, maxDist: cfg.waves.spawnMaxDist, rng };
   const summonMods = { hpMul: 1, speedMul: 1, damageMul: 1, bossHpMul: 1 };
   const hitPoint = new THREE.Vector3();
@@ -1345,6 +1389,10 @@ export function createZombies(ctx) {
     z.stuckN = 0; z.stuckHeld = 0; z.stuckT = 0; z.stuckPush = 0; z.sidestep = 0;
     z.queued = false; z.jammed = false;
     z.turned = false; z.wayYaw = 0; z.wayNow = 0;
+    z.propSide = 0; z.propHold = 0; z.slides = false;
+    z.place = 0; z.atPrey = false; z.goes = false; z.waits = false; z.still = false; z.side = 0; z.veer = 0;
+    z.wx = 0; z.wz = -1; z.spanN = 0; z.pace = Infinity;
+    z.fwdSpeed = 0; z.unseen = 0; z.standOff = 0;
     z.prevX = z.pos.x; z.prevZ = z.pos.z;
     addMound(z.pos.x, z.pos.z, z.radius, tuning.riseTime + MOUND_LINGER);
     computePose(z, tuning);
@@ -1516,29 +1564,109 @@ export function createZombies(ctx) {
     }
 
     const stop = z.stopDist;
+    const reach = def.attackRange * MELEE_TRIGGER;
     // Prey within reach but behind cover cannot be hit through it: the zombie keeps coming,
     // the way round.
     const hidden = dist <= def.attackRange + MELEE_SLACK && playerBehindCover(z);
     wishYaw = faceYaw;
-    if (nav && (hidden || (dist > stop + 0.6 && !(z.los && dist < DIRECT_RANGE)))) {
+    let wx = z.fx;
+    let wz = z.fz;
+    if (dist > 1e-3) { wx = (tgtX - z.pos.x) / dist; wz = (tgtZ - z.pos.z) / dist; }
+    // Straight at its prey from where a swing can start, and from farther off only when no
+    // prop stands in the way: a zombie that walked straight at prey on the far side of a
+    // barrier would lean on that barrier for good. Everywhere else the field leads it round.
+    if (nav && (hidden || (dist > reach && (dist >= DIRECT_RANGE || wayBlocked(z))))) {
       nav.sampleDir(z.pos.x, z.pos.z, navDir);
-      if (navDir.x !== 0 || navDir.z !== 0) wishYaw = Math.atan2(-navDir.x, -navDir.z);
+      if (navDir.x !== 0 || navDir.z !== 0) {
+        wishYaw = Math.atan2(-navDir.x, -navDir.z);
+        wx = navDir.x; wz = navDir.z;
+      }
     }
     // The progress watchdog has to know when the way to the prey swings round between two of
     // its samples.
     if (Math.cos(wishYaw - z.wayYaw) < WAY_TURNED) z.turned = true;
     z.wayNow = wishYaw;
-    // Queueing behind another zombie: ease off, stop leaning on it, and try to flow around.
+    // The way it means to go this frame, for separate() to tell whose way a body is in.
+    if (z.sidestep > 0.02 || z.sidestep < -0.02) {
+      const c = Math.cos(z.sidestep);
+      const sn = Math.sin(z.sidestep);
+      z.wx = wx * c + wz * sn;
+      z.wz = wz * c - wx * sn;
+    } else {
+      z.wx = wx; z.wz = wz;
+    }
+    // Held up by a body ahead. What it does about it depends on what holds it (see separate()).
+    if (z.blocked) z.waits = z.place > 0;
     z.queue = damp(z.queue, z.blocked ? 1 : 0, 8, dt);
     if (dist > stop || hidden) {
-      wishSpeed = z.speed * (1 - 0.5 * z.queue) * clamp01(1 - z.press / QUEUE_SLACK)
-        * (hidden ? 1 : clamp((dist - stop) / z.arriveDist, 0.12, 1));
-      wishYaw += z.flank * 0.7 * z.queue + z.sidestep;
-      z.wantMove = !(z.queue > QUEUE_HELD && dist < CROWD_RANGE);
+      const arrive = hidden ? 1 : clamp((dist - stop) / z.arriveDist, 0.12, 1);
+      if (z.waits) {
+        // In the queue at the prey: ease off, stop leaning on the body ahead, and drift to a
+        // side for a place of its own. It is where it should be, so the watchdog leaves it be.
+        wishSpeed = z.speed * (1 - 0.5 * z.queue) * clamp01(1 - z.press / QUEUE_SLACK) * arrive;
+        // The side it drifts to is its own, unless a prop or a wall stands there and the other
+        // side is open: it would lean on that prop for as long as the queue lasts.
+        if (z.blocked) {
+          if (z.side === 0) z.side = z.flank;
+          if (nav && !nav.isWalkable(z.pos.x + z.side * z.wz * ROUND_ROOM, z.pos.z - z.side * z.wx * ROUND_ROOM)
+            && nav.isWalkable(z.pos.x - z.side * z.wz * ROUND_ROOM, z.pos.z + z.side * z.wx * ROUND_ROOM)) z.side = -z.side;
+        } else if (z.queue < 0.05) {
+          z.side = 0;
+        }
+        wishYaw += (z.side !== 0 ? z.side : z.flank) * 0.7 * z.queue + z.sidestep;
+        z.veer = 0;
+        z.wantMove = !(z.queue > QUEUE_HELD);
+      } else {
+        // Traffic: it goes round whatever is in its way, on the side that takes the smaller
+        // turn, and no faster into a body than that body makes room.
+        let speed = z.speed * arrive;
+        let veer = 0;
+        if (z.blocked) {
+          // The side free by geometry: the smaller turn past the bodies, along a heading with
+          // open ground ahead of it. A wall or a prop on one side leaves the other, however far
+          // the turn. Round a body that stands it may have to turn back on itself; one that
+          // walks is not worth that.
+          const limit = z.still ? ROUND_MAX : ROUND_PASS;
+          turnSpans(z);
+          let turnP = turnPast(z, 1);
+          let turnN = turnPast(z, -1);
+          // A side is tested against the props only when the choice can depend on it: the side
+          // it is on (or the smaller turn), and the other one only if that could win.
+          let side = z.side;
+          const testP = side > 0 || (side === 0 && turnP <= turnN);
+          if (testP) {
+            turnIn[0] = turnP < limit ? turnP : limit;
+            if (!turnClear(z)) turnP = Infinity;
+          }
+          if (side < 0 || (side === 0 && turnN <= turnP) || turnP === Infinity || turnN + (side > 0 ? ROUND_SWITCH : 0) < turnP) {
+            turnIn[0] = turnN < limit ? -turnN : -limit;
+            if (!turnClear(z)) turnN = Infinity;
+          }
+          if (!testP && (turnN === Infinity || turnP + (side < 0 ? ROUND_SWITCH : 0) < turnN)) {
+            turnIn[0] = turnP < limit ? turnP : limit;
+            if (!turnClear(z)) turnP = Infinity;
+          }
+          if (side === 0) side = turnP < turnN ? 1 : (turnN < turnP ? -1 : z.flank);
+          else if (side > 0 ? turnN + ROUND_SWITCH < turnP : turnP + ROUND_SWITCH < turnN) side = -side;
+          z.side = side;
+          const turn = side > 0 ? turnP : turnN;
+          // Hemmed in on both sides it keeps its way and its place until a gap opens.
+          if (turn <= limit) veer = side * turn;
+        } else if (z.queue < 0.05) {
+          z.side = 0;
+        }
+        const rate = (veer > z.veer ? z.veer >= 0 : (veer < z.veer && z.veer <= 0)) ? VEER_OUT : VEER_BACK;
+        z.veer += clamp(veer - z.veer, -rate * dt, rate * dt);
+        if (z.pace < speed) speed = z.pace;
+        wishSpeed = speed;
+        wishYaw += z.veer + z.sidestep;
+        z.wantMove = true;
+      }
+      z.goes = z.wantMove && z.place === 0;
     }
 
     if (def.boss) {
-      if (bossDecide(z, dist)) return;
+      if (bossDecide(z, dist)) { z.goes = false; return; }
     } else if (def.spit) {
       const sp = def.spit;
       if (z.los && dist >= sp.minRange && dist <= sp.maxRange) {
@@ -1547,17 +1675,25 @@ export function createZombies(ctx) {
           z.sub = SUB_SPIT;
           startAction(z, ACT_SPIT, sp.windup, 0.12, 0.35);
           wishSpeed = 0;
+          z.goes = false;
           return;
         }
         if (dist < SPITTER_HOLD_RANGE) {   // good firing spot: hold it instead of walking into melee
           wishSpeed = 0;
           wishYaw = faceYaw;
           z.wantMove = false;
+          z.goes = false;
         }
       }
     }
 
-    if (!hidden && z.atkCd <= 0 && dist <= def.attackRange * MELEE_TRIGGER && Math.abs(angleDelta(z.yaw, faceYaw)) < MELEE_ARC && canReachUp(z)) {
+    // On its way, as opposed to standing where it can strike: a prop it runs into is slid along.
+    z.slides = z.wantMove && (hidden || dist > reach);
+
+    // At the prey: where it can strike from. The queue for a place there forms behind it.
+    z.atPrey = !hidden && dist <= reach;
+    if (!hidden && z.atkCd <= 0 && dist <= reach && Math.abs(angleDelta(z.yaw, faceYaw)) < MELEE_ARC && canReachUp(z)) {
+      z.goes = false;
       startMelee(z);
     }
   }
@@ -1653,6 +1789,150 @@ export function createZombies(ctx) {
         blocked = near <= far;
       }
       if (!blocked) return false;
+    }
+    return true;
+  }
+
+  /**
+   * Into spanAng, for each body that meet() noted round a zombie, the span of headings (yaw
+   * off the way it had then) that run into it: from a little way off no more than what passes
+   * it by, and for a body that is not in its way no more than ROUND_BESIDE to either side.
+   */
+  function turnSpans(z) {
+    const s = z.spanIn;
+    const wx = s[0];
+    const wz = s[1];
+    for (let k = 0; k < z.spanN; k++) {
+      const o = 2 + 6 * k;
+      const nx = s[o];
+      const nz = s[o + 1];
+      const d = s[o + 2];
+      const min = s[o + 3];
+      const clear = s[o + 4];
+      const off = Math.atan2(nx * wz - nz * wx, nx * wx + nz * wz);
+      let half = clear > 0 ? Math.acos(clear) : HALF_PI;
+      if (d > min) {
+        const graze = Math.asin(min / d);
+        if (graze < half) half = graze;
+      }
+      if (s[o + 5] === 0 && half > ROUND_BESIDE) half = ROUND_BESIDE;
+      spanAng[2 * k] = off - half;
+      spanAng[2 * k + 1] = off + half;
+    }
+  }
+
+  /**
+   * The smallest turn to one side (`sgn` 1 or -1) off its way that takes a zombie past the
+   * bodies round it, from the spans turnSpans() worked out. Swept outwards from its way, each
+   * span the sweep meets carries the turn on to its far edge, and a gap between two spans ends
+   * it: a body farther round than that (beside or behind it, past a gap) does not hem it in.
+   */
+  function turnPast(z, sgn) {
+    const s = spanAng;
+    const n = z.spanN;
+    let t = 0;
+    for (let pass = 0; pass < n; pass++) {
+      let carried = false;
+      for (let k = 0; k < n; k++) {
+        let lo = sgn > 0 ? s[2 * k] : -s[2 * k + 1];
+        let hi = sgn > 0 ? s[2 * k + 1] : -s[2 * k];
+        // A span that reaches round behind it from the other side.
+        if (lo < -Math.PI) { lo += TAU; hi += TAU; }
+        if (lo <= t && hi > t) { t = hi; carried = true; }
+      }
+      if (!carried) break;
+    }
+    return t;
+  }
+
+  /**
+   * Once a frame, for wayBlocked(): the solid props that come within DIRECT_RANGE (and the
+   * margin) of the prey. No other prop can stand in the straight way of a zombie that is
+   * nearer its prey than that, and a horde round its prey asks for every one of its members.
+   */
+  function gatherWayProps() {
+    wayPropCount = 0;
+    const cols = ctx.world ? ctx.world.colliders : null;
+    if (!cols) return;
+    const range = DIRECT_RANGE + WAY_MARGIN;
+    const x = tgtX;
+    const z = tgtZ;
+    for (let i = 0; i < cols.length; i++) {
+      const c = cols[i];
+      if (!c.solid || c.active === false || c.tag === 'barrel' || c.maxY <= 0.05) continue;
+      // Worked out here rather than with clamp(): the corners of the props, handed to a
+      // function, would be boxed, for every prop of the map every frame.
+      const minX = c.minX;
+      const maxX = c.maxX;
+      const minZ = c.minZ;
+      const maxZ = c.maxZ;
+      const dx = x < minX ? minX - x : (x > maxX ? x - maxX : 0);
+      const dz = z < minZ ? minZ - z : (z > maxZ ? z - maxZ : 0);
+      if (dx * dx + dz * dz < range * range) wayProps[wayPropCount++] = c;
+    }
+  }
+
+  /**
+   * True when a solid prop stands in the straight way from a zombie to its prey: in the line
+   * itself or within WAY_MARGIN of it. Judged from where the zombie stands against the props
+   * that bodies collide with, whatever their height. The drums do not count: bodies slide
+   * round them. Only for a zombie within DIRECT_RANGE of its prey.
+   */
+  function wayBlocked(z) {
+    if (wayPropCount < 0) gatherWayProps();
+    const x = z.pos.x;
+    const zz = z.pos.z;
+    // The line is short: nearly every prop is ruled out by where it stands.
+    const loX = Math.min(x, tgtX) - WAY_MARGIN;
+    const hiX = Math.max(x, tgtX) + WAY_MARGIN;
+    const loZ = Math.min(zz, tgtZ) - WAY_MARGIN;
+    const hiZ = Math.max(zz, tgtZ) + WAY_MARGIN;
+    segTest[0] = x; segTest[1] = zz; segTest[2] = tgtX; segTest[3] = tgtZ; segTest[4] = WAY_MARGIN;
+    for (let i = 0; i < wayPropCount; i++) {
+      const c = wayProps[i];
+      if (c.minY >= z.height || c.minX >= hiX || c.maxX <= loX || c.minZ >= hiZ || c.maxZ <= loZ) continue;
+      if (segmentNearAABB(segTest, c)) return true;
+    }
+    return false;
+  }
+
+  /**
+   * True when a zombie that turns turnIn[0] rad off its way (z.wx, z.wz) has ROUND_ROOM of
+   * ground ahead of it that no prop or wall comes within ROUND_GRAZE of its radius of: room to
+   * go round a body on that side. A turn that would run it into the face or the corner of a
+   * prop beside it is no way round, however open the ground on the far side of that prop. (The
+   * turn comes in an array: a fractional number handed to a function is boxed on the heap.)
+   */
+  function turnClear(z) {
+    const ang = turnIn[0];
+    const world = ctx.world;
+    if (!world || !world.colliders) return true;
+    if (groundPropCount < 0) {
+      groundPropCount = 0;
+      const cols = world.colliders;
+      for (let i = 0; i < cols.length; i++) {
+        const k = cols[i];
+        if (k.solid && k.active !== false && k.tag !== 'barrel' && k.maxY > 0.05) groundProps[groundPropCount++] = k;
+      }
+    }
+    const c = Math.cos(ang);
+    const sn = Math.sin(ang);
+    const x0 = z.pos.x;
+    const z0 = z.pos.z;
+    const x1 = x0 + (z.wx * c + z.wz * sn) * ROUND_ROOM;
+    const z1 = z0 + (z.wz * c - z.wx * sn) * ROUND_ROOM;
+    const m = z.radius * ROUND_GRAZE;
+    const b = world.bounds;
+    if (b && (x1 < b.minX + m || x1 > b.maxX - m || z1 < b.minZ + m || z1 > b.maxZ - m)) return false;
+    const loX = Math.min(x0, x1) - m;
+    const hiX = Math.max(x0, x1) + m;
+    const loZ = Math.min(z0, z1) - m;
+    const hiZ = Math.max(z0, z1) + m;
+    segTest[0] = x0; segTest[1] = z0; segTest[2] = x1; segTest[3] = z1; segTest[4] = m;
+    for (let i = 0; i < groundPropCount; i++) {
+      const k = groundProps[i];
+      if (k.minX >= hiX || k.maxX <= loX || k.minZ >= hiZ || k.maxZ <= loZ || k.minY >= z.height) continue;
+      if (segmentNearAABB(segTest, k)) return false;
     }
     return true;
   }
@@ -1854,12 +2134,18 @@ export function createZombies(ctx) {
     turnMul = 1;
     accelMul = 1;
     z.wantMove = false;
+    z.slides = false;
+    z.goes = false;
+    z.atPrey = hasTarget && dist <= z.def.attackRange * MELEE_TRIGGER;
 
     switch (z.state) {
       case 'stagger':
         if (z.stateT >= tuning.staggerTime) setChase(z);
         break;
       case 'attack':
+        // Swinging at its prey, as long as the prey has not left the reach of the blow: the
+        // queue behind it is not kept after a prey that is gone.
+        z.atPrey = hasTarget && dist <= z.def.attackRange + MELEE_SLACK;
         thinkAttack(z, dist, faceYaw, dx, dz);
         break;
       case 'special':
@@ -1896,29 +2182,114 @@ export function createZombies(ctx) {
     z.kvz *= decay;
   }
 
-  /** Ease overlapping zombies apart (heavier ones give way less) and note who is queueing. */
+  /** Path distance to the prey of the zombie at list[i], looked up at most once a frame. */
+  function pathOf(i) {
+    let d = sepPath[i];
+    if (d < 0) {
+      const z = list[i];
+      const nav = ctx.nav;
+      d = nav ? nav.distanceTo(z.pos.x, z.pos.z) : Math.hypot(tgtX - z.pos.x, tgtZ - z.pos.z);
+      sepPath[i] = d;
+    }
+    return d;
+  }
+
+  /**
+   * One body that zombie `a` (at list[ia]) has to get past, for its next think(). `meetIn`
+   * holds [nx, nz, d, min, clear, recede] (in an array: it is called for many pairs a frame,
+   * and fractional numbers handed to a function are boxed on the heap): (nx, nz) points at
+   * the body, `d` is the distance between the two and `min` the distance at which they
+   * touch, `clear` the cosine of the angle off the line between them from which a heading no
+   * longer closes on the body (0 for one that stands, more for one that is walking away) and
+   * `recede` the speed at which it makes room. `inWay` says that a's way leads into it and
+   * that a is the one to give way, `still` that the body goes nowhere of its own accord. The
+   * body is noted for turnSpans(), which works out the headings that run into it only for a
+   * zombie that turns out to be held up; into a body in its way, or one it touches, a closes
+   * no faster than the body makes room, and stops pushing QUEUE_SLACK into it.
+   */
+  function meet(a, ia, inWay, still) {
+    const nx = meetIn[0];
+    const nz = meetIn[1];
+    const d = meetIn[2];
+    const min = meetIn[3];
+    const recede = meetIn[5];
+    if (inWay) {
+      sepBarred[ia] = 1;
+      if (still) a.still = true;
+    }
+    let k = a.spanN;
+    if (k < SPAN_CAP) a.spanN = k + 1;
+    else if (inWay) k = SPAN_CAP - 1;
+    else k = -1;
+    if (k >= 0) {
+      const s = a.spanIn;
+      const o = 2 + 6 * k;
+      s[o] = nx; s[o + 1] = nz; s[o + 2] = d; s[o + 3] = min; s[o + 4] = meetIn[4]; s[o + 5] = inWay ? 1 : 0;
+    }
+    const fa = a.fx * nx + a.fz * nz;
+    if (fa > 0 && (inWay || d < min)) {
+      // No faster into the body than it makes room, and slower the less room is left: it
+      // arrives at the pace the body keeps, and stops pushing a little way into it.
+      const room = d - min + QUEUE_SLACK;
+      const pace = (recede + (room > 0 ? room * ROUND_BRAKE : 0)) / fa;
+      if (pace < a.pace) a.pace = pace;
+      if (inWay && d < min && (min - d) * fa > sepShove[ia]) sepShove[ia] = (min - d) * fa;
+    }
+  }
+
+  /**
+   * Ease overlapping zombies apart (heavier ones give way less) and settle who is held up by
+   * whom. Two rules:
+   *
+   * The queue at the prey. A zombie that walks into the back of one at the prey, or of one
+   * already waiting for a place there, waits its turn behind it (`place` counts the bodies
+   * from the prey outwards): it eases off and stops leaning. Any body it faces holds it
+   * there, as it always has round the player. Like any zombie held up by bodies ahead, it
+   * keeps off the props beside it meanwhile (see settle()).
+   *
+   * Traffic, which is everything else. A body is in a zombie's way when the zombie's way
+   * leads into it faster than the body makes room. Of two zombies in each other's way only
+   * the one behind along the path gives way; one that stands (rising, staggered, swinging,
+   * spitting or holding its spot, waiting in the queue) gives way to nobody. Giving way is
+   * going round: think() turns it off its way by what clears the bodies it would meet within
+   * a moment's stride, on a side where no prop or wall stands, and it starts on that before it
+   * touches them.
+   */
   function separate(dt) {
     const n = list.length;
     const k = 1 - Math.exp(-SEPARATION_RATE * dt);
     const spacing = tuning.separation;
     for (let i = 0; i < n; i++) {
       const z = list[i];
-      z.sepX = 0; z.sepZ = 0; z.blocked = false; z.press = 0;
+      z.sepX = 0; z.sepZ = 0;
+      sepLean[i] = 0; sepShove[i] = 0; sepBarred[i] = 0; z.still = false;
+      sepPlace[i] = z.atPrey ? 1 : 0;
+      const px = z.pos.x - tgtX;
+      const pz = z.pos.z - tgtZ;
+      sepPreyD[i] = px * px + pz * pz;
+      sepPath[i] = -1;
+      z.spanN = 0; z.pace = Infinity;
+      z.spanIn[0] = z.wx; z.spanIn[1] = z.wz;
+      // How far ahead of touching it looks for bodies in its way: farther the faster it is.
+      sepAhead[i] = z.goes ? Math.max(ROUND_AHEAD, z.speed * ROUND_TIME) : 0;
     }
     for (let i = 0; i < n - 1; i++) {
       const a = list[i];
       const ax = a.pos.x;
       const az = a.pos.z;
       const ar = a.radius;
+      const aAhead = sepAhead[i];
       for (let j = i + 1; j < n; j++) {
         const b = list[j];
         const min = (ar + b.radius) * spacing;
+        const bAhead = sepAhead[j];
+        const near = min + (aAhead > bAhead ? aAhead : bAhead);
         const dx = b.pos.x - ax;
-        if (dx > min || dx < -min) continue;
+        if (dx > near || dx < -near) continue;
         const dz = b.pos.z - az;
-        if (dz > min || dz < -min) continue;
+        if (dz > near || dz < -near) continue;
         const d2 = dx * dx + dz * dz;
-        if (d2 >= min * min) continue;
+        if (d2 >= near * near) continue;
         let d = Math.sqrt(d2);
         let nx;
         let nz;
@@ -1928,28 +2299,81 @@ export function createZombies(ctx) {
           const ang = (a.id * 7 + b.id * 13) * 2.399963;
           nx = Math.cos(ang); nz = Math.sin(ang); d = 0;
         }
-        const push = (min - d) * k;
         // Zombies still in the ground do not budge; a charging boss ploughs through.
         const ma = a.state === 'rising' ? 1e3 : (a.sub === SUB_CHARGE ? a.mass * 12 : a.mass);
         const mb = b.state === 'rising' ? 1e3 : (b.sub === SUB_CHARGE ? b.mass * 12 : b.mass);
-        const wa = mb / (ma + mb);
-        a.sepX -= nx * push * wa; a.sepZ -= nz * push * wa;
-        b.sepX += nx * push * (1 - wa); b.sepZ += nz * push * (1 - wa);
-        // Queueing: walking into the back of a body that is not small enough to shove aside.
+        // A body small enough to shove aside holds nobody up, unless it waits for a place at
+        // the prey: nobody comes barging into that queue. A big one that has joined it shoulders
+        // its way through to the front, as it does through the front rank.
+        const aMinds = holdsUp(ma, mb, b.place, a.place);
+        const bMinds = holdsUp(mb, ma, a.place, b.place);
         const fa = a.fx * nx + a.fz * nz;
-        if (fa > 0.5 && mb >= ma * 0.5) {
-          a.blocked = true;
-          if ((min - d) * fa > a.press) a.press = (min - d) * fa;
-        }
         const fb = -(b.fx * nx + b.fz * nz);
-        if (fb > 0.5 && ma >= mb * 0.5) {
-          b.blocked = true;
-          if ((min - d) * fb > b.press) b.press = (min - d) * fb;
+        if (d < min) {
+          const over = min - d;
+          const push = over * k;
+          const wa = mb / (ma + mb);
+          a.sepX -= nx * push * wa; a.sepZ -= nz * push * wa;
+          b.sepX += nx * push * (1 - wa); b.sepZ += nz * push * (1 - wa);
+          // The queue: walking into the back of a body, and taking the place behind it when
+          // it has one itself and stands nearer the prey: a place is passed outwards, never
+          // sideways along a rank or round a ring, so it ends as soon as the body at the prey
+          // that it started from leaves. One that has a place keeps it for as long as it
+          // touches a body of the queue in front of it: drifting to a side for a place of its
+          // own, it would lose it.
+          if (fa > 0.5 && aMinds && over * fa > sepLean[i]) sepLean[i] = over * fa;
+          if ((aMinds || b.place > 1) && (fa > 0.5 || (fa > 0 && a.place > 0)) && b.place > 0 && b.place < QUEUE_DEPTH
+            && sepPreyD[i] > sepPreyD[j] && (sepPlace[i] === 0 || sepPlace[i] > b.place + 1)) sepPlace[i] = b.place + 1;
+          if (fb > 0.5 && bMinds && over * fb > sepLean[j]) sepLean[j] = over * fb;
+          if ((bMinds || a.place > 1) && (fb > 0.5 || (fb > 0 && b.place > 0)) && a.place > 0 && a.place < QUEUE_DEPTH
+            && sepPreyD[j] > sepPreyD[i] && (sepPlace[j] === 0 || sepPlace[j] > a.place + 1)) sepPlace[j] = a.place + 1;
+        }
+        // Traffic.
+        const aGoes = a.goes && aMinds && d < min + aAhead;
+        const bGoes = b.goes && bMinds && d < min + bAhead;
+        if (!aGoes && !bGoes) continue;
+        // How fast each makes room for the other of its own accord, and from what angle off
+        // the line between them the other's heading no longer closes on it.
+        const bRecede = b.goes ? Math.max(0, b.fwdSpeed * -fb) : 0;
+        const aRecede = a.goes ? Math.max(0, a.fwdSpeed * -fa) : 0;
+        const aClear = aGoes ? Math.min(1, bRecede / a.speed) : 0;
+        const bClear = bGoes ? Math.min(1, aRecede / b.speed) : 0;
+        // In its way: its way leads into the body, and not past it.
+        const aInto = a.wx * nx + a.wz * nz;
+        const bInto = -(b.wx * nx + b.wz * nz);
+        let aBarred = aGoes && aInto - aClear > ROUND_GAIN && (d <= min || Math.abs(nx * a.wz - nz * a.wx) * d < min);
+        let bBarred = bGoes && bInto - bClear > ROUND_GAIN && (d <= min || Math.abs(nx * b.wz - nz * b.wx) * d < min);
+        if (aBarred && bBarred) {
+          // In each other's way: the one behind gives way, the other walks on.
+          if (givesWay(pathOf(i), pathOf(j), a.id, b.id, PATH_LEVEL)) bBarred = false; else aBarred = false;
+        }
+        // Within the ground it covers in a moment, the bodies beside its way bound the turn it
+        // can take round one in its way. In the crowd round the prey only those a step away do:
+        // there a zombie that saw itself hemmed in by the whole ring would lean on it instead of
+        // going round it, and a ring that leans on its prey holds him.
+        const close = d < min + ROUND_AHEAD;
+        if (aGoes && (aBarred || close || sepPreyD[i] > DIRECT_RANGE * DIRECT_RANGE)) {
+          meetIn[0] = nx; meetIn[1] = nz; meetIn[2] = d; meetIn[3] = min; meetIn[4] = aClear; meetIn[5] = bRecede;
+          meet(a, i, aBarred, !b.goes);
+        }
+        if (bGoes && (bBarred || close || sepPreyD[j] > DIRECT_RANGE * DIRECT_RANGE)) {
+          meetIn[0] = -nx; meetIn[1] = -nz; meetIn[2] = d; meetIn[3] = min; meetIn[4] = bClear; meetIn[5] = aRecede;
+          meet(b, j, bBarred, !a.goes);
         }
       }
     }
     for (let i = 0; i < n; i++) {
       const z = list[i];
+      // In the queue at the prey, and for a body that goes nowhere, anything faced holds it up;
+      // in traffic only a body that is in its way and has the right of way.
+      if (z.goes && sepPlace[i] === 0) {
+        z.blocked = sepBarred[i] === 1;
+        z.press = sepShove[i];
+      } else {
+        z.blocked = sepLean[i] > 0;
+        z.press = sepLean[i];
+      }
+      z.place = sepPlace[i];
       if (z.state === 'rising') continue;
       z.pos.x += clamp(z.sepX, -SEPARATION_MAX_STEP, SEPARATION_MAX_STEP);
       z.pos.z += clamp(z.sepZ, -SEPARATION_MAX_STEP, SEPARATION_MAX_STEP);
@@ -1992,6 +2416,42 @@ export function createZombies(ctx) {
         z.pos.z -= z.fz * move;
       }
     }
+  }
+
+  /** True when nothing stands between the player's eye and the point (x, y, z). */
+  function eyeLine(ex, ey, ez, x, y, z) {
+    const cols = ctx.world ? ctx.world.colliders : null;
+    if (!cols) return true;
+    for (let i = 0; i < cols.length; i++) {
+      const c = cols[i];
+      if (c.active !== false && segmentHitsAABB(ex, ey, ez, x, y, z, c)) return false;
+    }
+    return true;
+  }
+
+  /**
+   * True when the player could see the zombie from where he stands, whichever way he looks:
+   * it is within VIEW_RANGE and some part of its body (head, chest, hips, or the edges of its
+   * chest as he sees them) is in a straight line from his eye past every prop.
+   */
+  function inView(z) {
+    const p = ctx.player;
+    if (!p) return false;
+    const x = z.pos.x;
+    const zz = z.pos.z;
+    const dx = x - tgtX;
+    const dz = zz - tgtZ;
+    const d2 = dx * dx + dz * dz;
+    if (d2 > VIEW_RANGE * VIEW_RANGE) return false;
+    const ey = p.pos.y + cfg.player.eyeHeight;
+    const chest = z.height * 0.7;
+    if (eyeLine(tgtX, ey, tgtZ, x, chest, zz) || eyeLine(tgtX, ey, tgtZ, x, z.height, zz)
+      || eyeLine(tgtX, ey, tgtZ, x, z.height * 0.4, zz)) return true;
+    const d = Math.sqrt(d2);
+    if (d < 1e-3) return true;
+    const sx = (-dz / d) * z.radius;
+    const sz = (dx / d) * z.radius;
+    return eyeLine(tgtX, ey, tgtZ, x + sx, chest, zz + sz) || eyeLine(tgtX, ey, tgtZ, x - sx, chest, zz - sz);
   }
 
   /** Send a hopelessly stuck zombie back underground to surface somewhere useful. */
@@ -2050,6 +2510,41 @@ export function createZombies(ctx) {
     pos.z += nx * slip;
   }
 
+  /**
+   * A prop pushes a body straight back out, and what is left of a stride that meets a face
+   * nearly square, or grazes a corner, is next to nothing: the zombie would march on the spot
+   * there. As with the drums, part of the stride into the prop is turned into a slide along
+   * it. `pushDir` holds the way the prop pushed. The side is the one its heading leans to; a
+   * heading square on takes the lean of its way to the prey, and failing that the nearer end
+   * of the prop. It keeps to that side for as long as it leans on props (round a corner, and
+   * from one prop on to the next that it meets), unless its heading turns against the slide.
+   */
+  function slideAlongProp(z, c, dt) {
+    const nx = pushDir.x;
+    const nz = pushDir.z;
+    const into = -(z.fx * nx + z.fz * nz);
+    if (into <= 0) return;
+    // (-nz, nx) is the way along the prop on the left of a zombie that faces it.
+    const along = z.fz * nx - z.fx * nz;
+    let side = z.propSide;
+    if (side === 0 || along * side < -BARREL_GIVE_UP) {
+      if (along > BARREL_HEAD_ON) side = 1;
+      else if (along < -BARREL_HEAD_ON) side = -1;
+      else {
+        const way = Math.sin(z.wayNow) * nz - Math.cos(z.wayNow) * nx;
+        if (way > 1e-3) side = 1;
+        else if (way < -1e-3) side = -1;
+        else side = ((c.minX + c.maxX) * 0.5 - z.pos.x) * -nz + ((c.minZ + c.maxZ) * 0.5 - z.pos.z) * nx > 0 ? -1 : 1;
+      }
+    }
+    z.propSide = side;
+    z.propHold = PROP_SIDE_HOLD;
+    // Never faster along the prop than the zombie walks.
+    const slip = side * Math.min(PROP_SLIP * into, Math.max(0, 1 - along * side)) * z.vel * dt;
+    z.pos.x -= nz * slip;
+    z.pos.z += nx * slip;
+  }
+
   /** World collision, gait bookkeeping and stuck detection after all pushes were applied. */
   function settle(z, dt) {
     if (z.state === 'rising') return;
@@ -2062,25 +2557,39 @@ export function createZombies(ctx) {
       z.drumHold -= dt;
       if (z.drumHold <= 0) z.drumSide = 0;
     }
-    let drumX = 0;           // the drums' share of that push: they turn a zombie aside, not hold it
-    let drumZ = 0;
+    if (z.propHold > 0) {
+      z.propHold -= dt;
+      if (z.propHold <= 0) z.propSide = 0;
+    }
+    let ownX = 0;            // what is not the world holding it: the drums' share (they turn a
+    let ownZ = 0;            // zombie aside, they do not hold it) and its own slides along props
     if (world) {
       const cols = world.colliders;
       const r = z.radius;
+      // Held up by the bodies ahead, a zombie keeps a hand's breadth off the props beside it:
+      // the crowd would otherwise press it against a barrier or a car for as long as it waits.
+      z.standOff = damp(z.standOff, z.state === 'chase' && z.queue > QUEUE_HELD ? PROP_STANDOFF : 0, STANDOFF_RATE, dt);
+      const rp = r + z.standOff;
       if (cols) {
         for (let i = 0; i < cols.length; i++) {
           const c = cols[i];
           if (!c.solid || c.active === false || c.minY >= z.height || c.maxY <= 0.05) continue;
-          if (pos.x + r <= c.minX || pos.x - r >= c.maxX || pos.z + r <= c.minZ || pos.z - r >= c.maxZ) continue;
+          if (pos.x + rp <= c.minX || pos.x - rp >= c.maxX || pos.z + rp <= c.minZ || pos.z - rp >= c.maxZ) continue;
           // A charge is stopped by whatever it runs into, a drum included: no sliding round it.
           if (c.tag === 'barrel' && z.sub !== SUB_CHARGE) {
             const ax = pos.x;
             const az = pos.z;
             resolveBarrel(z, c, dt);
-            drumX += pos.x - ax;
-            drumZ += pos.z - az;
-          } else {
-            resolveCircleAABB(pos, r, c);
+            ownX += pos.x - ax;
+            ownZ += pos.z - az;
+          } else if (resolveCircleAABB(pos, c.tag === 'wall' ? r : rp, c, pushDir) && z.slides && c.tag !== 'wall') {
+            // On its way, a zombie slides along the prop that stopped it. Not along the arena's
+            // walls: they end nowhere, there is nothing to slide round.
+            const ax = pos.x;
+            const az = pos.z;
+            slideAlongProp(z, c, dt);
+            ownX += pos.x - ax;
+            ownZ += pos.z - az;
           }
         }
       }
@@ -2110,8 +2619,8 @@ export function createZombies(ctx) {
     // side and then on the other, and one that is held in place for long is sent underground.
     if (z.state !== 'chase') return;
     if (!z.wantMove) {
-      // Close to its prey a blocked zombie is queueing, not stuck: it starts over once the
-      // queue lets it go.
+      // Waiting for a place in the queue at its prey (or a spitter holding its spot) it is
+      // where it should be, not stuck: it starts over once the queue lets it go.
       if (z.queue > QUEUE_HELD) {
         z.stuckN = 0; z.stuckHeld = 0; z.stuckT = 0; z.stuckPush = 0;
         z.queued = false; z.jammed = false;
@@ -2120,8 +2629,8 @@ export function createZombies(ctx) {
       }
       return;
     }
-    const wx = pos.x - freeX - drumX;
-    const wz = pos.z - freeZ - drumZ;
+    const wx = pos.x - freeX - ownX;
+    const wz = pos.z - freeZ - ownZ;
     if (wx !== 0 || wz !== 0) z.stuckPush += Math.sqrt(wx * wx + wz * wz);
     if (z.queue > QUEUE_HELD) z.queued = true;
     z.stuckT += dt;
@@ -2159,23 +2668,27 @@ export function createZombies(ctx) {
     if (progress) {
       z.stuckN = 0;
       z.stuckHeld = 0;
+      z.unseen = 0;
     } else {
       z.stuckN += 1;
       // A zombie that is led about gets nowhere because it is dodged, not because it is held.
       z.stuckHeld = (pressed || jammed) && !led ? z.stuckHeld + 1 : 0;
-      // Sent underground only after being held all that time, and never from beside prey that
-      // has nothing to hide behind: it would vanish from in front of the player.
-      const tx = tgtX - pos.x;
-      const tz = tgtZ - pos.z;
-      const d2 = tx * tx + tz * tz;
-      const reach = z.def.attackRange + BESIDE_MARGIN;
-      if (z.stuckHeld >= STUCK_REEMERGE_AFTER && !(d2 < reach * reach && !playerBehindCover(z))) {
+      // Sent underground only after being held all that time, and never where the player would
+      // see it vanish: it has to have been out of his sight for the last two samples (he moves,
+      // and a body that came into view a moment ago is watched). In sight it stays, and goes on
+      // trying: one side of a prop and then the other, or, held up by bodies, whatever way round
+      // them the traffic rule finds.
+      z.unseen = z.stuckHeld >= STUCK_REEMERGE_AFTER - 1 && !inView(z) ? z.unseen + 1 : 0;
+      if (z.stuckHeld >= STUCK_REEMERGE_AFTER && z.unseen >= 2) {
         reEmerge(z);
       } else {
         // One side for a while, then the other, and round again: a slow turner that changes
         // sides with every sample gets nowhere.
         if (z.stuckN >= STUCK_REEMERGE_AFTER) z.stuckN = STUCK_SIDESTEP_AFTER;
-        if (z.stuckN >= STUCK_SIDESTEP_AFTER) z.sidestep = (z.stuckN < STUCK_FLIP_AFTER ? -1.3 : 1.3) * z.flank;
+        // That is for props. Among bodies the traffic rule already takes it round what it can
+        // get round, and a turn on top of that one would walk it away from the gap it is making:
+        // a jammed zombie gets no sidestep.
+        if (z.stuckN >= STUCK_SIDESTEP_AFTER && !jammed) z.sidestep = (z.stuckN < STUCK_FLIP_AFTER ? -1.3 : 1.3) * z.flank;
       }
     }
     if (progress || !rounding) {
@@ -2724,6 +3237,8 @@ export function createZombies(ctx) {
     const p = ctx.player;
     hasTarget = !!p && !!p.alive && ctx.state.mode === 'playing';
     if (p) { tgtX = p.pos.x; tgtZ = p.pos.z; }
+    wayPropCount = -1;
+    groundPropCount = -1;
 
     // Listeners of the events emitted below may call reset(); the frame is abandoned if so.
     const started = epoch;
