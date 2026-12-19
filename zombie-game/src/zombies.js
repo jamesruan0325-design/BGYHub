@@ -15,6 +15,7 @@ import {
   explosionFalloff, blastCoverHeight, blastSheltered, raySphere, rayCylinderY, rayAABB, resolveCircleAABB, segmentNearAABB, segmentHitsAABB, givesWay, holdsUp,
 } from './mathutil.js';
 import { MUZZLE_REFLASH } from './effects.js';
+import { summonCount } from './waves.js';
 
 const HALF_PI = Math.PI / 2;
 
@@ -1144,7 +1145,7 @@ function makeRecord() {
     radius: 0, height: 0, health: 0, maxHealth: 0, state: 'dead',
     // ---- private ----
     rig: null, scale: 1, col: new Float32Array(SLOT_COUNT * 3),
-    speed: 0, damageMul: 1, modHp: 1, modSpeed: 1, modBossHp: 1, mass: 1, stopDist: 1, arriveDist: ARRIVE_DIST,
+    speed: 0, damageMul: 1, modHp: 1, modSpeed: 1, modBossHp: 1, modCompany: 1, mass: 1, stopDist: 1, arriveDist: ARRIVE_DIST,
     stateT: 0, sub: SUB_NONE, struck: false,
     vel: 0, kvx: 0, kvz: 0, fx: 0, fz: -1, sepX: 0, sepZ: 0, blocked: false, press: 0, queue: 0, flank: 1,
     place: 0, atPrey: false, goes: false, waits: false, still: false,
@@ -1274,7 +1275,7 @@ export function createZombies(ctx) {
   const groundProps = [];   // the solid props and walls that bodies walk into, the drums left out
   let groundPropCount = -1; // how many of them this frame; -1 until the first zombie asks
   const spawnOpts = { minDist: cfg.waves.spawnMinDist, maxDist: cfg.waves.spawnMaxDist, rng };
-  const summonMods = { hpMul: 1, speedMul: 1, damageMul: 1, bossHpMul: 1 };
+  const summonMods = { hpMul: 1, speedMul: 1, damageMul: 1, bossHpMul: 1, bossCompany: 1 };
   const hitPoint = new THREE.Vector3();
   const hitDir = new THREE.Vector3();
   const eventPos = new THREE.Vector3();
@@ -1410,6 +1411,7 @@ export function createZombies(ctx) {
     const speedMul = mods && mods.speedMul > 0 ? mods.speedMul : 1;
     const damageMul = mods && mods.damageMul > 0 ? mods.damageMul : 1;
     const bossHpMul = mods && mods.bossHpMul > 0 ? mods.bossHpMul : 1;
+    const company = mods && mods.bossCompany > 0 ? Math.min(1, mods.bossCompany) : 1;
 
     z.id = nextId++;
     z.type = type;
@@ -1424,7 +1426,7 @@ export function createZombies(ctx) {
     z.scale = def.scale * (0.96 + Math.random() * 0.08);
     z.speed = Math.max(0.3, (def.speed + (rng() * 2 - 1) * def.speedJitter) * speedMul);
     z.damageMul = damageMul;
-    z.modHp = hpMul; z.modSpeed = speedMul; z.modBossHp = bossHpMul;
+    z.modHp = hpMul; z.modSpeed = speedMul; z.modBossHp = bossHpMul; z.modCompany = company;
     z.mass = def.radius * def.radius;
     const playerRadius = ctx.player && ctx.player.radius > 0 ? ctx.player.radius : cfg.player.radius;
     z.stopDist = Math.max(playerRadius + def.radius + 0.22, def.attackRange * 0.78);
@@ -2068,9 +2070,12 @@ export function createZombies(ctx) {
     summonMods.speedMul = z.modSpeed;
     summonMods.damageMul = z.damageMul;
     summonMods.bossHpMul = z.modBossHp;
+    summonMods.bossCompany = z.modCompany;
+    // A boss that brings less company (see CONFIG.waves.bossCompanyBase) raises fewer, never none.
+    const count = summonCount(s.count, z.modCompany);
     const started = epoch;
-    for (let i = 0; i < s.count && epoch === started; i++) {
-      const ang = z.yaw + ((i + 0.5) / s.count) * TAU;
+    for (let i = 0; i < count && epoch === started; i++) {
+      const ang = z.yaw + ((i + 0.5) / count) * TAU;
       let x = z.pos.x;
       let zz = z.pos.z;
       // Walk the candidate inward until it stands on open ground, clear of the drums.

@@ -4,6 +4,20 @@
 const COUNTDOWN_FROM = 3;   // the last whole seconds of every break are announced: 3, 2, 1
 
 /**
+ * How many zombies one summon of a boss raises: the summon's `count` scaled by the company that
+ * boss brings (composeWave's bossCompany, which the director hands to the boss in its modifiers).
+ * A boss with less company raises fewer, but a summon that raises anything raises at least one.
+ * Here, not in the zombies, so the rule is pinned by the tests in Node like the rest of the wave.
+ * @param {number} count    CONFIG.zombies.<boss>.summon.count
+ * @param {number} company  share of the full company, in (0, 1]; anything else counts as 1
+ */
+export function summonCount(count, company) {
+  if (!(count > 0)) return 0;
+  const share = company > 0 ? Math.min(1, company) : 1;
+  return Math.max(1, Math.round(count * share));
+}
+
+/**
  * @param {object} cfg  CONFIG.waves
  * @param {() => number} rng  returns floats in [0, 1); used to shuffle the spawn order
  */
@@ -18,6 +32,13 @@ export function createWaveDirector(cfg, rng = Math.random) {
     return n >= m.from ? Math.min(m.max, m.base + m.perWave * (n - m.from)) : 0;
   }
 
+  /** Share of the full company the boss of this tier brings, in (0, 1]; 1 without the setting. */
+  function bossCompany(tier) {
+    const base = cfg.bossCompanyBase > 0 ? cfg.bossCompanyBase : 1;
+    const perTier = cfg.bossCompanyPerTier > 0 ? cfg.bossCompanyPerTier : 0;
+    return Math.min(1, base + perTier * (tier - 1));
+  }
+
   /**
    * Composition and difficulty of wave n (1-based). Pure: the same n always gives the same,
    * freshly created description.
@@ -26,10 +47,13 @@ export function createWaveDirector(cfg, rng = Math.random) {
     const wave = n >= 1 ? Math.floor(n) : 1;
     const k = wave - 1;
     const isBoss = cfg.bossEvery > 0 && wave % cfg.bossEvery === 0;
+    // Bosses grow per appearance; between boss waves the tier of the latest boss applies.
+    const tier = cfg.bossEvery > 0 ? Math.max(1, Math.floor(wave / cfg.bossEvery)) : 1;
+    const company = bossCompany(tier);
 
     let total = Math.max(1, Math.min(cfg.countMax, Math.round(cfg.countBase + cfg.countLinear * k + cfg.countQuad * k * k)));
     // Boss waves are thinner, but the boss never comes alone. The boss is part of `total`.
-    if (isBoss) total = Math.max(2, Math.round(total * cfg.bossCountMul));
+    if (isBoss) total = Math.max(2, Math.round(total * cfg.bossCountMul * company));
     const regular = isBoss ? total - 1 : total;
 
     // Split the regular zombies by weight with the largest-remainder method: floor every
@@ -66,8 +90,6 @@ export function createWaveDirector(cfg, rng = Math.random) {
     }
     counts.boss = isBoss ? 1 : 0;
 
-    // Bosses grow per appearance; between boss waves the tier of the latest boss applies.
-    const tier = cfg.bossEvery > 0 ? Math.max(1, Math.floor(wave / cfg.bossEvery)) : 1;
     const concurrent = cfg.concurrentBase + cfg.concurrentPerWave * wave;
     return {
       wave,
@@ -78,9 +100,11 @@ export function createWaveDirector(cfg, rng = Math.random) {
       speedMul: Math.min(cfg.speedMulMax, 1 + cfg.speedPerWave * k),
       damageMul: 1 + cfg.damagePerWave * k,
       bossHpMul: 1 + cfg.bossHealthPerTier * (tier - 1),
+      // How much of its company the boss brings (the zombies' summon() raises this share too).
+      bossCompany: company,
       spawnInterval: Math.max(cfg.spawnIntervalMin, cfg.spawnIntervalBase * Math.pow(cfg.spawnIntervalDecay, k)),
       // Around a boss fewer are alive at once as well, not only fewer in all.
-      concurrent: isBoss ? Math.max(1, Math.round(concurrent * cfg.bossConcurrentMul)) : concurrent,
+      concurrent: isBoss ? Math.max(1, Math.round(concurrent * cfg.bossConcurrentMul * company)) : concurrent,
       burst: Math.min(cfg.spawnBurst, 1 + Math.floor(k / 3)),
     };
   }
@@ -111,7 +135,7 @@ export function createWaveDirector(cfg, rng = Math.random) {
     pending: 0,
     remaining: 0,
     isBoss: false,
-    modifiers: { hpMul: 1, speedMul: 1, damageMul: 1, bossHpMul: 1 },
+    modifiers: { hpMul: 1, speedMul: 1, damageMul: 1, bossHpMul: 1, bossCompany: 1 },
     composeWave,
     start,
     update,
@@ -137,7 +161,7 @@ export function createWaveDirector(cfg, rng = Math.random) {
     director.total = 0;
     director.isBoss = false;
     const m = director.modifiers;
-    m.hpMul = 1; m.speedMul = 1; m.damageMul = 1; m.bossHpMul = 1;
+    m.hpMul = 1; m.speedMul = 1; m.damageMul = 1; m.bossHpMul = 1; m.bossCompany = 1;
     queue.length = 0;
     head = 0;
     inFlight = 0;
@@ -159,6 +183,7 @@ export function createWaveDirector(cfg, rng = Math.random) {
     director.isBoss = spec.isBoss;
     const m = director.modifiers;
     m.hpMul = spec.hpMul; m.speedMul = spec.speedMul; m.damageMul = spec.damageMul; m.bossHpMul = spec.bossHpMul;
+    m.bossCompany = spec.bossCompany;
     pace.interval = spec.spawnInterval;
     pace.burst = spec.burst;
     pace.concurrent = spec.concurrent;

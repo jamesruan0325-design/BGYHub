@@ -1,7 +1,7 @@
 // Unit tests for the wave director (src/waves.js). Run: npm test
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createWaveDirector } from '../src/waves.js';
+import { createWaveDirector, summonCount } from '../src/waves.js';
 import { CONFIG } from '../src/config.js';
 import { mulberry32 } from '../src/mathutil.js';
 
@@ -15,6 +15,13 @@ function baseTotal(n) {
 function mixWeight(type, n) {
   const m = W.mix[type];
   return n >= m.from ? Math.min(m.max, m.base + m.perWave * (n - m.from)) : 0;
+}
+/** Tier of the latest boss by wave n, and the share of its full company that boss brings. */
+function tierOf(n) {
+  return Math.max(1, Math.floor(n / W.bossEvery));
+}
+function company(n) {
+  return Math.min(1, W.bossCompanyBase + W.bossCompanyPerTier * (tierOf(n) - 1));
 }
 
 // ---- composeWave --------------------------------------------------------------------------
@@ -32,24 +39,25 @@ test('waves: composeWave returns the documented shape and the counts add up (wav
     }
     assert.equal(sum, w.total, `wave ${n}: counts sum to total`);
     assert.equal(typeof w.isBoss, 'boolean');
-    for (const key of ['hpMul', 'speedMul', 'damageMul', 'bossHpMul', 'spawnInterval', 'concurrent']) {
+    for (const key of ['hpMul', 'speedMul', 'damageMul', 'bossHpMul', 'bossCompany', 'spawnInterval', 'concurrent']) {
       assert.ok(Number.isFinite(w[key]) && w[key] > 0, `wave ${n} ${key}`);
     }
+    assert.ok(w.bossCompany <= 1, `wave ${n} bossCompany`);
   }
 });
 
-test('waves: total follows the count formula; boss waves are scaled by bossCountMul', () => {
+test('waves: total follows the count formula; boss waves are scaled by bossCountMul and the boss\'s company', () => {
   const d = createWaveDirector(W, mulberry32(1));
   assert.equal(d.composeWave(1).total, 8);
   assert.equal(d.composeWave(2).total, 12);
   assert.equal(d.composeWave(3).total, 18);     // 8 + 8 + 1.6 = 17.6
-  assert.equal(d.composeWave(5).total, 17);     // round(30.4) = 30, × 0.55 = 16.5
-  assert.equal(d.composeWave(10).total, 42);    // round(76.4) = 76, × 0.55 = 41.8
+  assert.equal(d.composeWave(5).total, 10);     // round(30.4) = 30, × 0.55 = 16.5, × 0.6 (first boss) = 9.9
+  assert.equal(d.composeWave(10).total, 42);    // round(76.4) = 76, × 0.55 = 41.8 (full company)
   let previous = 0;
   for (let n = 1; n <= 40; n++) {
     const w = d.composeWave(n);
     if (n % W.bossEvery === 0) {
-      assert.equal(w.total, Math.max(2, Math.round(baseTotal(n) * W.bossCountMul)), `boss wave ${n}`);
+      assert.equal(w.total, Math.max(2, Math.round(baseTotal(n) * W.bossCountMul * company(n))), `boss wave ${n}`);
     } else {
       assert.equal(w.total, baseTotal(n), `wave ${n}`);
       assert.ok(w.total >= previous, `non-boss totals never shrink (wave ${n})`);
@@ -148,7 +156,7 @@ test('waves: difficulty multipliers, pacing and concurrency follow CONFIG.waves'
     assert.ok(near(w.damageMul, 1 + W.damagePerWave * (n - 1)), `damageMul wave ${n}`);
     assert.ok(near(w.spawnInterval, Math.max(W.spawnIntervalMin, W.spawnIntervalBase * W.spawnIntervalDecay ** (n - 1))), `interval wave ${n}`);
     const crowd = W.concurrentBase + W.concurrentPerWave * n;
-    assert.equal(w.concurrent, w.isBoss ? Math.round(crowd * W.bossConcurrentMul) : crowd, `concurrent wave ${n}`);
+    assert.equal(w.concurrent, w.isBoss ? Math.round(crowd * W.bossConcurrentMul * company(n)) : crowd, `concurrent wave ${n}`);
     assert.equal(w.burst, Math.min(W.spawnBurst, 1 + Math.floor((n - 1) / 3)));
     if (w.isBoss) assert.ok(near(w.bossHpMul, 1 + W.bossHealthPerTier * (n / W.bossEvery - 1)), `bossHpMul wave ${n}`);
     assert.ok(w.bossHpMul >= 1);
@@ -161,8 +169,8 @@ test('waves: difficulty multipliers, pacing and concurrency follow CONFIG.waves'
   assert.ok(near(d.composeWave(5).bossHpMul, 1));
   assert.ok(near(d.composeWave(10).bossHpMul, 1.6));
   assert.ok(near(d.composeWave(15).bossHpMul, 2.2));
-  assert.equal(d.composeWave(5).concurrent, 13);     // 20 × 0.67 = 13.4
-  assert.equal(d.composeWave(10).concurrent, 20);    // 30 × 0.67 = 20.1
+  assert.equal(d.composeWave(5).concurrent, 8);      // 20 × 0.67 = 13.4, × 0.6 (first boss) = 8.04
+  assert.equal(d.composeWave(10).concurrent, 20);    // 30 × 0.67 = 20.1 (full company)
 });
 
 test('waves: a boss wave is thinner than the wave before it, in total and in how many live at once', () => {
@@ -175,6 +183,83 @@ test('waves: a boss wave is thinner than the wave before it, in total and in how
     // The boss and at least one other still fit.
     assert.ok(boss.concurrent >= 2, `wave ${n}`);
   }
+});
+
+test('waves: the first boss brings less company — fewer in all, fewer at once — and later bosses the full one', () => {
+  const d = createWaveDirector(W, mulberry32(1));
+  // The same rule without the cut: every boss with its full company, as before.
+  const full = createWaveDirector({ ...W, bossCompanyBase: 1, bossCompanyPerTier: 0 }, mulberry32(1));
+  assert.ok(W.bossCompanyBase > 0 && W.bossCompanyBase < 1, 'the first boss brings part of its company');
+  for (let n = 1; n <= 40; n++) {
+    const w = d.composeWave(n);
+    const f = full.composeWave(n);
+    assert.ok(near(w.bossCompany, company(n)), `wave ${n}: company ${w.bossCompany}`);
+    assert.equal(f.bossCompany, 1);
+    if (tierOf(n) >= 2) {
+      // From the second boss on nothing differs: totals, mix, crowd, multipliers.
+      assert.equal(w.bossCompany, 1, `wave ${n}`);
+      assert.deepEqual(w, f, `wave ${n}`);
+    } else if (!w.isBoss) {
+      // Waves without a boss do not change either; only the company they would hand a boss does.
+      assert.deepEqual({ ...w, bossCompany: 1 }, f, `wave ${n}`);
+    }
+  }
+  // The first boss: fewer in all and at once, by roughly a third or more...
+  const first = d.composeWave(W.bossEvery);
+  const before = full.composeWave(W.bossEvery);
+  assert.deepEqual({ total: first.total, concurrent: first.concurrent }, { total: 10, concurrent: 8 });
+  assert.deepEqual({ total: before.total, concurrent: before.concurrent }, { total: 17, concurrent: 13 });
+  assert.ok(first.total <= before.total * 0.7 && first.concurrent <= before.concurrent * 0.7);
+  // ...and nothing else about the wave changes: same multipliers, same pacing, same boss.
+  for (const key of ['hpMul', 'speedMul', 'damageMul', 'bossHpMul', 'spawnInterval', 'burst', 'isBoss']) assert.equal(first[key], before[key], key);
+  assert.equal(first.counts.boss, 1);
+  // Its company is still a mix of every type unlocked by then (see the unlock test), and it can
+  // all be out with the boss at once: the boss does not wait for kills, as the second one does.
+  assert.ok(Math.round((first.total - 1) * W.bossAtSpawnFraction) < first.concurrent);
+  // The later boss waves are those of the full company (the numbers of the tests above).
+  assert.deepEqual([10, 15, 20].map((n) => [d.composeWave(n).total, d.composeWave(n).concurrent]), [[42, 20], [78, 27], [88, 34]]);
+});
+
+test('waves: without the company settings every boss brings its full company', () => {
+  const { bossCompanyBase, bossCompanyPerTier, ...rest } = W;
+  const d = createWaveDirector(rest, mulberry32(1));
+  for (let n = 1; n <= 40; n++) assert.equal(d.composeWave(n).bossCompany, 1, `wave ${n}`);
+  assert.deepEqual([5, 10].map((n) => [d.composeWave(n).total, d.composeWave(n).concurrent]), [[17, 13], [42, 20]]);
+});
+
+test('waves: summonCount scales a summon by the boss\'s company and never raises none', () => {
+  // zombies.js summon() raises summonCount(summon.count, the boss's company) at each threshold.
+  const { count } = CONFIG.zombies.boss.summon;
+  assert.equal(summonCount(count, 1), count);                     // the full company: all of them
+  assert.equal(summonCount(3, 0.6), 2);                           // 1.8 rounds to 2
+  assert.equal(summonCount(3, 0.5), 2);                           // 1.5 rounds up
+  assert.equal(summonCount(3, 0.4), 1);                           // 1.2 rounds down
+  assert.equal(summonCount(3, 0.1), 1);                           // never none...
+  assert.equal(summonCount(5, 0.5), 3);
+  assert.equal(summonCount(0, 0.6), 0);                           // ...but a summon of nobody stays empty
+  assert.equal(summonCount(-2, 1), 0);
+  // A share outside (0, 1] counts as the full company, as the zombies' spawn() caps it.
+  for (const odd of [0, -1, 1.7, NaN, undefined]) assert.equal(summonCount(3, odd), 3, String(odd));
+  // Per wave, through composeWave: 2 for the first boss, all 3 from the second on.
+  const d = createWaveDirector(W, mulberry32(1));
+  assert.deepEqual([5, 10, 15, 20].map((n) => summonCount(count, d.composeWave(n).bossCompany)), [2, 3, 3, 3]);
+});
+
+test('tuning: the first boss\'s wave, its summons counted, has a third fewer zombies or more', () => {
+  // zombies.js raises summonCount(summon.count, bossCompany) runners at each health threshold.
+  const d = createWaveDirector(W, mulberry32(1));
+  const full = createWaveDirector({ ...W, bossCompanyBase: 1, bossCompanyPerTier: 0 }, mulberry32(1));
+  const { summon } = CONFIG.zombies.boss;
+  const raised = (w) => summonCount(summon.count, w.bossCompany) * summon.atHealthFractions.length;
+  const first = d.composeWave(W.bossEvery);
+  const before = full.composeWave(W.bossEvery);
+  assert.equal(raised(first), 4);            // 2 runners at each of the 2 thresholds, instead of 3
+  assert.equal(raised(before), 6);
+  const now = first.total + raised(first);   // 10 + 4 = 14
+  const was = before.total + raised(before); // 17 + 6 = 23
+  assert.ok(now <= was * (2 / 3), `${now} against ${was}`);
+  // ...while the second boss raises as many as ever.
+  assert.equal(raised(d.composeWave(2 * W.bossEvery)), summon.count * summon.atHealthFractions.length);
 });
 
 test('waves: composeWave is pure', () => {
@@ -356,7 +441,7 @@ test('waves: a fresh director waits in the first intermission', () => {
   assert.equal(d.pending, 0);
   assert.equal(d.remaining, 0);
   assert.equal(d.isBoss, false);
-  assert.deepEqual(d.modifiers, { hpMul: 1, speedMul: 1, damageMul: 1, bossHpMul: 1 });
+  assert.deepEqual(d.modifiers, { hpMul: 1, speedMul: 1, damageMul: 1, bossHpMul: 1, bossCompany: 1 });
   // update() works without an explicit start() (the title screen may tick systems early).
   const res = d.update(0.016, 0, 48);
   assert.deepEqual(res.spawns, []);
@@ -601,7 +686,8 @@ test('waves: fields track the wave while it runs', () => {
   const five = run.composeWave(5);
   assert.equal(run.isBoss, true);
   assert.equal(run.total, five.total);
-  assert.deepEqual(run.modifiers, { hpMul: five.hpMul, speedMul: five.speedMul, damageMul: five.damageMul, bossHpMul: five.bossHpMul });
+  assert.deepEqual(run.modifiers, { hpMul: five.hpMul, speedMul: five.speedMul, damageMul: five.damageMul, bossHpMul: five.bossHpMul, bossCompany: five.bossCompany });
+  assert.ok(five.bossCompany < 1, 'the first boss brings less company, and its summons are told so through the modifiers');
 });
 
 test('waves: a wave is not cleared in the update that hands out its last zombies', () => {
@@ -733,7 +819,7 @@ test('waves: start() in the middle of a wave resets everything', () => {
   assert.equal(d.pending, 0);
   assert.equal(d.remaining, 0);
   assert.equal(d.isBoss, false);
-  assert.deepEqual(d.modifiers, { hpMul: 1, speedMul: 1, damageMul: 1, bossHpMul: 1 });
+  assert.deepEqual(d.modifiers, { hpMul: 1, speedMul: 1, damageMul: 1, bossHpMul: 1, bossCompany: 1 });
   // A stale requeue from the old run changes nothing.
   d.requeue(lastHandedOut);
   assert.equal(d.pending, 0);

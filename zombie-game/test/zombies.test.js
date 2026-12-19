@@ -53,3 +53,42 @@ test('zombies: the record of a zombie stays under 128 fields', () => {
   assert.equal(new Set(fields).size, fields.length, `a field named twice: ${fields.join(' ')}`);
   assert.ok(fields.length < 128, `makeRecord() returns ${fields.length} fields`);
 });
+
+/**
+ * The code of `function name(` in the source, from its opening brace to the matching closing one,
+ * with comments and the contents of strings blanked out, so a word in a comment does not count.
+ */
+function codeOf(name) {
+  const start = SOURCE.indexOf(`function ${name}(`);
+  assert.ok(start >= 0, `${name}() not found in src/zombies.js`);
+  const open = SOURCE.indexOf('{', SOURCE.indexOf(')', start));
+  let depth = 0;
+  let code = '';
+  for (let i = open; i < SOURCE.length; i++) {
+    const ch = SOURCE[i];
+    if (ch === '/' && SOURCE[i + 1] === '/') { i = SOURCE.indexOf('\n', i) - 1; continue; }
+    if (ch === '/' && SOURCE[i + 1] === '*') { i = SOURCE.indexOf('*/', i) + 1; continue; }
+    if (ch === "'" || ch === '"' || ch === '`') { i = SOURCE.indexOf(ch, i + 1); code += ch + ch; continue; }
+    code += ch;
+    if (ch === '{') depth++;
+    else if (ch === '}' && --depth === 0) return code;
+  }
+  assert.fail(`the body of ${name}() does not end`);
+}
+
+test('zombies: a boss summons as many as summonCount gives for the company its wave hands it', () => {
+  // The rule itself is pure and tested with the wave director (test/waves.test.js, summonCount);
+  // this pins that the zombies use it: the company comes in with the spawn modifiers, stays on the
+  // boss, and summon() raises summonCount(summon.count, company) and no other number.
+  assert.match(SOURCE, /^import \{[^}]*\bsummonCount\b[^}]*\} from '\.\/waves\.js';$/m, 'summonCount is imported from waves.js');
+  const spawn = codeOf('spawn');
+  assert.match(spawn, /const company = mods && mods\.bossCompany > 0 \? Math\.min\(1, mods\.bossCompany\) : 1;/, 'spawn() reads the company from its modifiers');
+  assert.match(spawn, /\bz\.modCompany = company;/, 'spawn() keeps the company on the zombie');
+  const summon = codeOf('summon');
+  const counted = summon.match(/const (\w+) = summonCount\(s\.count, z\.modCompany\);/);
+  assert.ok(counted, 'summon() counts with summonCount(s.count, z.modCompany)');
+  const n = counted[1];
+  assert.equal(summon.match(/\bs\.count\b/g).length, 1, 'summon() uses s.count only to count with summonCount');
+  assert.match(summon, new RegExp(`for \\(let i = 0; i < ${n}\\b`), `summon() raises ${n} zombies`);
+  assert.match(summon, new RegExp(`\\(\\(i \\+ 0\\.5\\) / ${n}\\) \\* TAU`), `summon() spreads the ${n} evenly around the boss`);
+});

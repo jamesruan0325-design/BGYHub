@@ -154,6 +154,16 @@ export const CONFIG = {
     // bossHealthPerTier per appearance, so each fight with it lasts longer, and the others press
     // for all that time: a full crowd around the second boss leaves no way through.
     bossEvery: 5, bossCountMul: 0.55, bossConcurrentMul: 0.67, bossAtSpawnFraction: 0.75, bossHealthPerTier: 0.6,
+    // The first boss is the first fight with charges and slams, and with a full company it was the
+    // wall of the game (the test bot died in wave 5 in over half of the runs that got there). The
+    // boss's own blows do the killing; the zombies around it draw fire off it and keep the fight
+    // going, and its summons rise right next to it. So the boss brings less company the first time:
+    // company(tier) = min(1, bossCompanyBase + bossCompanyPerTier * (tier - 1)) scales its wave's
+    // count (on top of bossCountMul), how many live at once (on top of bossConcurrentMul) and how
+    // many each of its summons raises, alike. From the second boss on the company is full again.
+    // On wave 5 that is 10 instead of 17 (boss included; still one of every type unlocked by then),
+    // 8 at once instead of 13, and 2 runners a summon instead of 3: 14 zombies in all, not 23.
+    bossCompanyBase: 0.6, bossCompanyPerTier: 0.4,
     // weight(n) = min(max, base + perWave * (n - from)) for n >= from, else 0
     mix: {
       walker:   { from: 1, base: 10,  perWave: 0,    max: 10 },
