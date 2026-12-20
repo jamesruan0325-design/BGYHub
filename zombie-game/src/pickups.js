@@ -974,31 +974,48 @@ export function createPickups(ctx) {
     c.beacon.scale.set(BEACON_WIDTH * (falling ? 0.45 : 0.75 + 0.5 * pulse), BEACON_HEIGHT, 1);
   }
 
+  /** What a supply crate holds: every reserve full, a grenade, some health. Returns what it gave. */
+  function giveSupplies() {
+    const weapons = ctx.weapons;
+    const ammo = weapons.addAmmo(1);
+    const grenades = weapons.addGrenades(1);
+    const healed = ctx.player.heal(CRATE_HEAL);
+    return { ammo, grenade: grenades > 0, health: healed >= 0.5 ? Math.round(healed) : 0 };
+  }
+
+  /** Each thing a crate gave, in the table's own words, each after its separator. */
+  function suppliesWords(given) {
+    const separator = t('game.crate.separator');
+    let label = '';
+    if (given.ammo) label += separator + t('game.crate.ammo');
+    if (given.grenade) label += separator + t('game.crate.grenade');
+    if (given.health) label += separator + t('game.crate.health', { n: given.health });
+    return label;
+  }
+
   function collectCrate(c) {
     const weaponId = c.weaponId;
     eventPos.set(c.pos.x, CRATE_HEIGHT / 2, c.pos.z);
     removeCrate(c);
     const weapons = ctx.weapons;
-    if (weaponId && weapons.unlock(weaponId)) {
-      const named = !!ctx.config.weapons[weaponId];
-      const word = () => t('game.crate.weapon', { name: named ? t(`common.weapon.${weaponId}`) : weaponId });
+    const def = weaponId ? ctx.config.weapons[weaponId] : null;
+    const name = () => t('game.crate.weapon', { name: def ? t(`common.weapon.${weaponId}`) : weaponId });
+    if (def && def.crateWithSupplies && !isUnlocked(weaponId)) {
+      // A later gun's crate comes after a wave that always brought a supply crate, and brings those
+      // supplies too: for what the player had before, as the new gun comes with its own reserve.
+      const given = giveSupplies();
+      weapons.unlock(weaponId);
+      const word = () => name() + suppliesWords(given);
       events.emit('pickup:collect', { kind: 'crate', position: eventPos, weaponId, label: word(), word });
       return;
     }
-    const ammo = weapons.addAmmo(1);
-    const grenades = weapons.addGrenades(1);
-    const healed = ctx.player.heal(CRATE_HEAL);
-    // What the crate is, then each thing it gave, in the table's own words and with its separator.
-    const gaveGrenade = grenades > 0;
-    const health = healed >= 0.5 ? Math.round(healed) : 0;
-    const word = () => {
-      const separator = t('game.crate.separator');
-      let label = t('game.crate.supply');
-      if (ammo) label += separator + t('game.crate.ammo');
-      if (gaveGrenade) label += separator + t('game.crate.grenade');
-      if (health) label += separator + t('game.crate.health', { n: health });
-      return label;
-    };
+    if (weaponId && weapons.unlock(weaponId)) {
+      events.emit('pickup:collect', { kind: 'crate', position: eventPos, weaponId, label: name(), word: name });
+      return;
+    }
+    // What the crate is, then each thing it gave.
+    const given = giveSupplies();
+    const word = () => t('game.crate.supply') + suppliesWords(given);
     events.emit('pickup:collect', { kind: 'crate', position: eventPos, label: word(), word });
   }
 

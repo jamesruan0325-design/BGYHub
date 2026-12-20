@@ -31,6 +31,11 @@ const LOD_FAR = 75;           // …thinning out to LOD_MIN at this distance
 const LOD_MIN = 0.35;
 
 const TRACER_LIFE = 0.06;
+// Per weapon: a heavier round leaves a wider streak that hangs in the air a little longer (width is a
+// multiple of the common one). Guns not listed use 1 and TRACER_LIFE.
+const TRACER_LOOKS = {
+  sniper: { width: 2.4, life: 0.16 },
+};
 const TRACER_MIN_LENGTH = 1.5;        // shorter shots show no streak, only the impact
 const MUZZLE_MAX_FROM_EYE = 3;        // a reported muzzle farther than this from the ray origin is ignored
 
@@ -106,8 +111,8 @@ const D_SEQ = 15;             // spawn order, to find the oldest
 const D_STRIDE = 16;
 
 // Tracer simulation record.
-const T_X0 = 0, T_Y0 = 1, T_Z0 = 2, T_X1 = 3, T_Y1 = 4, T_Z1 = 5, T_AGE = 6, T_LIFE = 7;
-const T_STRIDE = 8;
+const T_X0 = 0, T_Y0 = 1, T_Z0 = 2, T_X1 = 3, T_Y1 = 4, T_Z1 = 5, T_AGE = 6, T_LIFE = 7, T_WIDTH = 8;
+const T_STRIDE = 9;
 const TR_STRIDE = 8;          // floats per tracer instance on the GPU (2 × vec4)
 
 // ---- particle looks ---------------------------------------------------------------------------
@@ -204,6 +209,16 @@ const LOOKS = {
     c0: [0.23, 0.2, 0.16], c1: [0.13, 0.115, 0.1], shade: 0.25, alpha: 0.48, fadeIn: 0.1, hold: 0.3,
     drag: 3, spin: 1, flags: F_FLOOR,
   }),
+  // A launcher shell's trail: sparks from its tracer that die quickly, and a thin smoke that lingers.
+  shellSpark: look({
+    additive: true, lifeMin: 0.26, lifeMax: 0.42, sizeMin: 0.22, sizeMax: 0.32, grow: 0.55,
+    c0: [1.3, 0.62, 0.2], c1: [0.75, 0.16, 0.03], alpha: 0.85, hold: 0.35, drag: 3,
+  }),
+  shellSmoke: look({
+    sprite: SPR_PUFF, variants: 3, lifeMin: 0.7, lifeMax: 1.1, sizeMin: 0.18, sizeMax: 0.26, grow: 3,
+    c0: [0.46, 0.44, 0.41], c1: [0.28, 0.28, 0.28], shade: 0.2, alpha: 0.34, fadeIn: 0.1, hold: 0.25,
+    gravity: -0.04, drag: 2, spin: 1,
+  }),
   debris: look({
     sprite: SPR_CHUNK, variants: 2, lifeMin: 0.9, lifeMax: 1.7, sizeMin: 0.07, sizeMax: 0.18,
     c0: [0.05, 0.045, 0.04], shade: 0.4, hold: 0.8, gravity: 1, drag: 0.3, spin: 10, flags: F_BOUNCE,
@@ -287,11 +302,15 @@ const DECALS = {
 /**
  * World-space muzzle light per weapon: peak candela, reach in metres, seconds, and the share of
  * the peak that lingers as a glow. Only a gun that can fire faster than MUZZLE_REFLASH needs one.
+ * Every weapon has its own (test/weapons.test.js); an unknown id falls back to the pistol's.
  */
-const MUZZLE_LIGHTS = {
+export const MUZZLE_LIGHTS = {
   pistol: { intensity: 22, distance: 13, life: 0.06, glow: 0.3 },
   shotgun: { intensity: 44, distance: 17, life: 0.08, glow: 0 },
   rifle: { intensity: 28, distance: 14, life: 0.055, glow: 0.3 },
+  smg: { intensity: 20, distance: 12, life: 0.045, glow: 0.35 },
+  sniper: { intensity: 52, distance: 20, life: 0.09, glow: 0 },
+  launcher: { intensity: 30, distance: 15, life: 0.1, glow: 0 },
 };
 
 // ---- shaders ----------------------------------------------------------------------------------
@@ -804,11 +823,12 @@ function createParticleGroup(capacity, additive, map, renderOrder) {
    * @param {number} sizeMul   scales the look's size
    * @param {number} delay     seconds before the particle appears
    * @param {number[]|null} tint  optional colour multiplier
+   * @param {() => number} rand   where the random variation comes from (see createEffects: trailRandom)
    */
-  function spawn(kind, x, y, z, vx, vy, vz, sizeMul, delay, tint) {
+  function spawn(kind, x, y, z, vx, vy, vz, sizeMul, delay, tint, rand = Math.random) {
     const o = allocate();
-    const size = (kind.sizeMin + (kind.sizeMax - kind.sizeMin) * Math.random()) * sizeMul;
-    const shade = 1 - kind.shade * Math.random();
+    const size = (kind.sizeMin + (kind.sizeMax - kind.sizeMin) * rand()) * sizeMul;
+    const shade = 1 - kind.shade * rand();
     const tr = tint ? tint[0] * shade : shade;
     const tg = tint ? tint[1] * shade : shade;
     const tb = tint ? tint[2] * shade : shade;
@@ -817,7 +837,7 @@ function createParticleGroup(capacity, additive, map, renderOrder) {
     sim[o + P_X] = x; sim[o + P_Y] = y; sim[o + P_Z] = z;
     sim[o + P_VX] = vx; sim[o + P_VY] = vy; sim[o + P_VZ] = vz;
     sim[o + P_AGE] = -delay;
-    sim[o + P_LIFE] = kind.lifeMin + (kind.lifeMax - kind.lifeMin) * Math.random();
+    sim[o + P_LIFE] = kind.lifeMin + (kind.lifeMax - kind.lifeMin) * rand();
     sim[o + P_SIZE0] = size;
     sim[o + P_SIZE1] = size * kind.grow;
     sim[o + P_R0] = c0[0] * tr; sim[o + P_G0] = c0[1] * tg; sim[o + P_B0] = c0[2] * tb;
@@ -827,10 +847,10 @@ function createParticleGroup(capacity, additive, map, renderOrder) {
     sim[o + P_HOLD] = kind.hold;
     sim[o + P_GRAVITY] = kind.gravity;
     sim[o + P_DRAG] = kind.drag;
-    sim[o + P_ROT] = kind.stretch > 0 ? 0 : Math.random() * TAU;
-    sim[o + P_SPIN] = (Math.random() * 2 - 1) * kind.spin;
+    sim[o + P_ROT] = kind.stretch > 0 ? 0 : rand() * TAU;
+    sim[o + P_SPIN] = (rand() * 2 - 1) * kind.spin;
     sim[o + P_STRETCH] = kind.stretch;
-    sim[o + P_SPRITE] = kind.sprite + (kind.variants > 1 ? Math.floor(Math.random() * kind.variants) : 0);
+    sim[o + P_SPRITE] = kind.sprite + (kind.variants > 1 ? Math.floor(rand() * kind.variants) : 0);
     sim[o + P_FLAGS] = kind.flags;
   }
 
@@ -964,13 +984,14 @@ function createTracerPool(capacity, renderOrder) {
   let cursor = 0;
   let live = 0;
 
-  function spawn(x0, y0, z0, x1, y1, z1) {
+  function spawn(x0, y0, z0, x1, y1, z1, width, life) {
     const o = cursor * T_STRIDE;
     cursor = cursor + 1 < capacity ? cursor + 1 : 0;   // ring: the oldest streak is replaced
     sim[o + T_X0] = x0; sim[o + T_Y0] = y0; sim[o + T_Z0] = z0;
     sim[o + T_X1] = x1; sim[o + T_Y1] = y1; sim[o + T_Z1] = z1;
     sim[o + T_AGE] = 0;
-    sim[o + T_LIFE] = TRACER_LIFE;
+    sim[o + T_LIFE] = life;
+    sim[o + T_WIDTH] = width;
   }
 
   function update(dt) {
@@ -993,7 +1014,7 @@ function createTracerPool(capacity, renderOrder) {
       out[w] = sim[o + T_X0] + (sim[o + T_X1] - sim[o + T_X0]) * tail;
       out[w + 1] = sim[o + T_Y0] + (sim[o + T_Y1] - sim[o + T_Y0]) * tail;
       out[w + 2] = sim[o + T_Z0] + (sim[o + T_Z1] - sim[o + T_Z0]) * tail;
-      out[w + 3] = 1;
+      out[w + 3] = sim[o + T_WIDTH];
       out[w + 4] = sim[o + T_X1]; out[w + 5] = sim[o + T_Y1]; out[w + 6] = sim[o + T_Z1];
       out[w + 7] = 1 - t * t;
       top = i;
@@ -1535,7 +1556,9 @@ export function createEffects(ctx) {
     const length = Math.sqrt(tx * tx + ty * ty + tz * tz);
     if (length >= TRACER_MIN_LENGTH) {
       const lead = 0.35 / length;   // leave the muzzle flash itself clear
-      tracers.spawn(sx + tx * lead, sy + ty * lead, sz + tz * lead, to.x, to.y, to.z);
+      const lookFor = TRACER_LOOKS[e.weaponId];
+      tracers.spawn(sx + tx * lead, sy + ty * lead, sz + tz * lead, to.x, to.y, to.z,
+        lookFor ? lookFor.width : 1, lookFor ? lookFor.life : TRACER_LIFE);
     }
 
     if (e.kind === 'world' || e.kind === 'barrel') {
@@ -1635,6 +1658,27 @@ export function createEffects(ctx) {
     watchCrate(e.position.x, e.position.y, e.position.z);
   }
 
+  // The shell trail draws its variation from a stream of its own, never from Math.random: the
+  // repeatable test runs seed Math.random and share it with the game's rules, and a trail is no rule.
+  const trailRandom = mulberry32(0x5e11);
+  let trailCarry = 0;   // the quality budget thins the trail evenly, without drawing numbers for it
+  let trailSmoke = 0;
+
+  function onShellTrail(e) {
+    if (!e || !e.position) return;
+    trailCarry += budget;
+    if (trailCarry < 1) return;
+    trailCarry -= 1;
+    const p = e.position;
+    const v = e.vel;
+    const vx = v ? v.x * 0.04 : 0;
+    const vy = v ? v.y * 0.04 : 0;
+    const vz = v ? v.z * 0.04 : 0;
+    shine.spawn(LOOKS.shellSpark, p.x, p.y, p.z, vx, vy, vz, 1, 0, null, trailRandom);
+    trailSmoke = (trailSmoke + 1) % 2;
+    if (trailSmoke === 0) matte.spawn(LOOKS.shellSmoke, p.x, p.y, p.z, vx * 0.5, vy * 0.5 + 0.2, vz * 0.5, 1, 0.05, null, trailRandom);
+  }
+
   function onGrenadeBounce(e) {
     if (!e || !e.position) return;
     const p = e.position;
@@ -1655,6 +1699,7 @@ export function createEffects(ctx) {
   events.on('pickup:collect', onPickupCollect);
   events.on('pickup:spawn', onPickupSpawn);
   events.on('grenade:bounce', onGrenadeBounce);
+  events.on('shell:trail', onShellTrail);
   events.on('quality:change', applyQuality);
   applyQuality();
 

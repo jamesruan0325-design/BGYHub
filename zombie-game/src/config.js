@@ -31,9 +31,21 @@ export const CONFIG = {
   },
 
   /**
-   * Order of `slot` is the 1/2/3 key order. `reserve: Infinity` means endless spare ammo.
+   * Order of `slot` is the 1-6 key order (weaponOrder). `reserve: Infinity` means endless spare ammo.
    * `name` is not what the player reads: the name shown is the string `common.weapon.<id>` in
    * the language in use (src/lang/common.js), whose Chinese entry is kept equal to it.
+   * Fields only some guns have:
+   *   pierce, pierceFalloff   the round passes through up to `pierce` zombies in a line; each one
+   *                           after the first takes `pierceFalloff` of what the one before it took
+   *   ammoShareMul            scales the share of the reserve an ammo pickup or a supply crate gives
+   *                           this gun (default 1, see weaponAmmoShare in mathutil.js)
+   *   adsLookZoom             aimed, a mouse move turns the view less by as much as the sights zoom,
+   *                           so the picture through a strong scope moves as far as it does at the hip
+   *                           (see adsLookScale in mathutil.js; the touch controls cannot aim)
+   *   crateWithSupplies       its weapon crate also holds what the wave's supply crate would have: the
+   *                           later guns' crates come after waves that always brought supplies (full
+   *                           reserves, a grenade, a heal), and finding a gun must not cost them
+   *   shell                   the gun fires an explosive shell instead of a bullet (see below)
    */
   weapons: {
     pistol: {
@@ -55,7 +67,7 @@ export const CONFIG = {
       headshotMul: 1.6, adsFov: 64, adsSpreadMul: 0.75,
     },
     rifle: {
-      id: 'rifle', name: '突击步枪', slot: 2, auto: true,
+      id: 'rifle', name: '突击步枪', slot: 3, auto: true,
       damage: 30, pellets: 1, rpm: 620, magSize: 30,
       reserveStart: 120, reserveMax: 300, reloadTime: 1.9,
       spread: 0.006, spreadMove: 0.018, spreadBloom: 0.0035, spreadMax: 0.045, spreadRecover: 0.07,
@@ -63,8 +75,75 @@ export const CONFIG = {
       range: 140, falloffStart: 40, falloffEnd: 90, falloffMin: 0.6,
       headshotMul: 2.5, adsFov: 50, adsSpreadMul: 0.3,
     },
+    // Close-range bullet hose: more rounds a second than the rifle and a bigger magazine, but a
+    // round that loses over half its punch by 30 m and a wider cone from the hip. Shot into the
+    // body at 8 m it kills walkers and runners of waves 1-11 sooner than the rifle: a runner takes
+    // the rifle 3 rounds (0.19 s) and the SMG 4, which at 1000 rpm is 0.18 s; 24 is the least
+    // damage that also keeps it ahead on walkers of every one of those waves. Aimed at the head the
+    // rifle's 2.5 multiplier still kills sooner up close; at 30 m the rifle wins either way.
+    smg: {
+      id: 'smg', name: '冲锋枪', slot: 2, auto: true,
+      damage: 24, pellets: 1, rpm: 1000, magSize: 35,
+      reserveStart: 140, reserveMax: 280, reloadTime: 1.6,
+      spread: 0.009, spreadMove: 0.012, spreadBloom: 0.0025, spreadMax: 0.05, spreadRecover: 0.1,
+      recoilPitch: 0.0065, recoilYaw: 0.005,
+      range: 90, falloffStart: 10, falloffEnd: 30, falloffMin: 0.45,
+      headshotMul: 2, adsFov: 62, adsSpreadMul: 0.5,
+      crateWithSupplies: true,
+    },
+    // Bolt action: one heavy round that passes through a line of zombies, a strong zoom and a
+    // pin-point cone while aiming, a wide one from the hip. Even a body shot (200) out-hits a
+    // launcher shell bursting on a brute (193) or the boss (179), and a head shot (500) every gun.
+    sniper: {
+      id: 'sniper', name: '狙击枪', slot: 4, auto: false,
+      damage: 200, pellets: 1, rpm: 48, magSize: 5,
+      reserveStart: 20, reserveMax: 40, reloadTime: 2.6,
+      spread: 0.03, spreadMove: 0.03, spreadBloom: 0, spreadMax: 0.07, spreadRecover: 0.2,
+      recoilPitch: 0.05, recoilYaw: 0.01,
+      range: 220, falloffStart: 90, falloffEnd: 180, falloffMin: 0.8,
+      headshotMul: 2.5, adsFov: 24, adsSpreadMul: 0.02, adsLookZoom: true,
+      pierce: 3, pierceFalloff: 0.7,
+      crateWithSupplies: true,
+    },
+    // Revolving launcher: its drum has a chamber for each round of the magazine. `damage` is the
+    // blast's peak on zombies; there is no bullet falloff. `range` is how far a shell fired straight
+    // along the crosshair at a zombie's chest still meets its body: the arc drops 1.04 m by 18 m and
+    // 1.21 m by 19 m, and a runner's chest, where the touch aim help sets the crosshair, is 1.19 m up.
+    // Touch auto-fire fires along the crosshair and so reaches no further (aimed farther, the shell
+    // came down about 18 m out whatever the target's distance); the test bot aims along the arc.
+    // Scarce: an ammo pickup gives it one shell, as a grenade pickup gives one grenade, and a supply
+    // crate a drum's worth, 4 (ammoShareMul of the usual shares, see weaponAmmoShare). With the usual
+    // shares, a full drum a pickup and the whole reserve a crate, a shell fired into a packed crowd
+    // (5.3 kills) brought 1.5 shells back in ammo pickups (one from 7 % of kills), so it never ran dry;
+    // now 0.37. The shell:
+    //   speed, gravity, lift   muzzle speed along the aim, its own gravity, and m/s added upwards
+    //                          (the sights are set so the arc crosses the line of aim a few metres out)
+    //   armDistance            it goes off on contact only this far from where it left the gun;
+    //                          nearer, it bounces off what it hit and goes off after `fuse`; off a
+    //                          zombie it keeps `glance` of its speed and drops at the zombie's feet
+    //   life                   an armed shell that met nothing goes off after this long
+    //   radius, selfDamageMul  blast radius; the shooter takes damage × selfDamageMul at most,
+    //                          the hand grenade's rule (never a full health bar)
+    //   safeDistance           nearer than this a blast on a zombie reaches the shooter: touch
+    //                          auto-fire and the test bot do not fire the launcher at such a zombie
+    //   bounce, colliderRadius as the hand grenade's
+    launcher: {
+      id: 'launcher', name: '榴弹发射器', slot: 5, auto: false,
+      damage: 220, pellets: 1, rpm: 60, magSize: 4,
+      reserveStart: 6, reserveMax: 12, reloadTime: 3,
+      spread: 0.004, spreadMove: 0.01, spreadBloom: 0, spreadMax: 0.02, spreadRecover: 0.2,
+      recoilPitch: 0.055, recoilYaw: 0.012,
+      range: 18, falloffStart: 18, falloffEnd: 18, falloffMin: 1,
+      headshotMul: 1, adsFov: 62, adsSpreadMul: 0.5,
+      ammoShareMul: 0.3,
+      crateWithSupplies: true,
+      shell: {
+        speed: 30, gravity: 9.8, lift: 1.2, armDistance: 3, fuse: 1.2, life: 5, glance: 0.05,
+        radius: 5, selfDamageMul: 0.3, safeDistance: 7, bounce: 0.3, colliderRadius: 0.05,
+      },
+    },
   },
-  weaponOrder: ['pistol', 'shotgun', 'rifle'],
+  weaponOrder: ['pistol', 'shotgun', 'smg', 'rifle', 'sniper', 'launcher'],
   switchTime: 0.35,   // keep above the muzzle light's re-flash interval (MUZZLE_REFLASH in effects.js)
 
   grenade: {
@@ -174,8 +253,9 @@ export const CONFIG = {
     },
     bruteMaxPerWave: (n) => Math.max(1, Math.floor(n / 2)),
     spawnMinDist: 16, spawnMaxDist: 40,
-    // Supply crate delivered when wave N has been cleared.
-    weaponCrateAfterWave: { 1: 'shotgun', 3: 'rifle' },
+    // Weapon crate delivered when wave N has been cleared (a supply crate after the other waves).
+    // The slots fill left to right in the order the guns are found.
+    weaponCrateAfterWave: { 1: 'shotgun', 2: 'smg', 3: 'rifle', 4: 'sniper', 6: 'launcher' },
   },
 
   pickups: {

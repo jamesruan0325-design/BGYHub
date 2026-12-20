@@ -36,7 +36,7 @@
   document.title = lang === 'zh' ? '尸潮之夜' : 'Night of the Horde';
 })();
 </script>
-<meta name="claude:search" content="尸潮之夜是一款在浏览器里直接游玩的第一人称 3D 打僵尸波次生存射击游戏，也可以叫打僵尸 3D 射击游戏或 zombie survival FPS。玩家独自守在月光下的废弃加油站，用手枪、霰弹枪、突击步枪和手雷挡住一波强过一波的尸潮和尸王，争取更高的分数和波次。画面是冷色月夜、钠灯暖光和浓雾，界面像做旧的应急告示牌，支持键盘鼠标和触屏。">
+<meta name="claude:search" content="尸潮之夜是一款在浏览器里直接游玩的第一人称 3D 打僵尸波次生存射击游戏，也可以叫打僵尸 3D 射击游戏或 zombie survival FPS。玩家独自守在月光下的废弃加油站，用手枪、霰弹枪、冲锋枪、突击步枪、狙击枪、榴弹发射器和手雷挡住一波强过一波的尸潮和尸王，争取更高的分数和波次。画面是冷色月夜、钠灯暖光和浓雾，界面像做旧的应急告示牌，支持键盘鼠标和触屏。">
 <!-- Web fonts are optional polish. The sheet is parked on media="print" so a slow or blocked font host can
      never delay the game; src/hud.js switches it to "all" once it has arrived. Every face has a system fallback. -->
 <link id="font-css" rel="stylesheet" media="print" href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@500;600;700&amp;family=Ma+Shan+Zheng&amp;family=Noto+Sans+SC:wght@400;500;700&amp;display=swap">
@@ -702,6 +702,32 @@ input[type="checkbox"]:focus-visible { outline: 2px solid var(--sodium); outline
 .ammo.is-low .ammo-mag { color: var(--blood-hot); animation: blink .7s steps(2, jump-none) infinite; }
 .ammo.is-low .ammo-pips i { background: repeating-linear-gradient(270deg, var(--blood-hot) 0 calc(var(--cell) - 2px), transparent calc(var(--cell) - 2px) var(--cell)); }
 
+/* The view through the sniper rifle's scope: a round field in a dark tube with a soft shadow inside its rim,
+   and a duplex reticle (src/hud.js): heavy black posts that lead the eye in, fine lines with range ticks, and
+   a lit red centre dot that stays readable against a dark street. Every line carries a faint pale halo, so
+   the black ones still show against black. The HUD crosshair gives way to it, and the view-model is put
+   away while it is up. Sizes follow the shorter side of the screen, so a phone gets the same picture. */
+.fx-scope {
+  --scope-r: 46vmin; inset: 0; opacity: 0;
+  background: radial-gradient(circle at 50% 50%, transparent calc(var(--scope-r) * .7), rgb(0 0 0 / .38) calc(var(--scope-r) - 3px),
+    rgb(0 0 0 / .94) var(--scope-r), #000 calc(var(--scope-r) + 2.5vmin));
+}
+.fx-scope svg {
+  position: absolute; top: 50%; left: 50%; width: calc(var(--scope-r) * 2); height: calc(var(--scope-r) * 2);
+  transform: translate(-50%, -50%); overflow: visible; fill: none;
+}
+.fx-scope .halo { stroke: rgb(235 240 230 / .2); stroke-width: 3.2px; vector-effect: non-scaling-stroke; }
+.fx-scope .post { stroke: #000; stroke-width: 2.6; }
+.fx-scope .fine { stroke: #000; stroke-width: 1.2px; vector-effect: non-scaling-stroke; }
+.fx-scope .lit { fill: #ff3d24; }
+.fx-scope .glow { fill: rgb(255 70 40 / .3); }
+.fx-scope.is-on { opacity: 1; }
+.xhair.is-scoped { opacity: 0; }
+[data-screen="pause"] .fx-scope { visibility: hidden; }
+/* The scope's mask is solid black, and the HUD lies over the touch controls: while it is up in play they are
+   drawn over the HUD instead, so the mask hides none of them (they and the HUD's plates never overlap). */
+#app:has(> #hud-root[data-screen="play"] .fx-scope.is-on) > #touch-root { z-index: 21; }
+
 /* crosshair and hit marker */
 .reticle { top: 50%; left: 50%; width: 0; height: 0; }
 .xhair { --gap: 7px; position: absolute; transition: opacity .15s ease; }
@@ -1023,8 +1049,9 @@ input[type="checkbox"]:focus-visible { outline: 2px solid var(--sodium); outline
 @media (orientation: landscape) and (min-width: 961px) and (min-aspect-ratio: 3/2) {
   .is-touch .chip > span { display: inline; }
 }
-/* Touch, upright: radar | wave + boss | score across the top, then health beside ammunition with slots and
-   power-ups beneath; banners and toasts follow, the callouts sit just above the buttons. */
+/* Touch, upright: radar | wave + boss | score across the top, then health beside ammunition, the six weapon
+   slots under both (a row wider than the health column) and power-ups beneath them; banners and toasts follow,
+   the callouts sit just above the buttons. */
 @media (orientation: portrait) {
   .is-touch .wave, .is-touch .boss {
     left: calc(var(--pad) + var(--radar) + .5rem); right: calc(var(--pad) + var(--corner) + 6.2rem);
@@ -1046,14 +1073,17 @@ input[type="checkbox"]:focus-visible { outline: 2px solid var(--sodium); outline
   .is-touch .ammo { top: 0; left: 8.2rem; width: 8.4rem; min-width: 0; text-align: left; }
   .is-touch .ammo-head, .is-touch .ammo-read { justify-content: flex-start; }
   .is-touch .ammo-read { transform-origin: 0 50%; }
-  .is-touch .slots { top: 3rem; }
-  .is-touch .powerups { top: 4.95rem; flex-direction: row; width: max-content; }
+  /* The longest name (榴弹发射器) and the grenade belt share the ammunition block's width on one line. */
+  .is-touch .ammo-head { gap: .5rem; }
+  html:lang(zh) .is-touch .ammo-name { letter-spacing: .08em; white-space: nowrap; }
+  .is-touch .slots { top: 4.95rem; }
+  .is-touch .powerups { top: 6.6rem; flex-direction: row; width: max-content; }
   .is-touch .chip { border-right: 0; border-left: 3px solid var(--sodium); }
   .is-touch .chip > span { display: inline; }
   .is-touch .unlock, .is-touch .coach { top: auto; bottom: calc(var(--u) * 3.33 + .5rem); left: 0; right: 0; max-width: 94%; margin: 0 auto; }
   .is-touch .unlock { width: max-content; }
-  .is-touch .announce { top: 14.4rem; }
-  .is-touch .toasts { top: 14.4rem; left: 50%; width: 94%; transform: translate(-50%, 0); }
+  .is-touch .announce { top: 16.05rem; }
+  .is-touch .toasts { top: 16.05rem; left: 50%; width: 94%; transform: translate(-50%, 0); }
   .is-touch .hud.is-announcing .toasts { width: 94%; transform: translate(-50%, 5.2rem); }
   .is-touch .toast { justify-content: center; }
 }

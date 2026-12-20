@@ -68,7 +68,8 @@ function svg(viewBox, body, cls) {
   return `<svg class="icon${cls ? ' ' + cls : ''}" viewBox="${viewBox}" aria-hidden="true" focusable="false">${body}</svg>`;
 }
 
-const ICON = {
+// Exported for the tests (test/weapons.test.js: every weapon has its icon).
+export const ICON = {
   cross: svg('0 0 20 20', '<path d="M7 1h6v6h6v6h-6v6H7v-6H1V7h6z"/>'),
   play: svg('0 0 20 20', '<path d="M4 2l14 8-14 8z"/>'),
   lock: svg('0 0 18 20', '<path fill-rule="evenodd" d="M4 9V6a5 5 0 0 1 10 0v3h2v11H2V9zm2.5 0h5V6a2.5 2.5 0 0 0-5 0z"/>', 'lock'),
@@ -80,7 +81,34 @@ const ICON = {
   pistol: svg('0 0 54 24', '<path d="M10 3h33v2h2v5h-3v2H27c-.6 2.6-2 4-4.5 4H21l1.5 6h-9L10.5 12H10z"/>', 'gun'),
   shotgun: svg('0 0 54 24', '<path d="M1 10l9-2h14V7h28v2h-6v2h6v2H30v1.5h-9V13h-5l-4 1.5L3 17H1z"/>', 'gun'),
   rifle: svg('0 0 54 24', '<path d="M1 8h9v1h8V6h3v2h17V6.5h2V8h4v1.5h9v2h-9V13h-9l1 1.5-2 6.5h-4.5l1-6.5-1-1.5h-5l-1 5h-4l.5-5H10l-4 2H1z"/>', 'gun'),
+  // The later three in the same flat profile and line weight as the first three (2-5 units, muzzle right).
+  // Compact: wire stock, round receiver, vented barrel jacket, long magazine raked forward.
+  smg: svg('0 0 54 24', '<path d="M5 7.4h2v7.8H5zM7 8.3h10v1.2H7zM7 13h11v1.2H7zM16 7h18v5H16zM17.4 5.3h2.2V7h-2.2zM18 12h14v1.6H18z'
+    + 'M34 7.6h10v3.8H34zM35.8 8.8v1.4h1.5V8.8zM38.5 8.8v1.4H40V8.8zM41.2 8.8v1.4h1.5V8.8zM44 8.7h4.6v2.2H44zM42 5.9h1.4v1.7H42z'
+    + 'M19.5 13.4h4l-1.5 7.8h-4.2zM26.4 13.4h3.7l1.3 9.2h-3.7zM23.5 13.4h2.9v2.4h-2.9z"/>', 'gun'),
+  // Long: cheek rest on the stock, big scope on two mounts, bolt knob, long barrel with a brake.
+  sniper: svg('0 0 54 24', '<path d="M1 8.2h3l10.5 2.1v3.5H11.2l-2 5.6H5.6l1.7-5.1L1 16.3zM5.2 6.8h7.4l.6 3.2H5.2zM14.4 9.8h12.2v3.6H14.4z'
+    + 'M26.4 10.4h12.4v2.8H26.4zM26 10.8h23.4v1.5H26zM49.2 10.1h3.6v2.9h-3.6zM14.2 5.3h3.4v3.6h-3.4zM17.6 6.1h16.2v2H17.6z'
+    + 'M33.6 4.9h4.6v4.3h-4.6zM20 8h1.6v1.9H20zM29 8h1.6v1.9H29zM24.4 4.5h2.2v1.7h-2.2zM16.2 13.3h1.4v1.4h-1.4z'
+    + 'M15.4 15.3a1.3 1.3 0 1 0 2.6 0a1.3 1.3 0 1 0-2.6 0zM23.6 13.3h3.4v2.8h-3.4zM19.4 13.3h3v2.2h-3z"/>', 'gun'),
+  // Revolving: fat barrel, fluted drum, ladder sight standing on the strap, pistol grip, short stock.
+  launcher: svg('0 0 54 24', '<path d="M1 9.6l8-1.6h4v4.8h-3l-7 3.4H1zM12 8h7.4v6H12zM19 6.9h10.2v9.4H19zM20.2 9.4v1h7.8v-1zM20.2 12.8v1h7.8v-1z'
+    + 'M18.2 5.6h12v1.6h-12zM22.4 1.6h1.2v4h-1.2zM25.6 1.6h1.2v4h-1.2zM22.4 1.6h4.4v.9h-4.4zM22.4 3.4h4.4v.8h-4.4z'
+    + 'M29 7.1h19.6v5.4H29zM32.6 8.2v3.2h.9V8.2zM35.2 8.2v3.2h.9V8.2zM37.8 8.2v3.2h.9V8.2zM40.4 8.2v3.2h.9V8.2z'
+    + 'M48.4 6.4h3.2v6.8h-3.2zM45.6 4.9h1.2v2.3h-1.2zM14.6 14h3.8l-1.4 6.9h-3.8zM18.4 14h2.6v2.3h-2.6z"/>', 'gun'),
 };
+
+/**
+ * Duplex reticle of the sniper rifle's scope, in units of the scope's radius (100). Posts stop 36 short of
+ * the centre; the fine lines carry a tick every 8 (a rough range scale); halos are drawn first, under the
+ * lines (index.html styles them).
+ */
+const SCOPE_TICKS = [-32, -24, -16, -8, 8, 16, 24, 32].map((d) => `M${d} -2.2v4.4M-2.2 ${d}h4.4`).join('');
+const SCOPE_LINES = 'M-100 0H-36M36 0H100M0 36V100M0 -100V-36';
+const SCOPE_FINE = `M-36 0H36M0 -36V36${SCOPE_TICKS}`;
+const SCOPE_RETICLE = '<svg viewBox="-100 -100 200 200" aria-hidden="true" focusable="false">' +
+  `<path class="halo" d="${SCOPE_LINES}${SCOPE_FINE}"/><path class="post" d="${SCOPE_LINES}"/>` +
+  `<path class="fine" d="${SCOPE_FINE}"/><circle class="glow" r="2.4"/><circle class="lit" r="1"/></svg>`;
 
 /** Toast icon for each pickup kind. */
 const PICKUP_ICON = {
@@ -346,7 +374,7 @@ function readPalette() {
 const KEYBOARD_MANUAL = [
   ['hud.action.move', ['W', 'A', 'S', 'D']], ['hud.action.look', ['hud.key.mouse']],
   ['hud.action.fire', ['hud.key.lmb']], ['hud.action.aim', ['hud.key.rmb']],
-  ['hud.action.weapons', ['1-3', 'Q', 'hud.key.wheel']], ['hud.action.reload', ['R']],
+  ['hud.action.weapons', ['1-6', 'Q', 'hud.key.wheel']], ['hud.action.reload', ['R']],
   ['hud.action.sprint', ['Shift']], ['hud.action.jump', ['hud.key.space']],
   ['hud.action.pause', ['Esc', 'P']], ['common.grenade', ['G']],
 ];
@@ -428,6 +456,7 @@ function hudMarkup(config, isTouch) {
     '<path d="M45.5 22.2A95 95 0 0 1 154.5 22.2A150 150 0 0 0 45.5 22.2z"/></svg></div>';
   return `
 <div class="fx" aria-hidden="true">
+  <div class="fx-scope" id="hud-scope">${SCOPE_RETICLE}</div>
   <div class="fx-vignette" id="hud-vignette"><i></i></div>
   <div class="fx-hurt" id="hud-hurt"></div>
   <div class="fx-dying"></div>
@@ -655,6 +684,7 @@ export function createHud(ctx) {
     endless: flagCell($('hud-ammo'), 'is-endless'), free: flagCell($('hud-ammo'), 'is-free'),
     magLow: flagCell($('hud-ammo'), 'is-low'), reloading: flagCell($('hud-ammo'), 'is-reloading'),
     xhairDim: flagCell($('hud-xhair'), 'is-dim'), xhairOff: flagCell($('hud-xhair'), 'is-off'),
+    scopeOn: flagCell($('hud-scope'), 'is-on'), xhairScoped: flagCell($('hud-xhair'), 'is-scoped'),
     hitKill: flagCell($('hud-hit'), 'is-kill'), tipOn: flagCell($('hud-tip'), 'is-on'), coach: flagCell($('hud-coach'), 'is-on'),
     announcing: flagCell($('hud'), 'is-announcing'),
   };
@@ -1396,6 +1426,8 @@ export function createHud(ctx) {
     const q = Math.round((XHAIR_MIN_GAP + Math.min(px, viewHalfH * 0.4)) * 2);   // half-pixel steps
     if (q !== gapQ) { gapQ = q; xhairEl.style.setProperty('--gap', `${q / 2}px`); }
     setFlag(flags.xhairDim, !!(weapons.current && weapons.current.reloading));
+    setFlag(flags.scopeOn, !!weapons.scoped);
+    setFlag(flags.xhairScoped, !!weapons.scoped);
   }
 
   /** Show what the event handlers collected since the last frame: at most one marker and one pop-up. */

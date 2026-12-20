@@ -2,7 +2,7 @@
 // multi-touch controls built into #touch-root. DOM listeners only record what happened; update()
 // folds the records into `state` once per frame and endFrame() clears the per-frame part.
 import * as THREE from 'three';
-import { clamp } from './mathutil.js';
+import { adsLookScale, clamp } from './mathutil.js';
 import { localize, onLanguageChange, t } from './i18n.js';
 
 // ---- mouse / keyboard -------------------------------------------------------------------------
@@ -37,7 +37,7 @@ const AUTO_FIRE_HOLD = 0.12;       // seconds the trigger stays down after the t
 const AUTO_FIRE_CONE_WIDE = 2;     // a bloomed cone wider than this many target half-widths rests the trigger...
 const AUTO_FIRE_CONE_TIGHT = 1;    // ...until it is back to this many (or has no bloom left)
 const AIM_FRICTION = 0.45;         // share of the look speed taken off a slow drag while the crosshair is at a zombie
-const AIM_CHEST = 0.7;             // where the pitch pull aims: this far up the body cylinder
+export const AIM_CHEST = 0.7;      // where the pitch pull aims: this far up the body cylinder (the launcher's range is set by it)
 const AIM_PULL_REACH = 0.6;        // the pull helps while the crosshair passes within this many body heights of that point
 const AIM_PULL_RATE = 0.6;         // rad/s
 const AIM_PULL_REST = 0.4;         // seconds the pull stays off after the thumb steered up or down itself
@@ -54,8 +54,9 @@ const HELD_CODES = [
   'KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowLeft', 'ArrowDown', 'ArrowRight', 'ShiftLeft', 'ShiftRight',
 ];
 /** Keys that trigger once per press. */
-const ACTION_CODES = [
-  'Space', 'KeyR', 'KeyG', 'KeyQ', 'KeyP', 'Escape', 'Digit1', 'Digit2', 'Digit3', 'Numpad1', 'Numpad2', 'Numpad3',
+export const ACTION_CODES = [
+  'Space', 'KeyR', 'KeyG', 'KeyQ', 'KeyP', 'Escape',
+  'Digit1', 'Digit2', 'Digit3', 'Digit4', 'Digit5', 'Digit6', 'Numpad1', 'Numpad2', 'Numpad3', 'Numpad4', 'Numpad5', 'Numpad6',
 ];
 /** `event.key` → code, for the rare keyboard event without `event.code`. */
 const KEY_TO_CODE = {
@@ -63,7 +64,7 @@ const KEY_TO_CODE = {
   ' ': 'Space', spacebar: 'Space', escape: 'Escape', esc: 'Escape', shift: 'ShiftLeft', tab: 'Tab',
   arrowup: 'ArrowUp', arrowleft: 'ArrowLeft', arrowdown: 'ArrowDown', arrowright: 'ArrowRight',
   up: 'ArrowUp', left: 'ArrowLeft', down: 'ArrowDown', right: 'ArrowRight',
-  1: 'Digit1', 2: 'Digit2', 3: 'Digit3',
+  1: 'Digit1', 2: 'Digit2', 3: 'Digit3', 4: 'Digit4', 5: 'Digit5', 6: 'Digit6',
 };
 
 const STYLE_ID = 'touch-controls-style';
@@ -721,6 +722,9 @@ export function createInput(ctx) {
       case 'Digit1': case 'Numpad1': raw.switchTo = 0; break;
       case 'Digit2': case 'Numpad2': raw.switchTo = 1; break;
       case 'Digit3': case 'Numpad3': raw.switchTo = 2; break;
+      case 'Digit4': case 'Numpad4': raw.switchTo = 3; break;
+      case 'Digit5': case 'Numpad5': raw.switchTo = 4; break;
+      case 'Digit6': case 'Numpad6': raw.switchTo = 5; break;
       // The key press that resumed the game (Esc on the pause menu) must not pause it again.
       case 'Escape': case 'KeyP': if (pauseArmed) raw.pause = true; break;
       default: break;
@@ -977,6 +981,35 @@ export function createInput(ctx) {
     return Math.min(AUTO_FIRE_RANGE, def.range, reach);
   }
 
+  /**
+   * How near a zombie may be for touch auto-fire to shoot it: 0, except for a gun whose blast would
+   * reach the shooter (the launcher's safe distance). The aim help still works that close; only the
+   * trigger stays with the thumb, which may fire anyway.
+   */
+  function autoFireMin(weapon) {
+    const shell = weapon && weapon.def && weapon.def.shell;
+    return shell && shell.safeDistance > 0 ? shell.safeDistance : 0;
+  }
+
+  /**
+   * Is any zombie (one still climbing out of the ground too) within `dist` of the player over the
+   * ground? A shell fired past the one under the crosshair can still meet it, and its blast reach
+   * the shooter.
+   */
+  function nearestWithin(dist) {
+    if (!(dist > 0)) return false;
+    const player = ctx.player;
+    const list = ctx.zombies.list;
+    for (let i = 0; i < list.length; i++) {
+      const z = list[i];
+      if (!z.alive) continue;
+      const dx = z.pos.x - player.pos.x;
+      const dz = z.pos.z - player.pos.z;
+      if (dx * dx + dz * dz < dist * dist) return true;
+    }
+    return false;
+  }
+
   /** Is there something solid on the way from the eye along the unit vector `dir`, closer than `dist`? */
   function blocked(dir, dist) {
     const world = ctx.world;
@@ -1008,6 +1041,10 @@ export function createInput(ctx) {
     const range = assistRange(weapon);
 
     let onZombie = false;
+    // A gun whose blast would reach the shooter is not fired unasked while any zombie is that near:
+    // the one under the crosshair, or one the shell could meet on its way.
+    const minRange = autoFireMin(weapon);
+    let tooNear = nearestWithin(minRange);
     const hit = zombies.raycast(eye, aim, range);
     if (hit) {
       const dist = hit.dist;              // the result is scratch: read it before the next ray cast
@@ -1015,6 +1052,7 @@ export function createInput(ctx) {
       const radius = zombie.radius;
       if (!blocked(aim, dist)) {
         onZombie = true;
+        if (dist < minRange) tooNear = true;
         // Where the thumb has just steered the pitch to is where the player wants it (see pitchPull).
         if (aimRest > 0) {
           aimHeld = zombie;
@@ -1035,7 +1073,7 @@ export function createInput(ctx) {
         else if (cone > AUTO_FIRE_CONE_WIDE) autoFireSettle = true;
       }
     }
-    if (ctx.settings.autoFire === false || (onZombie && autoFireSettle)) autoFireHold = 0;
+    if (ctx.settings.autoFire === false || (onZombie && autoFireSettle) || tooNear) autoFireHold = 0;
     else if (onZombie) autoFireHold = AUTO_FIRE_HOLD;
     else if (autoFireHold > 0) autoFireHold -= dt;
 
@@ -1193,8 +1231,10 @@ export function createInput(ctx) {
 
     // The edge push is a turn rate that has taken what it wants from the sensitivity setting.
     // The pull is a correction in world terms: neither the sensitivity nor an inverted axis applies.
-    state.lookX = raw.lookX * sens + pushX;
-    state.lookY = (raw.lookY * sens + pushY) * flip + pull;
+    // Through a strong scope a hand's move turns the view less, by as much as the scope magnifies.
+    const look = sens * scopeLook();
+    state.lookX = raw.lookX * look + pushX;
+    state.lookY = (raw.lookY * look + pushY) * flip + pull;
 
     state.jumpPressed = raw.jump;
     state.reloadPressed = raw.reload;
@@ -1205,6 +1245,13 @@ export function createInput(ctx) {
 
     clearRaw();
     pauseArmed = true;
+  }
+
+  /** Share of a mouse or finger move that turns the view with the gun in hand as far into its aim as it is (adsLookScale). */
+  function scopeLook() {
+    const weapons = ctx.weapons;
+    const current = weapons && weapons.current;
+    return current ? adsLookScale(current.def, ctx.config.player.fov, weapons.adsAmount) : 1;
   }
 
   /** End of frame: look deltas and one-frame flags do not carry over. */

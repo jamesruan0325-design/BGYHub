@@ -584,6 +584,87 @@ function buildRifle(ac, dest, t0, p) {
   return 0.19;
 }
 
+/**
+ * Small and quick: a dry, high snap with a short papery body and the clack of the bolt slapping home,
+ * so a burst at 1000 rounds a minute is a light, even rattle rather than the rifle's heavier hammering.
+ */
+function buildSmg(ac, dest, t0, p) {
+  const k = p.pitch || 1;
+  noiseHit(ac, dest, t0, 1.0, 0.0005, 0.028, 'bandpass', 5800 * k, 0, 0.8, 'white');       // snap
+  noiseHit(ac, dest, t0, 0.42, 0.001, 0.05, 'bandpass', 3200 * k, 1800 * k, 1.2, 'white');  // bark
+  toneHit(ac, dest, t0, 0.3, 0.001, 0.034, 'triangle', 330 * k, 150, 0.025);                // punch
+  noiseHit(ac, dest, t0, 1.25, 0.003, 0.05, 'lowpass', 700 * k, 340 * k, 0.7, 'white');     // body, short
+  click(ac, dest, t0 + 0.026, 0.16, 4400 * k, 0.012);                                       // bolt slaps home
+  click(ac, dest, t0 + 0.031, 0.08, 2400 * k, 0.014);
+  return 0.1;
+}
+
+/** Bolt handle turned up, the bolt drawn back to its stop (also the start of a reload). */
+function buildBoltOpen(ac, dest, t0, p) {
+  const k = p.pitch || 1;
+  click(ac, dest, t0, 0.45, 1500 * k, 0.03);                                                // handle up
+  toneHit(ac, dest, t0, 0.12, 0.001, 0.03, 'triangle', 380 * k, 300 * k, 0.02);
+  noiseHit(ac, dest, t0 + 0.08, 0.17, 0.03, 0.09, 'bandpass', 2100 * k, 1400 * k, 1.2, 'white');   // drawn back
+  click(ac, dest, t0 + 0.2, 0.4, 1100 * k, 0.04);                                           // at the stop
+  return 0.26;
+}
+
+/** Bolt run home and turned down: the round is chambered (also the end of a reload). */
+function buildBoltClose(ac, dest, t0, p) {
+  const k = p.pitch || 1;
+  noiseHit(ac, dest, t0, 0.15, 0.03, 0.08, 'bandpass', 1800 * k, 2500 * k, 1.2, 'white');   // run home
+  click(ac, dest, t0 + 0.11, 0.6, 1700 * k, 0.04);
+  toneHit(ac, dest, t0 + 0.11, 0.26, 0.001, 0.05, 'triangle', 200 * k, 130, 0.04);          // locked
+  click(ac, dest, t0 + 0.2, 0.32, 2300 * k, 0.025);                                         // handle down
+  return 0.26;
+}
+
+/** A whole bolt cycle, timed to the hand on the handle in weapons.js (boltCycle). */
+function buildBolt(ac, dest, t0, p) {
+  buildBoltOpen(ac, dest, t0, p);
+  return 0.33 + buildBoltClose(ac, dest, t0 + 0.33, p);
+}
+
+/**
+ * The heaviest report of the arsenal: a hard supersonic crack over a deep boom, a long rolling tail with
+ * one late slap off the far buildings, then the bolt worked by hand, in step with the view model.
+ */
+function buildSniper(ac, dest, t0, p) {
+  const k = p.pitch || 1;
+  noiseHit(ac, dest, t0, 1.0, 0.0004, 0.045, 'bandpass', 4200 * k, 0, 0.55, 'white');      // crack
+  noiseHit(ac, dest, t0, 0.42, 0.001, 0.18, 'bandpass', 1400 * k, 480 * k, 0.8, 'white');   // bark
+  toneHit(ac, dest, t0, 0.5, 0.002, 0.42, 'sine', 105 * k, 32, 0.22);                       // boom
+  noiseHit(ac, dest, t0, 1.05, 0.006, 0.26, 'lowpass', 360 * k, 150 * k, 0.7, 'white');     // body
+  noiseHit(ac, dest, t0 + 0.04, 0.2, 0.05, 1.3, 'lowpass', 1100, 220, 0.5, 'pink');         // rolling tail
+  noiseHit(ac, dest, t0 + 0.21, 0.07, 0.01, 0.35, 'bandpass', 900, 500, 0.9, 'pink');       // slap off the buildings
+  return Math.max(1.4, 0.13 + buildBolt(ac, dest, t0 + 0.13, p));
+}
+
+/**
+ * The hollow thump of a 40 mm round leaving a fat tube: a low pop with the bore ringing like a pipe,
+ * then the drum turning on to the next chamber with a ratchet and a heavy detent.
+ */
+function buildLauncher(ac, dest, t0, p) {
+  const k = p.pitch || 1;
+  toneHit(ac, dest, t0, 0.78, 0.003, 0.18, 'sine', 150 * k, 52, 0.11);                     // thump
+  noiseHit(ac, dest, t0, 0.55, 0.002, 0.1, 'lowpass', 1000 * k, 320, 0.8, 'white');         // pop
+  noiseHit(ac, dest, t0, 0.42, 0.003, 0.16, 'bandpass', 340 * k, 300 * k, 3.5, 'white');    // the tube resonates
+  toneHit(ac, dest, t0 + 0.004, 0.16, 0.003, 0.2, 'triangle', 182 * k, 170 * k, 0.2);       // hollow ring
+  noiseHit(ac, dest, t0 + 0.02, 0.12, 0.02, 0.4, 'lowpass', 650, 200, 0.5, 'pink');         // tail
+  return Math.max(0.46, 0.07 + buildDrum(ac, dest, t0 + 0.07, { pitch: k }));
+}
+
+/** A drum turning one chamber on: ratchet clicks and a heavy detent (weapons.js turns it 0.06-0.2 s after the shot). */
+function buildDrum(ac, dest, t0, p) {
+  const k = p.pitch || 1;
+  click(ac, dest, t0, 0.22, 2600 * k, 0.014);
+  click(ac, dest, t0 + 0.04, 0.24, 2400 * k, 0.014);
+  click(ac, dest, t0 + 0.08, 0.26, 2200 * k, 0.014);
+  click(ac, dest, t0 + 0.12, 0.55, 1300 * k, 0.035);                                        // detent
+  toneHit(ac, dest, t0 + 0.12, 0.3, 0.001, 0.05, 'triangle', 170 * k, 115, 0.04);
+  return 0.18;
+}
+
 function buildDryFire(ac, dest, t0) {
   click(ac, dest, t0, 0.6, 2600, 0.025);
   toneHit(ac, dest, t0, 0.3, 0.001, 0.035, 'triangle', 420, 300, 0.03);
@@ -1233,6 +1314,9 @@ export const SOUNDS = {
   pistol:        sound(buildPistol, 'sfx', 0.88, 9, { gap: 0.03, reverb: 0.7 }),
   shotgun:       sound(buildShotgun, 'sfx', 0.94, 9, { gap: 0.05, reverb: 0.8 }),
   rifle:         sound(buildRifle, 'sfx', 0.92, 9, { gap: 0.03, reverb: 0.5 }),
+  smg:           sound(buildSmg, 'sfx', 0.95, 9, { gap: 0.025, reverb: 0.4 }),
+  sniper:        sound(buildSniper, 'sfx', 0.96, 9, { gap: 0.2, reverb: 1 }),
+  launcher:      sound(buildLauncher, 'sfx', 0.9, 9, { gap: 0.2, reverb: 0.6 }),
   dryFire:       sound(buildDryFire, 'sfx', 0.5, 6, { gap: 0.05 }),
   // The key of a locked slot, or the grenade key with none left: the empty click again, but kept under
   // the gun's own, and with a gap that a mashed key cannot turn into a rattle.
@@ -1240,6 +1324,9 @@ export const SOUNDS = {
   magOut:        sound(buildMagOut, 'sfx', 0.5, 6),
   magIn:         sound(buildMagIn, 'sfx', 0.55, 6),
   rack:          sound(buildRack, 'sfx', 0.55, 6),
+  boltOpen:      sound(buildBoltOpen, 'sfx', 0.85, 6),
+  boltClose:     sound(buildBoltClose, 'sfx', 0.55, 6),
+  drum:          sound(buildDrum, 'sfx', 0.55, 6),
   shell:         sound(buildShell, 'sfx', 0.5, 6),
   pump:          sound(buildPump, 'sfx', 0.6, 6),
   switchWeapon:  sound(buildSwitch, 'sfx', 0.45, 5, { gap: 0.08 }),
@@ -1648,11 +1735,17 @@ export function createMasterChain(ac, dest) {
 // The audio system
 // =========================================================================================
 
-/** Reload click timelines: fractions of the reload time at which each cue sounds. */
-const RELOAD_CUES = {
+/** Reload click timelines: fractions of the reload time at which each cue sounds (one per weapon, see test/weapons.test.js). */
+export const RELOAD_CUES = {
   pistol:  { pitch: 1.2,  at: [0.1, 0.55, 0.84],             cue: ['magOut', 'magIn', 'rack'] },
   shotgun: { pitch: 0.9,  at: [0.08, 0.27, 0.46, 0.65, 0.85], cue: ['shell', 'shell', 'shell', 'shell', 'pump'] },
   rifle:   { pitch: 0.85, at: [0.1, 0.52, 0.82],             cue: ['magOut', 'magIn', 'rack'] },
+  smg:     { pitch: 1.05, at: [0.2, 0.68, 0.84],             cue: ['magOut', 'magIn', 'rack'] },
+  // In step with weapons.js: reloadBolt (bolt open, magazine out and in, bolt home) and reloadDrum (a
+  // round pushed into each chamber, the drum turning on after each, a last detent).
+  sniper:  { pitch: 0.8,  at: [0.04, 0.33, 0.57, 0.8],        cue: ['boltOpen', 'magOut', 'magIn', 'boltClose'] },
+  launcher: { pitch: 0.75, at: [0.2, 0.27, 0.375, 0.445, 0.55, 0.62, 0.725, 0.795, 0.88],
+    cue: ['shell', 'drum', 'shell', 'drum', 'shell', 'drum', 'shell', 'drum', 'magIn'] },
 };
 
 /**
@@ -2330,6 +2423,9 @@ export function createAudio(ctx) {
     const id = p.weaponId;
     if (id === 'shotgun') play(S.shotgun, { pitch: spreadBy(0.03), pan: 0.06 }, null, 0);
     else if (id === 'rifle') play(S.rifle, { pitch: spreadBy(0.05), pan: 0.06 }, null, 0);
+    else if (id === 'smg') play(S.smg, { pitch: spreadBy(0.05), pan: 0.06 }, null, 0);
+    else if (id === 'sniper') play(S.sniper, { pitch: spreadBy(0.02), pan: 0.06 }, null, 0);
+    else if (id === 'launcher') play(S.launcher, { pitch: spreadBy(0.03), pan: 0.06 }, null, 0);
     else play(S.pistol, { pitch: spreadBy(0.04), pan: 0.06 }, null, 0);
   });
   on('weapon:trace', (p) => {

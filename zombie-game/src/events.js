@@ -34,7 +34,8 @@
 //  wave:countdown    { wave, seconds }                   whole seconds left before `wave` starts (3,2,1)
 //
 //  weapon:fire       { weaponId, muzzle:Vec3, dir:Vec3, hitZombie:boolean }   one trigger pull, after its pellets resolved
-//  weapon:trace      { from:Vec3, to:Vec3, kind:'zombie'|'world'|'barrel'|'none', normal:Vec3|null, headshot:boolean }
+//  weapon:trace      { from:Vec3, to:Vec3, kind:'zombie'|'world'|'barrel'|'none', normal:Vec3|null, headshot:boolean, weaponId }
+//  weapon:hit        { weaponId }                        a launcher shell's blast hurt a zombie (a bullet's hit is weapon:fire's hitZombie)
 //  weapon:dryfire    { weaponId }
 //  weapon:reload     { weaponId, duration }              reload started
 //  weapon:reloaded   { weaponId }
@@ -44,7 +45,9 @@
 //                                                        still locked (index = that slot), or a grenade with none left (index −1)
 //  grenade:throw     { position:Vec3 }
 //  grenade:bounce    { position:Vec3 }
-//  explosion         { position:Vec3, radius, source:'grenade'|'barrel'|'exploder' }
+//  explosion         { position:Vec3, radius, source:'grenade'|'barrel'|'exploder'|'launcher' }
+//  shell:trail       { position:Vec3, vel:Vec3 }         a launcher shell in flight passed this point (one per few
+//                                                        tens of cm of its path): where its trail of sparks goes
 //
 //  zombie:spawn      { zombie }
 //  zombie:hit        { zombie, damage, point:Vec3, dir:Vec3, headshot, killed, source }   source: 'bullet'|'explosion'

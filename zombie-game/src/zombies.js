@@ -3494,7 +3494,11 @@ export function createZombies(ctx) {
   // Hit testing
   // ===========================================================================================
 
-  function raycast(origin, dir, maxDist) {
+  /**
+   * Nearest zombie along a ray, or null. `skip` (optional): zombies the ray passes through, as a
+   * round that pierces has already hit them.
+   */
+  function raycast(origin, dir, maxDist, skip) {
     const ox = origin.x; const oy = origin.y; const oz = origin.z;
     const dx = dir.x; const dy = dir.y; const dz = dir.z;
     const limit = maxDist > 0 ? maxDist : Infinity;
@@ -3503,6 +3507,7 @@ export function createZombies(ctx) {
     let head = false;
     for (let i = 0; i < list.length; i++) {
       const z = list[i];
+      if (skip && skip.indexOf(z) >= 0) continue;
       // Cheap reject: distance from the ray to the centre of a sphere bounding body and head.
       const cx = z.pos.x - ox;
       const cy = z.pos.y + z.height * 0.5 - oy;

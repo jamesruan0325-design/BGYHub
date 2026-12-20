@@ -74,6 +74,86 @@ export function damageFalloff(def, dist) {
 }
 
 // ---------------------------------------------------------------------------------------
+// Weapon rules that need no scene (see CONFIG.weapons).
+// ---------------------------------------------------------------------------------------
+
+/**
+ * Share of a round's damage taken by the k-th zombie it passes through (k = 0: the first one hit).
+ * A gun with `pierce` goes through that many, each after the first taking `pierceFalloff` of what
+ * the one before it took; any other gun stops in the first. 0 for a zombie the round never reaches.
+ */
+export function pierceDamageMul(def, k) {
+  const count = def.pierce > 1 ? Math.floor(def.pierce) : 1;
+  if (!(k >= 0) || k >= count) return 0;
+  return k === 0 ? 1 : Math.pow(def.pierceFalloff, k);
+}
+
+/**
+ * Reserve rounds that an ammo pickup (`fraction` = CONFIG.pickups.ammoFraction) or a supply crate
+ * (1: a full reserve) gives a gun, before its reserve is capped at reserveMax: at least one.
+ * `ammoShareMul` scales the share for a gun whose rounds are worth far more than another's.
+ */
+export function weaponAmmoShare(def, fraction) {
+  const mul = def.ammoShareMul > 0 ? def.ammoShareMul : 1;
+  return Math.max(1, Math.round(Math.min(1, fraction * mul) * def.reserveMax));
+}
+
+/**
+ * What a mouse move turns the view by with `def` aimed `ads` of the way (0 hip … 1 aimed), as a share
+ * of what it turns at the hip, where the field of view is `fov` degrees: 1 for a gun without
+ * `adsLookZoom`; for one with it, the sights' magnification undone, tan(adsFov/2) / tan(fov/2) aimed.
+ */
+export function adsLookScale(def, fov, ads) {
+  if (!def || !def.adsLookZoom || !(ads > 0) || !(def.adsFov > 0) || !(fov > 0)) return 1;
+  const zoom = Math.tan(def.adsFov * Math.PI / 360) / Math.tan(fov * Math.PI / 360);
+  return lerp(1, zoom, clamp01(ads));
+}
+
+/** A launcher shell goes off on contact only once it is `armDistance` from where it left the gun. */
+export function shellArmed(shell, fromMuzzle) {
+  return fromMuzzle >= shell.armDistance;
+}
+
+/** Peak damage a launcher shell's blast deals the shooter, by the hand grenade's rule (CONFIG.grenade.selfDamageMul). */
+export function shellSelfDamage(def) {
+  return def.damage * def.shell.selfDamageMul;
+}
+
+/**
+ * Shells that can be in the air at once: each lives at most `life` (armed, meeting nothing) or
+ * `fuse` after an early contact, and the gun fires at most rpm/60 a second.
+ */
+export function shellPoolSize(def) {
+  return Math.ceil((def.shell.life + def.shell.fuse) * def.rpm / 60) + 1;
+}
+
+/**
+ * Height of a launcher shell over the line it was aimed along, `dist` metres out along that line
+ * (horizontal aim): the lift raises it first, gravity brings it down.
+ */
+export function shellRise(shell, dist) {
+  const t = dist / shell.speed;
+  return shell.lift * t - 0.5 * shell.gravity * t * t;
+}
+
+/**
+ * Pitch (radians up) to aim a launcher shell so that its arc passes `dy` metres above the muzzle
+ * `dist` metres away over the ground. Solved by a few corrections of the straight line; NaN when
+ * the shell cannot reach (never for the distances it is used at).
+ */
+export function shellAimPitch(shell, dist, dy) {
+  let pitch = Math.atan2(dy, dist);
+  for (let i = 0; i < 6; i++) {
+    const vx = shell.speed * Math.cos(pitch);
+    if (!(vx > 1e-6)) return NaN;
+    const t = dist / vx;
+    const y = (shell.speed * Math.sin(pitch) + shell.lift) * t - 0.5 * shell.gravity * t * t;
+    pitch += Math.atan2(dy - y, dist);
+  }
+  return pitch;
+}
+
+// ---------------------------------------------------------------------------------------
 // Ray casts. Rays are origin (ox,oy,oz) + t * direction (dx,dy,dz), direction normalised.
 // Each returns the hit distance t >= 0, or -1 when the ray misses (or the hit is past maxDist).
 // ---------------------------------------------------------------------------------------

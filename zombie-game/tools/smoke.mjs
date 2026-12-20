@@ -6,10 +6,11 @@
 //             → Enter starts the next run
 //   fallback  the free-cursor look of a frame that is refused the pointer lock: mouse look, edge
 //             turning, click to fire, then every gameplay key (W A S D and the arrows, Shift,
-//             Space, R, G, 1 2 3, Q), the wheel and the other two mouse buttons, P and Esc to
+//             Space, R, G, 1 to 6, Q), the wheel and the other two mouse buttons, P and Esc to
 //             pause and resume
 //   touch     phone layout: on-screen controls, look drag, move stick, every button (fire, jump,
-//             reload, grenade, weapon, pause), a short fight
+//             reload, grenade, weapon, pause), the launcher's safe distance for touch auto-fire and
+//             for the bot, a short fight
 // The bot plays through the game's own input state, so a control counts as checked only where
 // a pass works it with a real key, button, wheel or touch event of its own.
 //
@@ -254,6 +255,48 @@ async function weaponUp(page) {
   const raiseTime = await page.evaluate(() => window.__game.ctx.config.switchTime);
   if (Number.isFinite(raiseTime)) await playOn(page, raiseTime);
 }
+
+/**
+ * A scene for the launcher's safe distance: zombies pinned straight ahead of a pinned player at `spots`
+ * ([metres to the side, metres ahead] each; hit points × 50, so nothing dies), the view held on the
+ * chest of the first unless the test bot aims. Counts the launcher's shots from now on in
+ * window.__launcherShots. Without `spots` the scene is taken down: wrappers off, the zombies gone.
+ */
+const launcherScene = (page, spots, botAims) => page.evaluate(([spots, botAims]) => {
+  const { ctx } = window.__game;
+  const P = ctx.player;
+  const Z = ctx.zombies;
+  const S = window.__launcher || (window.__launcher = { player: P.update, zombies: Z.update, pins: [] });
+  if (!S.counting) {
+    S.counting = true;
+    ctx.events.on('weapon:fire', (e) => { if (e && e.weaponId === 'launcher') window.__launcherShots += 1; });
+  }
+  window.__launcherShots = 0;
+  const launcher = ctx.weapons.slots[ctx.config.weaponOrder.indexOf('launcher')];
+  launcher.mag = launcher.def.magSize;    // every scene starts with a full drum
+  Z.reset();
+  S.pins = [];
+  if (!spots) { P.update = S.player; Z.update = S.zombies; return; }
+  const x = P.pos.x;
+  const z = P.pos.z;
+  const mods = { hpMul: 50, speedMul: 1, damageMul: 1, bossHpMul: 1, bossCompany: 1 };
+  for (const [side, ahead] of spots) {
+    const zombie = Z.spawn('walker', x + side, z - ahead, mods);
+    if (zombie) S.pins.push([zombie, x + side, z - ahead]);
+  }
+  const eyeY = P.pos.y + ctx.config.player.eyeHeight;
+  const chest = ctx.config.zombies.walker.height * 0.6;
+  Z.update = function update(...args) {
+    const r = S.zombies.apply(this, args);
+    for (const [zombie, px, pz] of S.pins) if (zombie.alive) { zombie.pos.x = px; zombie.pos.z = pz; }
+    return r;
+  };
+  P.update = function update(...args) {
+    P.pos.x = x; P.pos.z = z; P.vel.x = 0; P.vel.z = 0;
+    if (!botAims) { P.yaw = 0; P.pitch = Math.atan2(chest - eyeY, spots[0][1]); }
+    return S.player.apply(this, args);
+  };
+}, [spots, botAims]);
 
 /** A point of the touch layer that no button covers, at the first of the given fractions of the window that has one. */
 const touchSpot = (page, fractionsX, fractionsY) => page.evaluate(([fxs, fys]) => {
@@ -1209,6 +1252,34 @@ async function mobilePass(page, pass) {
   st = await snap(page);
   check('the weapon button takes the next weapon', came === 1 && st.weapon === slots[(slots.indexOf(held) + 1) % slots.length],
     `weapon:switch x${came}, ${held} → ${st.weapon}`);
+
+  // A gun whose blast reaches the shooter is never fired unasked at a zombie that near: touch auto-fire
+  // holds, and the test bot neither takes the launcher up there nor fires it; farther off both fire it.
+  stage = 'launcher safe distance';
+  for (let i = 0; i < slots.length && (await snap(page)).weapon !== 'launcher'; i++) {
+    await tap('swap');
+    await weaponUp(page);
+  }
+  const safe = await page.evaluate(() => window.__game.ctx.config.weapons.launcher.shell.safeDistance);
+  const near = safe * 0.6;
+  const far = safe + 5;
+  const shotsAt = async (spots, bot) => {
+    await launcherScene(page, spots, bot);
+    await page.evaluate((on) => { window.__game.debug.bot = on; }, bot);
+    await playOn(page, 2.5);
+    return page.evaluate(() => window.__launcherShots);
+  };
+  const pack = (d) => [[0, d], [1.2, d + 0.5], [-1.2, d + 0.5]];
+  let shots = await shotsAt([[0, near]], false);
+  check(`touch auto-fire holds the launcher with a zombie under the crosshair ${near.toFixed(1)} m away`, shots === 0, `${shots} shot(s)`);
+  shots = await shotsAt([[0, far]], false);
+  check(`touch auto-fire fires the launcher at a zombie ${far} m away`, shots > 0, `${shots} shot(s)`);
+  shots = await shotsAt(pack(near), true);
+  check(`the test bot does not fire the launcher at a pack ${near.toFixed(1)} m away`, shots === 0, `${shots} shot(s)`);
+  shots = await shotsAt(pack(far), true);
+  check(`the test bot fires the launcher at a pack ${far} m away`, shots > 0, `${shots} shot(s)`);
+  await page.evaluate(() => { window.__game.debug.bot = false; });
+  await launcherScene(page, null, false);
 
   stage = 'pause button';
   await tap('pause');
