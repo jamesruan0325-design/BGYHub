@@ -39,12 +39,15 @@ export const CONFIG = {
    *                           after the first takes `pierceFalloff` of what the one before it took
    *   ammoShareMul            scales the share of the reserve an ammo pickup or a supply crate gives
    *                           this gun (default 1, see weaponAmmoShare in mathutil.js)
-   *   adsLookZoom             aimed, a mouse move turns the view less by as much as the sights zoom,
-   *                           so the picture through a strong scope moves as far as it does at the hip
-   *                           (see adsLookScale in mathutil.js; the touch controls cannot aim)
+   *   adsLookZoom             aimed, a mouse move or a finger's drag turns the view less by as much as
+   *                           the sights zoom, so the picture through a strong scope moves as far as it
+   *                           does at the hip (see adsLookScale in mathutil.js)
+   *   hipAutoFireReach        metres: touch auto-fire shoots this gun from the hip only at a zombie this
+   *                           near; through its raised scope it reaches as far as with any other gun
    *   crateWithSupplies       its weapon crate also holds what the wave's supply crate would have: the
-   *                           later guns' crates come after waves that always brought supplies (full
-   *                           reserves, a grenade, a heal), and finding a gun must not cost them
+   *                           later guns' crates come after waves that always brought supplies (each
+   *                           gun's reserve filled, the launcher's only by a drum's worth; a grenade; a
+   *                           heal), and finding a gun must not cost them
    *   shell                   the gun fires an explosive shell instead of a bullet (see below)
    */
   weapons: {
@@ -103,6 +106,13 @@ export const CONFIG = {
       range: 220, falloffStart: 90, falloffEnd: 180, falloffMin: 0.8,
       headshotMul: 2.5, adsFov: 24, adsSpreadMul: 0.02, adsLookZoom: true,
       pierce: 3, pierceFalloff: 0.7,
+      // From the hip its cone is wide, and wider still on the move: touch auto-fire spent rounds out to
+      // 60 m. Measured on the touch build (a walker held ahead, the view on its chest, 150 shots a
+      // distance), a hip shot fired while walking hit it 0.59 of the time at 12 m, 0.50 at 14 m and
+      // 0.33 at 16 m; standing still 0.89 at 15 m and 0.52 at 30 m. On a phone the thumb is on the
+      // stick for most of a fight, so the reach is where a walking hip shot still lands half the time.
+      // Farther off the scope button raises the scope, and the trigger is the thumb's.
+      hipAutoFireReach: 14,
       crateWithSupplies: true,
     },
     // Revolving launcher: its drum has a chamber for each round of the magazine. `damage` is the

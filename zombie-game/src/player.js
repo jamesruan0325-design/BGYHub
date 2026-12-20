@@ -17,7 +17,7 @@ const SLIM_SIZE = 0.9;             // metres; boxes no wider than this (posts, t
 const SLIM_DEFLECT = 0.5;          // share of the speed a slim obstacle blocks that is turned into sliding round it
 const JUMP_BUFFER = 0.12;          // seconds a jump press is remembered before touching down
 
-const SPRINT_MIN_FORWARD = 0.3;    // forward input needed to sprint (no sprinting sideways or backwards)
+export const SPRINT_MIN_FORWARD = 0.3;   // forward input needed to sprint (no sprinting sideways or backwards)
 const SPRINT_MIN_SPEED = 0.5;      // × walkSpeed: slower than this is not "sprinting" (pushing a wall)
 const EXHAUST_RECOVER = 0.2;       // fraction of stamina to win back after running dry
 

@@ -8,6 +8,7 @@ import { STRINGS as COMMON } from '../src/lang/common.js';
 import { STRINGS as HUD } from '../src/lang/hud.js';
 import { STRINGS as GAME } from '../src/lang/game.js';
 import { CONFIG } from '../src/config.js';
+import { weaponAmmoShare } from '../src/mathutil.js';
 
 const CJK = /[\u3000-\u303f\u3400-\u9fff\uff00-\uffef]/;
 const HAN = /\p{Script=Han}/u;
@@ -198,6 +199,26 @@ test('every weapon and every kind of infected has a name in both languages', () 
       const key = `common.${group}.${id}`;
       assert.equal(zh[key], def.name, `${key} (zh) and config.js disagree`);
       assert.ok(typeof en[key] === 'string' && en[key].length > 0, `${key} (en) is missing`);
+    }
+  }
+});
+
+test('the words of an air-drop or a crate claim no fill: a crate leaves a gun with a smaller share short of full', () => {
+  // A supply crate gives each gun weaponAmmoShare(def, 1) (weapons.addAmmo(1) in src/pickups.js), the whole
+  // reserve unless the gun has an ammoShareMul below 1: the launcher gets a drum's worth. What the crate's toast
+  // lists may say that there was ammunition, not that every gun is full.
+  const short = CONFIG.weaponOrder.filter((id) => {
+    const def = CONFIG.weapons[id];
+    return Number.isFinite(def.reserveMax) && weaponAmmoShare(def, 1) < def.reserveMax;
+  });
+  assert.ok(short.length > 0, 'some gun is not filled by a crate');
+  const FILL = { zh: /满/, en: /\b(?:full|fill|refill|max)/i };
+  const tables = stringTables();
+  for (const lang of LANGUAGES) {
+    assert.ok(FILL[lang], `words of a fill in ${lang}`);
+    for (const [key, entry] of Object.entries(tables[lang])) {
+      if (!/^game\.(?:crate|drop)\./.test(key)) continue;
+      for (const text of readings(entry)) assert.doesNotMatch(text, FILL[lang], `${lang} ${key}: "${text}" (${short.join(', ')} not filled)`);
     }
   }
 });

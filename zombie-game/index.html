@@ -482,6 +482,12 @@ input[type="checkbox"]:focus-visible { outline: 2px solid var(--sodium); outline
 .is-touch .keys dt { order: 0; min-width: 5.5em; color: var(--sodium); font-size: var(--fs-small); font-weight: 700; letter-spacing: .12em; }
 .is-touch .keys div { justify-content: flex-start; }
 .is-touch .keys dd { color: var(--bone); white-space: normal; }
+/* Beside the menu (a phone on its side, a tablet) the touch card is no wider than this: it is as wide as its longest
+   sentence asks, and the Chinese auto-fire line took the menu's column from it (at 800x450 the card lay over the
+   settings button). Its sentences wrap instead. English keeps a narrower limit of its own (at the end). */
+@media (min-width: 641px) {
+  .is-touch .manual { max-width: 27rem; }
+}
 
 /* ---------- in-game HUD ---------- */
 .hud, .fx { position: absolute; inset: 0; transition: opacity .3s ease, visibility 0s; }
@@ -851,6 +857,19 @@ input[type="checkbox"]:focus-visible { outline: 2px solid var(--sodium); outline
 .is-touch .scorebox { right: calc(var(--pad) + var(--corner)); }
 /* Four rows of pop-ups end above the buttons on a 360px-high screen; later ones show as the rows move up. */
 .is-touch .pops { width: 7rem; height: 6.2rem; clip-path: inset(-1rem -2rem 0 -9rem); }
+/* With a gun that has a scope in hand the controls add a scope button over the weapon button (src/input.js), 1.32
+   units in from the right edge and 4.5 up from the bottom. On a low screen on its side the pop-ups under the score
+   come down that far: while it is there they keep to two rows, which end above it from 375px of height up. Lower
+   still the two rows move left to clear it, by as much as it reaches past the pause button's column, and a row
+   sliding in is cut off at their edge instead of running onto it. */
+@media (orientation: landscape) and (max-height: 560px) {
+  #app:has(> #touch-root > .tc-layer:not([hidden]) > .tc-scope:not([hidden])) .is-touch .pops { height: 3.1rem; }
+}
+@media (orientation: landscape) and (max-height: 374px) {
+  #app:has(> #touch-root > .tc-layer:not([hidden]) > .tc-scope:not([hidden])) .is-touch .pops {
+    margin-right: calc(var(--u) * 1.32 + .4rem - var(--pad) - var(--corner)); clip-path: inset(-1rem 0 0 -9rem);
+  }
+}
 .is-touch .arsenal { top: var(--pad); bottom: auto; right: calc(var(--pad) + var(--corner) + 9.4rem); flex-direction: column-reverse; gap: .35rem; }
 .is-touch .ammo { min-width: 7.6rem; }
 .is-touch .ammo-mag { font-size: var(--fs-display); }
@@ -1082,6 +1101,11 @@ input[type="checkbox"]:focus-visible { outline: 2px solid var(--sodium); outline
   .is-touch .chip > span { display: inline; }
   .is-touch .unlock, .is-touch .coach { top: auto; bottom: calc(var(--u) * 3.33 + .5rem); left: 0; right: 0; max-width: 94%; margin: 0 auto; }
   .is-touch .unlock { width: max-content; }
+  /* The scope button (with a gun that has a scope in hand) stands at the right end of that row, 1.32 units in from
+     the edge: the two are centred in what it leaves. */
+  #app:has(> #touch-root > .tc-layer:not([hidden]) > .tc-scope:not([hidden])) .is-touch :is(.unlock, .coach) {
+    right: calc(var(--u) * 1.32 + .4rem); max-width: calc(100% - var(--u) * 1.32 - .4rem);
+  }
   .is-touch .announce { top: 16.05rem; }
   .is-touch .toasts { top: 16.05rem; left: 50%; width: 94%; transform: translate(-50%, 0); }
   .is-touch .hud.is-announcing .toasts { width: 94%; transform: translate(-50%, 5.2rem); }
@@ -1303,7 +1327,7 @@ html:lang(en) .name-alt { font: 400 var(--fs-title)/1.15 var(--font-display); fo
   html:lang(en) .menu-main { gap: .9rem; }   /* a lower window sets the column closer than this in both languages */
 }
 
-/* On touch the card says where and what in sentences. Beside the menu it is kept as wide as the Chinese card,
+/* On touch the card says where and what in sentences. Beside the menu it is kept narrower than the Chinese card,
    which leaves the menu its column; the sentences wrap. (A length, not a share of the column: the column is as
    wide as the card asks, and would follow the longest sentence if the card's limit were measured against it.) */
 html:lang(en) .is-touch .keys dt { flex: none; min-width: 6.4em; white-space: nowrap; }

@@ -4,6 +4,7 @@
 import * as THREE from 'three';
 import { adsLookScale, clamp } from './mathutil.js';
 import { localize, onLanguageChange, t } from './i18n.js';
+import { SPRINT_MIN_FORWARD } from './player.js';
 
 // ---- mouse / keyboard -------------------------------------------------------------------------
 const MOUSE_RAD_PER_PX = 0.0022;   // at sensitivity 1
@@ -68,6 +69,10 @@ const KEY_TO_CODE = {
 };
 
 const STYLE_ID = 'touch-controls-style';
+// The scope button's words: what a tap does, under the icon and for a screen reader (keys of the string
+// tables). With the scope up it reads the other way, so the player sees how to lower it.
+const SCOPE_RAISE = { label: 'game.touch.scope', name: 'game.touch.scopeName' };
+const SCOPE_LOWER = { label: 'game.touch.unscope', name: 'game.touch.unscopeName' };
 // The free-cursor hint is two short lines of text: what is the matter (or what would mend it), and how
 // to turn. Where the page leaves it too little width (see its stylesheet) the longer one wraps.
 // These are the keys of the three lines in the string tables.
@@ -134,6 +139,10 @@ const STYLE = `
 .tc-reload{right:calc(var(--tc-sr) + var(--tc-u)*2.27);bottom:calc(var(--tc-sb) + var(--tc-u)*1.46)}
 .tc-grenade{right:calc(var(--tc-sr) + var(--tc-u)*1.46);bottom:calc(var(--tc-sb) + var(--tc-u)*2.27)}
 .tc-swap{right:calc(var(--tc-sr) + var(--tc-u)*.32);bottom:calc(var(--tc-sb) + var(--tc-u)*2.33)}
+.tc-btn[hidden]{display:none}
+.tc-scope{right:calc(var(--tc-sr) + var(--tc-u)*.32);bottom:calc(var(--tc-sb) + var(--tc-u)*3.5)}
+.tc-scope.is-on:not(.is-down){background:rgba(var(--tc-amber),.3);border-color:rgb(var(--tc-amber));
+  box-shadow:0 0 0 3px rgba(var(--tc-amber),.3),0 2px 10px rgba(0,0,0,.4)}
 .tc-pause{top:calc(var(--tc-st) + var(--tc-pause-top,4px));right:calc(var(--tc-sr) + var(--tc-pause-right,4px));
   width:56px;height:56px;background:none;border:0;box-shadow:none}
 .tc-pause i{display:flex;align-items:center;justify-content:center;width:40px;height:40px;box-sizing:border-box;
@@ -162,6 +171,9 @@ const ICONS = {
   reload: '<path d="M19.5 12a7.5 7.5 0 1 1-2.2-5.3"/><path d="M19.8 3.8v4.6h-4.6"/>',
   grenade: '<circle cx="11.5" cy="14.5" r="6.2"/><path d="M9 8.3V5.4h5v2.9M14 5.4h3.4l2 3.4"/>',
   swap: '<path d="M4 8.5h15l-3.6-3.6M20 15.5H5l3.6 3.6"/>',
+  // The scope's own reticle (the HUD's scope view draws it): a wide ring, posts from the rim stopping
+  // short of the middle, a dot. The fire button's sight is a small ring with lines reaching out of it.
+  scope: '<circle cx="12" cy="12" r="9"/><path d="M12 3v4.6M12 16.4V21M3 12h4.6M16.4 12H21"/><circle cx="12" cy="12" r="1.3"/>',
   pause: '<path d="M8.5 5v14M15.5 5v14"/>',
 };
 
@@ -205,7 +217,7 @@ function edgePush(n, zone) {
  * `nearTarget` is written by the owner once per frame: the crosshair is at a zombie (aim friction).
  */
 function createTouchControls(root, raw) {
-  const pad = { moveX: 0, moveY: 0, sprint: false, fire: false, nearTarget: false, setVisible, layout, releaseAll };
+  const pad = { moveX: 0, moveY: 0, sprint: false, fire: false, nearTarget: false, setVisible, layout, releaseAll, showScope };
 
   const layer = document.createElement('div');
   layer.className = 'tc-layer';
@@ -239,8 +251,15 @@ function createTouchControls(root, raw) {
     { role: 'reload', el: addButton('reload', 'game.touch.reload'), id: null },
     { role: 'grenade', el: addButton('grenade', 'game.touch.grenade'), id: null },
     { role: 'swap', el: addButton('swap', 'game.touch.swap', 'game.touch.swapName'), id: null },
+    { role: 'scope', el: addButton('scope', SCOPE_RAISE.label, SCOPE_RAISE.name), id: null },
     { role: 'pause', el: addButton('pause', 'game.touch.pause'), id: null },
   ];
+  // The scope button is there only while a gun with a scope is in hand (showScope).
+  const scopeTap = taps.find((tap) => tap.role === 'scope');
+  const scopeLabel = scopeTap.el.querySelector('span');
+  let scopeShown = false;
+  let scopeOn = false;
+  scopeTap.el.hidden = true;
   localize(layer);
   // The buttons are built once and outlive a change of language: their texts are filled in again.
   onLanguageChange(() => localize(layer));
@@ -309,8 +328,13 @@ function createTouchControls(root, raw) {
     const sprint = deflection >= STICK_SPRINT;
     if (sprint !== pad.sprint) {
       pad.sprint = sprint;
-      stick.classList.toggle('is-sprint', sprint);
+      showSprint();
     }
+  }
+
+  /** The stick's sprint look: pushed to its end, but not while a raised scope keeps the player from running (player.js). */
+  function showSprint() {
+    stick.classList.toggle('is-sprint', pad.sprint && !scopeOn);
   }
 
   function stickEnd() {
@@ -511,6 +535,28 @@ function createTouchControls(root, raw) {
     layer.hidden = !on;
   }
 
+  /**
+   * The scope button: shown or not (a gun with a scope in hand), and whether the scope is up, which
+   * lights it and turns its words round. Touches the page only when one of the two changes.
+   */
+  function showScope(shown, up) {
+    const on = shown && up;
+    if (shown === scopeShown && on === scopeOn) return;
+    if (!shown && scopeTap.id !== null) releaseTap(scopeTap.id);
+    scopeShown = shown;
+    scopeOn = on;
+    showSprint();
+    const el = scopeTap.el;
+    const words = on ? SCOPE_LOWER : SCOPE_RAISE;
+    el.hidden = !shown;
+    el.classList.toggle('is-on', on);
+    // The keys stay on the elements: a change of language fills in the words of the state it is in.
+    el.dataset.i18nLabel = words.name;
+    scopeLabel.dataset.i18n = words.label;
+    el.setAttribute('aria-label', t(words.name));
+    scopeLabel.textContent = t(words.label);
+  }
+
   // passive:false + preventDefault: the page never scrolls, zooms or synthesises mouse clicks.
   const opts = { passive: false };
   layer.addEventListener('touchstart', onStart, opts);
@@ -552,11 +598,11 @@ export function createInput(ctx) {
    * `thumbY` is how far the looking thumb itself went down the glass, in px, and `thumbDown` that
    * a thumb began to steer the view (it came down, or took over from one that lifted). `firePulse`
    * remembers a trigger press until it has been sampled, so a click or tap that is over before the
-   * next frame still fires.
+   * next frame still fires. `scope` is a tap on the touch scope button.
    */
   const raw = {
     lookX: 0, lookY: 0, thumbY: 0, thumbDown: false,
-    jump: false, reload: false, grenade: false, pause: false, firePulse: false,
+    jump: false, reload: false, grenade: false, pause: false, firePulse: false, scope: false,
     switchTo: null, switchDelta: 0,
   };
 
@@ -567,6 +613,12 @@ export function createInput(ctx) {
   let pauseArmed = false;       // false from setEnabled(true) until the first update(): no pause on the resume frame
   let mouseFire = false;
   let mouseAds = false;
+  // Touch: the scope is up. A tap on the scope button raises it and the next one lowers it: the thumbs
+  // are busy looking and moving, so it is not held. Anything that takes the gun out of the aim lowers
+  // it and it stays down (lowerScope): a scope that came back by itself after a reload would zoom in
+  // on a horde that has come closer meanwhile. So does a push of the stick into a run (updateScope).
+  let scopeUp = false;
+  let runPushed = false;        // touch: last frame the stick asked for a run (updateScope)
   let wheelAcc = 0;
   let wheelStepMs = -Infinity;
   let wheelEventMs = -Infinity;
@@ -634,7 +686,7 @@ export function createInput(ctx) {
 
   function clearRaw() {
     raw.lookX = 0; raw.lookY = 0; raw.thumbY = 0; raw.thumbDown = false;
-    raw.jump = false; raw.reload = false; raw.grenade = false; raw.pause = false; raw.firePulse = false;
+    raw.jump = false; raw.reload = false; raw.grenade = false; raw.pause = false; raw.firePulse = false; raw.scope = false;
     raw.switchTo = null; raw.switchDelta = 0;
   }
 
@@ -649,6 +701,7 @@ export function createInput(ctx) {
   function releaseHeld() {
     mouseFire = false;
     mouseAds = false;
+    lowerScope();
     cursorInside = false;
     edgeArmed = false;
     exitHold = 0;
@@ -992,6 +1045,16 @@ export function createInput(ctx) {
   }
 
   /**
+   * How far touch auto-fire shoots with a weapon whose aim help reaches `range`: that far, except with a
+   * gun that has a hip reach (CONFIG hipAutoFireReach) held at the hip, whose wide cone lands well only
+   * that near. Through its raised scope it reaches as far as the aim help.
+   */
+  function autoFireMax(weapon, range) {
+    const reach = weapon && weapon.def ? weapon.def.hipAutoFireReach : 0;
+    return reach > 0 && !ctx.weapons.scoped ? Math.min(range, reach) : range;
+  }
+
+  /**
    * Is any zombie (one still climbing out of the ground too) within `dist` of the player over the
    * ground? A shell fired past the one under the crosshair can still meet it, and its blast reach
    * the shooter.
@@ -1045,6 +1108,9 @@ export function createInput(ctx) {
     // the one under the crosshair, or one the shell could meet on its way.
     const minRange = autoFireMin(weapon);
     let tooNear = nearestWithin(minRange);
+    // A gun fired from the hip only where its cone lands well does not fire unasked at one farther off.
+    const maxRange = autoFireMax(weapon, range);
+    let tooFar = false;
     const hit = zombies.raycast(eye, aim, range);
     if (hit) {
       const dist = hit.dist;              // the result is scratch: read it before the next ray cast
@@ -1053,6 +1119,7 @@ export function createInput(ctx) {
       if (!blocked(aim, dist)) {
         onZombie = true;
         if (dist < minRange) tooNear = true;
+        if (dist > maxRange) tooFar = true;
         // Where the thumb has just steered the pitch to is where the player wants it (see pitchPull).
         if (aimRest > 0) {
           aimHeld = zombie;
@@ -1073,7 +1140,7 @@ export function createInput(ctx) {
         else if (cone > AUTO_FIRE_CONE_WIDE) autoFireSettle = true;
       }
     }
-    if (ctx.settings.autoFire === false || (onZombie && autoFireSettle) || tooNear) autoFireHold = 0;
+    if (ctx.settings.autoFire === false || (onZombie && autoFireSettle) || tooNear || tooFar) autoFireHold = 0;
     else if (onZombie) autoFireHold = AUTO_FIRE_HOLD;
     else if (autoFireHold > 0) autoFireHold -= dt;
 
@@ -1197,6 +1264,7 @@ export function createInput(ctx) {
       // Steering that is more than a sideways sweep is the thumb setting the pitch: the pull keeps out.
       if (steered && Math.abs(raw.lookY) >= AIM_STEER_SLOPE * Math.abs(raw.lookX)) aimRest = AIM_PULL_REST;
       else if (aimRest > 0) aimRest -= dt;
+      updateScope(pad.sprint && pad.moveY > SPRINT_MIN_FORWARD);
       pull = updateAimHelp(dt);
       // Inside the play the thumb still moves the view a little, and where it left the aim with it.
       if (aimHeld && !steered && raw.lookY !== 0) aimHeldY -= raw.lookY * sens * flip * Math.hypot(aim.x, aim.z);
@@ -1227,7 +1295,7 @@ export function createInput(ctx) {
     state.moveY = my;
     state.sprint = sprint;
     state.fire = fire;
-    state.ads = mouseAds;
+    state.ads = mouseAds || scopeUp;
 
     // The edge push is a turn rate that has taken what it wants from the sensitivity setting.
     // The pull is a correction in world terms: neither the sensitivity nor an inverted axis applies.
@@ -1245,6 +1313,37 @@ export function createInput(ctx) {
 
     clearRaw();
     pauseArmed = true;
+  }
+
+  /** Has the gun in hand a scope (src/weapons.js hasScope)? */
+  function scopeInHand() {
+    const weapons = ctx.weapons;
+    return !!weapons && typeof weapons.hasScope === 'function' && weapons.hasScope();
+  }
+
+  /**
+   * Touch, once a frame: a tap on the scope button raises the scope of the gun in hand or lowers it.
+   * The button is there only while that gun has a scope, and the scope never stays up over one that
+   * has none. A dead player raises nothing. `run`: the stick asks for a run (pushed to its end, and
+   * forward enough for player.js to sprint). Pushing it into one lowers the scope: up, the scope would
+   * keep the player to a scoped walk (adsSpeedMul), slower than a runner or a burster, until a thumb
+   * found the button. A tap while the stick stays there raises the scope again, and it then wins over
+   * the run, as the mouse's right button does.
+   */
+  function updateScope(run) {
+    const scoped = scopeInHand();
+    const player = ctx.player;
+    if (run && !runPushed) scopeUp = false;
+    runPushed = run;
+    if (raw.scope && scoped && player && player.alive) scopeUp = !scopeUp;
+    if (!scoped) scopeUp = false;
+    pad.showScope(scoped, scopeUp);
+  }
+
+  /** The scope comes down and stays down until the next tap. Also before the page shows the button again. */
+  function lowerScope() {
+    scopeUp = false;
+    if (pad) pad.showScope(scopeInHand(), false);
   }
 
   /** Share of a mouse or finger move that turns the view with the gun in hand as far into its aim as it is (adsLookScale). */
@@ -1313,6 +1412,14 @@ export function createInput(ctx) {
   events.on('resize', onResize);
   window.addEventListener('resize', onResize);
   events.on('game:start', () => { hintShown = false; });
+  if (pad) {
+    // Whatever takes the gun out of the aim takes the touch scope down: a switch (the gun is put
+    // away), a reload, death. Pausing and the end of the run do too, as every mode change does (setEnabled),
+    // and so does a push of the stick into a run (updateScope).
+    events.on('weapon:switch', lowerScope);
+    events.on('weapon:reload', lowerScope);
+    events.on('player:died', lowerScope);
+  }
   // A hint that is up says the same in the new language, for the rest of its time.
   onLanguageChange(() => { if (hint) hint.textContent = hintText(); });
 

@@ -9,8 +9,11 @@
 //             Space, R, G, 1 to 6, Q), the wheel and the other two mouse buttons, P and Esc to
 //             pause and resume
 //   touch     phone layout: on-screen controls, look drag, move stick, every button (fire, jump,
-//             reload, grenade, weapon, pause), the launcher's safe distance for touch auto-fire and
-//             for the bot, a short fight
+//             reload, grenade, weapon, pause), the scope button (there only with a gun that has a
+//             scope; a tap raises the scope and draws the controls over its mask, the next lowers it,
+//             a switch takes it down, and so does the stick pushed into a run), the launcher's safe
+//             distance for touch auto-fire and for the bot (also with a wall that near and the pack
+//             beyond it), a short fight
 // The bot plays through the game's own input state, so a control counts as checked only where
 // a pass works it with a real key, button, wheel or touch event of its own.
 //
@@ -262,6 +265,32 @@ async function weaponUp(page) {
  * chest of the first unless the test bot aims. Counts the launcher's shots from now on in
  * window.__launcherShots. Without `spots` the scene is taken down: wrappers off, the zombies gone.
  */
+/**
+ * Where the test bot's launcher shell would meet cover: open ground (nothing solid within 1 m) with a wall at least 3 m
+ * wide and high half the launcher's safe distance straight ahead (−z, the way launcherScene faces the player), and open
+ * ground for a pack 5 m beyond that distance. The first such spot of the map ({ x, z, wall: metres to the wall along a
+ * slightly raised aim }), or null.
+ */
+const coverSpot = (page) => page.evaluate(() => {
+  const { ctx } = window.__game;
+  const W = ctx.world;
+  const safe = ctx.config.weapons.launcher.shell.safeDistance;
+  const far = safe + 5;
+  const eyeY = ctx.config.player.eyeHeight;
+  const clear = (x, z, r) => !W.colliders.some((o) => o.solid && o.active && x > o.minX - r && x < o.maxX + r && z > o.minZ - r && z < o.maxZ + r);
+  const inside = (x, z) => x > W.bounds.minX + 2 && x < W.bounds.maxX - 2 && z > W.bounds.minZ + 2 && z < W.bounds.maxZ - 2;
+  for (const c of W.colliders) {
+    if (!c.solid || !c.bullets || !c.active || c.maxY < 3 || c.maxX - c.minX < 3) continue;
+    const x = (c.minX + c.maxX) / 2;
+    const z = c.maxZ + safe / 2;
+    if (!inside(x, z) || !inside(x, z - far - 1) || !clear(x, z, 1)) continue;
+    if (![[0, far], [1.2, far + 0.5], [-1.2, far + 0.5]].every(([side, ahead]) => clear(x + side, z - ahead, 0.6))) continue;
+    const hit = W.raycast({ x, y: eyeY, z }, { x: 0, y: 0.1, z: -0.995 }, safe);
+    if (hit && hit.collider === c) return { x, z, wall: hit.dist };
+  }
+  return null;
+});
+
 const launcherScene = (page, spots, botAims) => page.evaluate(([spots, botAims]) => {
   const { ctx } = window.__game;
   const P = ctx.player;
@@ -378,7 +407,8 @@ const SPINE_WORDING = { title: 'common.title', settings: 'hud.settings.title', p
 const TOUCH_WORDING = [
   ['tc-fire', 'game.touch.fire', 'game.touch.fire'], ['tc-jump', 'game.touch.jump', 'game.touch.jump'],
   ['tc-reload', 'game.touch.reload', 'game.touch.reload'], ['tc-grenade', 'game.touch.grenade', 'game.touch.grenade'],
-  ['tc-swap', 'game.touch.swapName', 'game.touch.swap'], ['tc-pause', 'game.touch.pause', null],
+  ['tc-swap', 'game.touch.swapName', 'game.touch.swap'], ['tc-scope', 'game.touch.scopeName', 'game.touch.scope'],
+  ['tc-pause', 'game.touch.pause', null],
 ];
 // The hint of the free-cursor look where the lock was never held: its two lines.
 const HINT_WORDING = ['game.hint.unlocked', 'game.hint.edges'];
@@ -1253,6 +1283,78 @@ async function mobilePass(page, pass) {
   check('the weapon button takes the next weapon', came === 1 && st.weapon === slots[(slots.indexOf(held) + 1) % slots.length],
     `weapon:switch x${came}, ${held} → ${st.weapon}`);
 
+  // The scope button is there only while a gun with a scope is in hand. A real tap raises the scope, and the
+  // controls are then drawn over its black mask; a second tap lowers it; a switch of guns takes it down, and it
+  // stays down when that gun comes back; a push of the stick into a run takes it down too, and the player runs.
+  // (The switch here is to a gun without a scope, which never keeps it up anyway: test/touch-scope.test.js
+  // switches between two guns that have one.)
+  stage = 'scope button';
+  const takeGun = async (id) => {
+    for (let i = 0; i < slots.length && (await snap(page)).weapon !== id; i++) {
+      await tap('swap');
+      await weaponUp(page);
+    }
+    return (await snap(page)).weapon === id;
+  };
+  const scopeState = () => page.evaluate(() => {
+    const { weapons, input } = window.__game.ctx;
+    const el = document.querySelector('#touch-root .tc-scope');
+    const z = (sel) => Number(getComputedStyle(document.querySelector(sel)).zIndex) || 0;
+    return {
+      aim: weapons.adsAmount, scoped: weapons.scoped === true, ads: input.state.ads === true, lit: !!el && el.classList.contains('is-on'),
+      words: el ? el.textContent.trim() : null, name: el ? el.getAttribute('aria-label') : null, over: z('#touch-root') > z('#hud-root'),
+    };
+  });
+  const guns = await page.evaluate(() => {
+    const { weapons } = window.__game.ctx;
+    return { scoped: weapons.slots.filter((s) => weapons.hasScope(s)).map((s) => s.id), plain: weapons.slots.filter((s) => !weapons.hasScope(s)).map((s) => s.id) };
+  });
+  check('some gun has a scope, and some none', guns.scoped.length > 0 && guns.plain.length > 0, `scope: ${guns.scoped.join(', ')}`);
+  if (guns.scoped.length && guns.plain.length) {
+    const plain = guns.plain.includes((await snap(page)).weapon) ? (await snap(page)).weapon : guns.plain[0];
+    await takeGun(plain);
+    check(`no scope button with the ${plain} in hand`, !(await visible(page, '#touch-root .tc-scope')));
+    const scoped = guns.scoped[0];
+    check(`the ${scoped} comes to hand by the weapon button`, await takeGun(scoped));
+    check(`the scope button is there with the ${scoped} in hand`, await visible(page, '#touch-root .tc-scope'));
+    await tap('scope');
+    await playOn(page, REACT_GAME_S / 2);
+    let sc = await scopeState();
+    check('a tap on the scope button raises the scope', sc.ads && sc.aim > 0 && sc.scoped, `ads ${sc.ads}, aim ${fmt(sc.aim)}, scoped ${sc.scoped}`);
+    check('the raised scope lights the button and turns its words', sc.lit && sc.words === wording(session.lang, 'game.touch.unscope') && sc.name === wording(session.lang, 'game.touch.unscopeName'),
+      `lit ${sc.lit}, ${quote(sc.words)}, aria-label ${quote(sc.name)}`);
+    check('through the scope the controls are drawn over its mask', sc.over);
+    await tap('scope');
+    await playOn(page, REACT_GAME_S / 2);
+    sc = await scopeState();
+    check('a second tap lowers it', !sc.ads && sc.aim === 0 && !sc.scoped && !sc.lit, `ads ${sc.ads}, aim ${fmt(sc.aim)}, scoped ${sc.scoped}`);
+    await tap('scope');
+    await playOn(page, REACT_GAME_S / 2);
+    sc = await scopeState();
+    check('a third tap raises it again', sc.ads && sc.aim > 0 && sc.scoped && sc.lit, `ads ${sc.ads}, aim ${fmt(sc.aim)}, scoped ${sc.scoped}`);
+    await tap('swap');
+    await weaponUp(page);
+    sc = await scopeState();
+    check('a switch of guns lowers it', !sc.ads && sc.aim === 0 && !sc.scoped, `${(await snap(page)).weapon} in hand: ads ${sc.ads}, aim ${fmt(sc.aim)}`);
+    await takeGun(scoped);
+    await playOn(page, REACT_GAME_S / 2);
+    sc = await scopeState();
+    check(`and it is still down when the ${scoped} comes back`, !sc.ads && sc.aim === 0 && !sc.lit, `ads ${sc.ads}, aim ${fmt(sc.aim)}`);
+    if (thumb) {
+      await tap('scope');
+      await playOn(page, REACT_GAME_S / 2);
+      const up = (await scopeState()).ads;
+      await touch('touchStart', thumb.x, thumb.y);
+      for (let i = 1; i <= 4; i++) await touch('touchMove', thumb.x, thumb.y - 25 * i);
+      const went = await walkOver(page, HOLD_GAME_S);
+      sc = await scopeState();
+      await touch('touchEnd');
+      await frames(page);
+      check('the stick pushed into a run lowers it, and the player runs', up && !sc.ads && !sc.scoped && !sc.lit && went.sprinting,
+        `up before ${up}; after the push: ads ${sc.ads}, aim ${fmt(sc.aim)}, sprinting ${went.sprinting}`);
+    }
+  }
+
   // A gun whose blast reaches the shooter is never fired unasked at a zombie that near: touch auto-fire
   // holds, and the test bot neither takes the launcher up there nor fires it; farther off both fire it.
   stage = 'launcher safe distance';
@@ -1278,6 +1380,18 @@ async function mobilePass(page, pass) {
   check(`the test bot does not fire the launcher at a pack ${near.toFixed(1)} m away`, shots === 0, `${shots} shot(s)`);
   shots = await shotsAt(pack(far), true);
   check(`the test bot fires the launcher at a pack ${far} m away`, shots > 0, `${shots} shot(s)`);
+  // The same pack with a wall nearer than the safe distance in between: the shell would go off on the wall.
+  await page.evaluate(() => { window.__game.debug.bot = false; });
+  await launcherScene(page, null, false);
+  const cover = await coverSpot(page);
+  check('the map has a wall to stand before, with open ground beyond it', !!cover);
+  if (cover) {
+    await page.evaluate(([x, z]) => { const P = window.__game.ctx.player; P.pos.x = x; P.pos.z = z; P.vel.set(0, 0, 0); }, [cover.x, cover.z]);
+    shots = await shotsAt(pack(far), true);
+    const pinned = await page.evaluate(() => window.__launcher.pins.filter(([zombie]) => zombie.alive).length);
+    check(`the test bot does not fire the launcher at a pack ${far} m away behind a wall ${cover.wall.toFixed(1)} m ahead`,
+      pinned === 3 && shots === 0, `${shots} shot(s), ${pinned} of 3 in the pack`);
+  }
   await page.evaluate(() => { window.__game.debug.bot = false; });
   await launcherScene(page, null, false);
 

@@ -3,7 +3,8 @@
 // that stands still, a world with at most one wall, zombies that stand where a test puts them and are
 // found by the game's own ray cast, src/zombies.js). What it pins: a sniper round passes through three
 // zombies in a line, each taking pierceDamageMul of the round, and stops at a wall; a launcher shell
-// goes off on a zombie only once armed, near the gun it glances off and goes off on its fuse; the blast
+// goes off on a zombie only once armed, near the gun it glances off and goes off on its fuse; an armed
+// shell that meets the ground or a prop goes off there at once; the blast
 // goes through ctx.explode credited to the launcher, double damage doubles it on zombies and not on
 // the shooter; a launcher fires no bullet; a dry gun never falls back to the launcher; game over
 // clears the shells in the air. Run: npm test
@@ -165,6 +166,32 @@ test('weapons scene: a shell that meets a zombie before it is armed glances off 
   s.run(0.3);
   assert.equal(s.blasts.length, 1, 'the fuse sets it off');
   assert.ok(-s.blasts[0].position.z < W.launcher.shell.armDistance, 'it dropped near the zombie, short of the arming distance');
+});
+
+test('weapons scene: an armed shell that meets the ground goes off there at once, not on a fuse', () => {
+  const s = scene();
+  s.take('launcher');
+  s.run(STEP, { fire: true });
+  // Fired level from 1 m up, the arc comes down about 17 m out a little over half a second later. A shell
+  // that fused there instead would bounce on and go off a whole fuse later.
+  s.run(0.75);
+  assert.equal(s.blasts.length, 1, 'gone off on landing');
+  const b = s.blasts[0];
+  assert.ok(b.position.y < 0.2, `on the ground: ${b.position.y.toFixed(2)} m up`);
+  assert.ok(-b.position.z > W.launcher.shell.armDistance, `armed: ${(-b.position.z).toFixed(1)} m out`);
+  assert.ok(0.5 + W.launcher.shell.fuse > 0.75, 'a shell fused on landing (half a second in at the earliest) would still be on its fuse');
+});
+
+test('weapons scene: an armed shell that meets a prop goes off on it at once', () => {
+  const s = scene();
+  // A box 9 m ahead, as tall as a car, across the line of fire.
+  s.world.colliders.push({ minX: -2, maxX: 2, minY: 0, maxY: 1.6, minZ: -10, maxZ: -9, bullets: true, active: true });
+  s.take('launcher');
+  s.run(STEP, { fire: true });
+  s.run(0.45);
+  assert.equal(s.blasts.length, 1, 'gone off on the prop');
+  const b = s.blasts[0];
+  assert.ok(Math.abs(-b.position.z - 9) < 0.2, `on its face: ${(-b.position.z).toFixed(2)} m out`);
 });
 
 test('weapons scene: double damage doubles a shell on zombies, not on the shooter', () => {

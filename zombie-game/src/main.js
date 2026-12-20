@@ -55,9 +55,12 @@ const BOT_CALM = 14;              // nothing this close: the bot tops up the mag
 const BOT_TOP_UP = 1 / 3;         // …once it is down to this share (not after every shot at a far target).
                                   // The first three guns reload as they always did, when empty: the bot's
                                   // play with them is the measure the later guns are weighed against.
-// The sniper rifle at a brute beyond this. Not at walkers far out: the bot's rifle, aimed at heads, kills
-// them about as soon at 30 m (0.5 s against the bolt's 1.25 s a round), without the slow walk of a raised scope.
-const BOT_SNIPER_BIG = 12;
+// The sniper rifle at a brute beyond this, kept while the brute is no more than BOT_KEEP nearer: in those
+// 4 m (1.9 s at a wave-6 brute's 2.15 m/s) the bolt gets two rounds off, the two head shots such a brute
+// takes, after the switch and the aim (0.5 s). From 12 m the brute was within BOT_NEAR 1.4 s later: one
+// round for two switches. Not at walkers far out: the bot's rifle, aimed at heads, kills them about as
+// soon at 30 m (0.5 s against the bolt's 1.25 s a round), without the slow walk of a raised scope.
+const BOT_SNIPER_BIG = 16;
 const BOT_SNIPER_READY = 0.9;     // the sniper rifle fires only this far into its aim (poor from the hip)
 const BOT_LAUNCHER_MARGIN = 3;    // the launcher is taken up this far beyond its safe distance…
 const BOT_LAUNCHER_MAX = 26;      // …and no farther than this (its arc comes down sooner)…
@@ -66,11 +69,14 @@ const BOT_LAUNCHER_CLUSTER = 0.6; // …this share of the blast radius of it (a 
 const BOT_LAUNCHER_AIM_Y = 0.9;   // metres above a zombie's feet the bot aims a shell at
 const BOT_KEEP = 4;               // metres a held gun's range bounds are widened by (no swapping about a bound)
 // Otherwise the first of these that can shoot. The rifle first: aimed at heads, as the bot aims, it
-// kills sooner than the SMG at any range. The SMG is the gun it turns to close in when the rifle's
-// magazine runs out (BOT_SWAP), as switching is quicker than reloading, and the gun it fights with
-// until the rifle is found.
+// kills sooner than the SMG at any range. So the SMG is the gun it fights with until the rifle is found
+// or when the rifle has run dry, and an empty rifle close in is reloaded, not swapped for the SMG. The
+// swap (quicker than a reload) left the rifle empty: the bot fought on with the SMG, and gave up the
+// rifle's reload whenever it came back to it with a zombie near. Measured in wave 6 from its start,
+// both guns loaded, 96 seeds: with the swap the SMG was in hand 52 % of the time, 13 switches a
+// minute, and the bot died in 35 waves; with these rules (no swap, the sniper rifle's hand-over to
+// this order close in, and BOT_SNIPER_BIG at 16 m) in 18, as with only the first three guns (16).
 const BOT_ORDER = ['rifle', 'smg', 'shotgun', 'pistol', 'sniper'];
-const BOT_SWAP = { rifle: 'smg', smg: 'rifle' };
 const BOT_SWITCH_HOLD = 1.5;      // seconds a choice of gun stands before it is weighed again
 
 // Game-over camera: rises from the death pose into a slow orbit round the place the player fell.
@@ -246,6 +252,142 @@ function loadBest() {
   return { score: toCount(record.score), wave: toCount(record.wave) };
 }
 
+// ---- test bot: its choice of gun ----------------------------------------------------------
+// Pure (exported for test/bot.test.js): `slots` is weapons.slots (indices follow CONFIG.weaponOrder),
+// `cur` the slot in hand, `list` zombies.list, `target` the nearest live zombie and `dist` its distance.
+const BOT_LATER_SLOTS = BOT_LATER_GUNS.map((id) => CONFIG.weaponOrder.indexOf(id)).filter((i) => i >= 0);
+const BOT_LAUNCHER = CONFIG.weapons.launcher;
+const botSlot = (id) => CONFIG.weaponOrder.indexOf(id);
+
+function botCanShoot(slots, i) {
+  const s = slots[i];
+  return !!s && s.unlocked && (s.mag > 0 || s.reserve > 0);
+}
+
+/** Zombies (alive) within `radius` of `z` over the ground, `z` itself included. */
+function botPack(list, z, radius) {
+  let n = 0;
+  for (let i = 0; i < list.length; i++) {
+    const o = list[i];
+    if (!o.alive) continue;
+    const dx = o.pos.x - z.pos.x;
+    const dz = o.pos.z - z.pos.z;
+    if (dx * dx + dz * dz <= radius * radius) n += 1;
+  }
+  return n;
+}
+
+/**
+ * The gun for the nearest zombie `target` at `dist`, once one of the later guns is in the kit:
+ * the launcher at a pack beyond its safe distance; the sniper rifle at a brute some way off;
+ * otherwise the first of BOT_ORDER that can shoot. `held` is the slot chosen now (its range
+ * bounds are widened by BOT_KEEP).
+ */
+function botPick(slots, list, target, dist, held) {
+  const launcher = botSlot('launcher');
+  const sniper = botSlot('sniper');
+  const keep = (i) => (i === held ? BOT_KEEP : 0);
+  if (launcher >= 0 && botCanShoot(slots, launcher)
+      && dist >= BOT_LAUNCHER.shell.safeDistance + BOT_LAUNCHER_MARGIN - keep(launcher) && dist <= BOT_LAUNCHER_MAX + keep(launcher)
+      && botPack(list, target, BOT_LAUNCHER.shell.radius * BOT_LAUNCHER_CLUSTER) >= BOT_LAUNCHER_PACK) return launcher;
+  if (sniper >= 0 && botCanShoot(slots, sniper) && target.type === 'brute' && dist >= BOT_SNIPER_BIG - keep(sniper)) return sniper;
+  return botPrimary(slots);
+}
+
+/** The first gun of BOT_ORDER that can shoot (the pistol always can). */
+function botPrimary(slots) {
+  for (let k = 0; k < BOT_ORDER.length; k++) {
+    const i = botSlot(BOT_ORDER[k]);
+    if (i >= 0 && botCanShoot(slots, i)) return i;
+  }
+  return botSlot('pistol');
+}
+
+/**
+ * Close in, the gun in hand stays while it can fire, and an empty magazine is reloaded, as with the
+ * first rule (-1: no change). The sniper rifle and the launcher give way to the first gun of BOT_ORDER
+ * that can shoot, empty or not: taking up whatever gun had a round left put the bot on a shotgun with
+ * one shell and its 2.2 s reloads, close in, while the rifle lay empty.
+ */
+function botNear(slots, cur) {
+  if (cur.id === 'sniper' || cur.def.shell) return botPrimary(slots);
+  return botCanShoot(slots, slots.indexOf(cur)) ? -1 : botPrimary(slots);
+}
+
+/**
+ * The bot's gun this frame: the slot to switch to, or −1 to keep the one in hand. `mem` carries the
+ * choice from frame to frame ({ choice, hold, later }; `later`: one of the later guns is in the kit).
+ * With none of them the bot keeps its first rule. With one it weighs the choice now and then while
+ * nothing is near (botPick); with a zombie near it keeps firing what is in hand and swaps only when
+ * that cannot fire (botNear).
+ */
+export function botGun(mem, slots, cur, target, dist, list, dt) {
+  let later = false;
+  for (let i = 0; i < BOT_LATER_SLOTS.length; i++) if (slots[BOT_LATER_SLOTS[i]].unlocked) later = true;
+  mem.later = later;
+  if (!later) {
+    // The choice of the later rules means nothing yet, and is forgotten: every run starts here (with
+    // the pistol), so none takes up its first later gun with the last run's choice still standing.
+    mem.choice = -1;
+    mem.hold = 0;
+    // Prefer the highest unlocked weapon that still has ammunition.
+    for (let i = slots.length - 1; i >= 0; i--) {
+      const s = slots[i];
+      if (s.unlocked && (s.mag > 0 || s.reserve > 0)) return cur !== s ? i : -1;
+    }
+    return -1;
+  }
+  mem.hold -= dt;
+  const near = dist < BOT_NEAR;
+  let pick = mem.choice;
+  if (near) {
+    const close = botNear(slots, cur);
+    if (close >= 0) pick = close;
+    else pick = slots.indexOf(cur);
+  } else if (mem.choice < 0 || mem.hold <= 0 || !botCanShoot(slots, mem.choice)) {
+    pick = botPick(slots, list, target, dist, mem.choice);
+  }
+  if (pick !== mem.choice) { mem.choice = pick; mem.hold = BOT_SWITCH_HOLD; }
+  return cur !== slots[mem.choice] ? mem.choice : -1;
+}
+
+/**
+ * A quiet moment (`calm`: no zombie within BOT_CALM) tops up the magazine of a later gun in hand
+ * that is down to BOT_TOP_UP of it. Never one of the first three guns: they reload as on base.
+ */
+export function botTopUp(slots, cur, calm) {
+  return calm && BOT_LATER_SLOTS.indexOf(slots.indexOf(cur)) >= 0
+    && cur.mag <= cur.def.magSize * BOT_TOP_UP && cur.reserve > 0 && !cur.reloading;
+}
+
+/**
+ * With a later gun in the kit, after the choice of gun (botGun): the bot's reload, scope and trigger for
+ * the gun in hand `cur`, written into the input state `st`, whose `fire` already says whether the aim is
+ * on the target. `dist` is the nearest zombie's distance, `ads` how far into its aim the gun is
+ * (weapons.adsAmount), and `cover(d)` says whether something solid lies along the aim nearer than d
+ * (botShellBlocked); it is asked only when a shell would otherwise leave.
+ */
+export function botTrigger(st, mem, slots, cur, dist, ads, cover) {
+  // A quiet moment (nothing within BOT_CALM) tops up a later gun's magazine that is running low.
+  if (botTopUp(slots, cur, dist >= BOT_CALM)) st.reloadPressed = true;
+  // The sniper rifle is fired through its raised scope, once that is nearly up.
+  if (cur.id === 'sniper' && dist >= BOT_NEAR) {
+    st.ads = true;
+    if (ads < BOT_SNIPER_READY) st.fire = false;
+  }
+  // Never a shell at a zombie inside the safe distance, nor with the next gun on its way, nor with
+  // something solid in the way nearer than that: the shell would go off on it.
+  const shell = cur.def.shell;
+  if (shell && (dist < shell.safeDistance || cur !== slots[mem.choice] || cover(shell.safeDistance))) st.fire = false;
+}
+
+/** Is there cover (a prop, a wall, a drum) in `world` from `eye` along `aim` nearer than `dist`? */
+export function botShellBlocked(world, eye, aim, dist) {
+  if (!world || typeof world.raycast !== 'function') return false;
+  const wall = world.raycast(eye, aim, dist);
+  return !!wall && wall.dist < dist;
+}
+
 function boot() {
   const canvas = document.getElementById('game-canvas');
   if (!canvas) { showFatal(TEXT_NO_CANVAS); return; }
@@ -370,8 +512,8 @@ function boot() {
   let warmPending = true;         // shader variants of hidden objects still have to be compiled
 
   function resetRun() {
-    botChoice = -1;
-    botChoiceHold = 0;
+    botMem.choice = -1;
+    botMem.hold = 0;
     state.time = 0;
     state.dying = false;
     deathTimer = 0;
@@ -704,74 +846,8 @@ function boot() {
   const botHead = new THREE.Vector3();
   const botAim = new THREE.Vector3();
   let botGrenadeTimer = 6;
-  let botChoice = -1;             // slot the bot settled on with the later guns, and for how long more
-  let botChoiceHold = 0;
-  const botLater = BOT_LATER_GUNS.map((id) => CONFIG.weaponOrder.indexOf(id)).filter((i) => i >= 0);
-  const botSlot = (id) => CONFIG.weaponOrder.indexOf(id);
-  const LAUNCHER = CONFIG.weapons.launcher;
-
-  function botCanShoot(i) {
-    const s = weapons.slots[i];
-    return !!s && s.unlocked && (s.mag > 0 || s.reserve > 0);
-  }
-
-  /** Zombies (alive) within `radius` of `z` over the ground, `z` itself included. */
-  function botPack(z, radius) {
-    let n = 0;
-    const list = zombies.list;
-    for (let i = 0; i < list.length; i++) {
-      const o = list[i];
-      if (!o.alive) continue;
-      const dx = o.pos.x - z.pos.x;
-      const dz = o.pos.z - z.pos.z;
-      if (dx * dx + dz * dz <= radius * radius) n += 1;
-    }
-    return n;
-  }
-
-  /**
-   * The gun for the nearest zombie `target` at `dist`, once one of the later guns is in the kit:
-   * the launcher at a pack beyond its safe distance; the sniper rifle at a brute some way off;
-   * otherwise the first of BOT_ORDER that can shoot. `held` is the slot chosen now (its range
-   * bounds are widened by BOT_KEEP).
-   */
-  function botPick(target, dist, held) {
-    const launcher = botSlot('launcher');
-    const sniper = botSlot('sniper');
-    const keep = (i) => (i === held ? BOT_KEEP : 0);
-    if (launcher >= 0 && botCanShoot(launcher)
-        && dist >= LAUNCHER.shell.safeDistance + BOT_LAUNCHER_MARGIN - keep(launcher) && dist <= BOT_LAUNCHER_MAX + keep(launcher)
-        && botPack(target, LAUNCHER.shell.radius * BOT_LAUNCHER_CLUSTER) >= BOT_LAUNCHER_PACK) return launcher;
-    if (sniper >= 0 && botCanShoot(sniper) && target.type === 'brute' && dist >= BOT_SNIPER_BIG - keep(sniper)) return sniper;
-    return botPrimary();
-  }
-
-  /** The first gun of BOT_ORDER that can shoot (the pistol always can). */
-  function botPrimary() {
-    for (let k = 0; k < BOT_ORDER.length; k++) {
-      const i = botSlot(BOT_ORDER[k]);
-      if (i >= 0 && botCanShoot(i)) return i;
-    }
-    return botSlot('pistol');
-  }
-
-  /**
-   * Close in, the gun in hand stays while it can fire. When its magazine is out (or it is reloading)
-   * the bot swaps to its partner of BOT_SWAP if that one is loaded; the sniper rifle and the launcher
-   * give way to the first loaded gun of BOT_ORDER. Otherwise it stays and reloads (-1: no change).
-   */
-  function botNear(cur) {
-    const curIndex = weapons.slots.indexOf(cur);
-    const loaded = (i) => i >= 0 && weapons.slots[i].unlocked && weapons.slots[i].mag > 0;
-    if (cur.id === 'sniper' || cur.def.shell) {
-      for (let k = 0; k < BOT_ORDER.length; k++) { const i = botSlot(BOT_ORDER[k]); if (i !== curIndex && loaded(i)) return i; }
-      return botPrimary();
-    }
-    if (cur.mag > 0 && !cur.reloading) return -1;
-    const partner = BOT_SWAP[cur.id] ? botSlot(BOT_SWAP[cur.id]) : -1;
-    if (loaded(partner)) return partner;
-    return botCanShoot(curIndex) ? -1 : botPrimary();
-  }
+  // The gun the bot settled on with the later guns, and for how long more (botGun).
+  const botMem = { choice: -1, hold: 0, later: false };
 
   function runBot(dt) {
     const st = input.state;
@@ -847,55 +923,17 @@ function boot() {
     if (botGrenadeTimer <= 0 && dist > 7 && dist < 18) { st.grenadePressed = true; botGrenadeTimer = 9; }
 
     const slots = weapons.slots;
-    let later = false;
-    for (let i = 0; i < botLater.length; i++) if (slots[botLater[i]].unlocked) later = true;
-    if (!later) {
-      // Prefer the highest unlocked weapon that still has ammunition.
-      for (let i = slots.length - 1; i >= 0; i--) {
-        const s = slots[i];
-        if (s.unlocked && (s.mag > 0 || s.reserve > 0)) {
-          if (weapons.current !== s) st.switchTo = i;
-          break;
-        }
-      }
-      return;
-    }
-
-    // With a later gun: weigh the choice now and then while nothing is near (botPick); with a zombie
-    // near, keep firing what is in hand and swap only when it cannot fire (botNear).
-    botChoiceHold -= dt;
     const cur = weapons.current;
-    const near = dist < BOT_NEAR;
-    let pick = botChoice;
-    if (near) {
-      const close = botNear(cur);
-      if (close >= 0) pick = close;
-      else pick = slots.indexOf(cur);
-    } else if (botChoice < 0 || botChoiceHold <= 0 || !botCanShoot(botChoice)) {
-      pick = botPick(target, dist, botChoice);
-    }
-    if (pick !== botChoice) { botChoice = pick; botChoiceHold = BOT_SWITCH_HOLD; }
-    if (cur !== slots[botChoice]) st.switchTo = botChoice;
-    // A quiet moment tops up a later gun's magazine that is running low.
-    if (bestD2 >= BOT_CALM * BOT_CALM && botLater.indexOf(slots.indexOf(cur)) >= 0
-        && cur.mag <= cur.def.magSize * BOT_TOP_UP && cur.reserve > 0 && !cur.reloading) st.reloadPressed = true;
-    if (cur.id === 'sniper' && dist >= BOT_NEAR) {
-      st.ads = true;
-      if (weapons.adsAmount < BOT_SNIPER_READY) st.fire = false;
-    }
-    // Never a shell at a zombie inside the safe distance, nor with the next gun on its way, nor with
-    // something solid in the way nearer than that: the shell would go off on it.
-    if (cur.def.shell && (dist < cur.def.shell.safeDistance || cur !== slots[botChoice] || botShellBlocked(cur.def.shell.safeDistance))) {
-      st.fire = false;
-    }
+    const pick = botGun(botMem, slots, cur, target, dist, list, dt);
+    if (pick >= 0) st.switchTo = pick;
+    if (!botMem.later) return;
+    botTrigger(st, botMem, slots, cur, dist, weapons.adsAmount, botCover);
   }
 
   /** Is there cover (a prop, a wall, a drum) along the aim from the eye nearer than `dist`? */
-  function botShellBlocked(dist) {
-    if (!world || typeof world.raycast !== 'function') return false;
+  function botCover(dist) {
     player.getAimDirection(botAim);
-    const wall = world.raycast(botEye, botAim, dist);
-    return !!wall && wall.dist < dist;
+    return botShellBlocked(world, botEye, botAim, dist);
   }
 
   // ---- simulation -------------------------------------------------------------------------

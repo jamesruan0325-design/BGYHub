@@ -2333,7 +2333,7 @@ export function createWeapons(ctx) {
     grenades: grenadeCfg.start,
     adsAmount: 0,
     scoped: false,      // the gun's scope is up: the HUD draws the view through it, the model is away
-    reset, update, getSpread, unlock, addAmmo, addGrenades, renderViewModel, getMuzzleWorldPosition,
+    reset, update, getSpread, unlock, addAmmo, addGrenades, renderViewModel, getMuzzleWorldPosition, hasScope,
     // The view-model's own scene and camera: main.js draws them once in its shader warm-up.
     viewScene: view.scene,
     viewCamera: view.camera,
@@ -2343,6 +2343,16 @@ export function createWeapons(ctx) {
   };
 
   function isReady() { return slots[shownIndex] === api.current && raise >= 1; }
+
+  /**
+   * Has the gun in `slot` (the one in hand when none is given) a scope, which aiming looks through
+   * (VIEW_TUNE scope)? The touch controls show their scope button only for such a gun.
+   */
+  function hasScope(slot) {
+    const s = slot || api.current;
+    const tune = s ? VIEW_TUNE[s.id] : null;
+    return !!(tune && tune.scope > 0);
+  }
 
   function cancelReload(slot) {
     slot.reloading = false;

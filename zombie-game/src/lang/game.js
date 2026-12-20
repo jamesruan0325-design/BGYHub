@@ -8,13 +8,18 @@ export const STRINGS = {
     'game.hint.edges': '光标停在画面边缘持续转动',
 
     // Touch buttons: the label under the icon. A screen reader is told the same, except for the
-    // weapon button, whose name says what it does.
+    // weapon button and the scope button, whose names say what they do. The scope button is there
+    // with a gun that has a scope; with the scope up it reads the other way (unscope).
     'game.touch.fire': '开火',
     'game.touch.jump': '跳跃',
     'game.touch.reload': '换弹',
     'game.touch.grenade': '手雷',
     'game.touch.swap': '武器',
     'game.touch.swapName': '切换武器',
+    'game.touch.scope': '开镜',
+    'game.touch.scopeName': '开镜',
+    'game.touch.unscope': '关镜',
+    'game.touch.unscopeName': '关镜',
     'game.touch.pause': '暂停',
 
     // Loot the player walked into and could not use.
@@ -29,13 +34,14 @@ export const STRINGS = {
     'game.loot.double': '双倍伤害',
     'game.loot.infinite': '无限弹药',
 
-    // Crates: dropped, opened. A supply crate lists what it gave, each part after a separator.
+    // Crates: dropped, opened. A supply crate lists what it gave, each part after a separator. The ammo
+    // part only says that there was ammunition: most guns are filled up, the grenade launcher is given 4.
     'game.drop.weapon': '武器空投：{name}',
     'game.drop.supply': '补给已空投',
     'game.crate.weapon': '获得 {name}',
     'game.crate.supply': '补给箱',
     'game.crate.separator': ' · ',
-    'game.crate.ammo': '弹药补满',
+    'game.crate.ammo': '弹药',
     'game.crate.grenade': '手雷 +1',
     'game.crate.health': '生命 +{n}',
 
@@ -58,6 +64,10 @@ export const STRINGS = {
     'game.touch.grenade': 'Grenade',
     'game.touch.swap': 'Weapon',
     'game.touch.swapName': 'Switch weapon',
+    'game.touch.scope': 'Scope',
+    'game.touch.scopeName': 'Raise scope',
+    'game.touch.unscope': 'Unscope',
+    'game.touch.unscopeName': 'Lower scope',
     'game.touch.pause': 'Pause',
 
     'game.full.ammo': 'Reserve full',
