@@ -15,6 +15,8 @@ import { createPlayer } from './player.js';
 import { createWeapons } from './weapons.js';
 import { createZombies } from './zombies.js';
 import { createBarrels } from './barrels.js';
+import { createGames } from './games.js';
+import { createCampaign } from './campaign/index.js';
 import { createPickups } from './pickups.js';
 import { createEffects } from './effects.js';
 import { createAudio } from './audio.js';
@@ -433,6 +435,12 @@ function boot() {
     i18n: { getLanguage, setLanguage, t, LANGUAGES },
     /** mode: 'menu' | 'playing' | 'paused' | 'gameover'. time: seconds of play in this run. */
     state: { mode: 'menu', time: 0, dying: false },
+    /**
+     * Which game is on: 'wave' | 'campaign'. `campaign` is the second game once one is registered,
+     * `arena` the wave game's own world, nav and barrels: all three are set by createGames() below.
+     * world, nav and barrels further down are those of the game that is on.
+     */
+    game: 'wave', campaign: null, arena: null,
     /** renderEvery: draw only every Nth frame (tests fast-forward without paying for pixels). */
     debug: { god: false, timeScale: 1, bot: false, noSpawn: false, renderEvery: 1 },
     score: createScore(CONFIG.score),
@@ -462,7 +470,13 @@ function boot() {
   ctx.audio = createAudio(ctx);
   ctx.hud = createHud(ctx);
 
-  const { input, world, nav, director, player, weapons, zombies, barrels, pickups, effects, audio, hud, score, state } = ctx;
+  // The world, the path field and the drums belong to the game that is on (src/games.js), so they
+  // are not taken out of the context here: every use below reads ctx.world, ctx.nav, ctx.barrels.
+  const { input, director, player, weapons, zombies, pickups, effects, audio, hud, score, state } = ctx;
+  const games = createGames(ctx);
+  const arena = games.arena;
+  // A build that holds the campaign registers it on the next line, and nowhere else.
+  games.register(createCampaign(ctx));
 
   // ---- shared combat helper ---------------------------------------------------------------
   const tmpV = new THREE.Vector3();
@@ -472,9 +486,9 @@ function boot() {
 
   /** True when the world shelters the player from a blast at `centre` (see mathutil.blastSheltered). */
   function playerSheltered(centre) {
-    const fromY = blastCoverHeight(world, centre.x, centre.y, centre.z, blastFrom, blastRay);
+    const fromY = blastCoverHeight(ctx.world, centre.x, centre.y, centre.z, blastFrom, blastRay);
     player.getEyePosition(tmpV);
-    return blastSheltered(world, centre.x, fromY, centre.z, tmpV.x, tmpV.z, player.radius,
+    return blastSheltered(ctx.world, centre.x, fromY, centre.z, tmpV.x, tmpV.z, player.radius,
       tmpV.y - CONFIG.player.eyeHeight * 0.5, tmpV.y, blastFrom, blastRay);
   }
 
@@ -493,7 +507,7 @@ function boot() {
     const zombieDamage = opts.zombieDamage ?? opts.damage;
     const playerDamage = opts.playerDamage ?? opts.damage;
     zombies.damageRadius(pos, radius, zombieDamage, { source: 'explosion', weaponId: opts.weaponId || opts.source });
-    barrels.damageRadius(pos, radius, opts.damage);
+    ctx.barrels.damageRadius(pos, radius, opts.damage);
     if (player.alive && playerDamage > 0) {
       player.getEyePosition(tmpV);
       tmpV.y -= CONFIG.player.eyeHeight * 0.5;   // measure to the body centre
@@ -522,12 +536,23 @@ function boot() {
     score.reset();
     effects.reset();
     zombies.reset();
-    barrels.reset();
+    ctx.barrels.reset();
     pickups.reset();
     player.reset();
     weapons.reset();
-    director.start();
-    nav.updateTarget(player.pos.x, player.pos.z);
+    // The wave game's own start. A campaign run starts in its enter(), which startRun() calls next.
+    if (ctx.game === 'wave') {
+      director.start();
+      ctx.nav.updateTarget(player.pos.x, player.pos.z);
+    }
+  }
+
+  /**
+   * Show the place of `game` ('wave' | 'campaign') and put its world, path field and drums into
+   * the context (src/games.js). Asking for the game that is on changes nothing.
+   */
+  function enterGame(game) {
+    games.enter(game);
   }
 
   function setMode(mode) {
@@ -545,19 +570,29 @@ function boot() {
 
   function showTitle() {
     bankRun();
+    enterGame('wave');            // the title is the arena's
     resetRun();
     setMode('menu');
     input.exitLock();
     hud.showScreen('title', { best });
   }
 
-  /** Must run inside a user gesture (menu click): it unlocks audio and requests pointer lock. */
-  function startRun() {
+  /**
+   * Must run inside a user gesture (menu click): it unlocks audio and requests pointer lock.
+   * @param {{game?: 'wave'|'campaign'}} [payload]  which game to start: the wave game when it names
+   *   none. A campaign gets the whole payload in its enter(). A game this build cannot play is
+   *   refused before anything is touched (games.wanted writes the one warning).
+   */
+  function startRun(payload) {
+    const game = games.wanted(payload);
+    if (game === null) return;
     if (halted || pictureLost()) return;
     bankRun();
     audio.unlock();
     input.requestLock();
+    enterGame(game);
     resetRun();
+    if (game === 'campaign') ctx.campaign.enter(payload);
     setMode('playing');
     hud.showScreen(null);
     events.emit('game:start', {});
@@ -599,8 +634,12 @@ function boot() {
     };
   }
 
-  /** Fold a run's result into the stored record and into the stats that report it. */
+  /**
+   * Fold a run's result into the stored record and into the stats that report it. The record is
+   * the wave game's: a campaign run never reaches the storage key behind it.
+   */
   function commitBest(stats) {
+    if (ctx.game !== 'wave') return;
     if (stats.score > best.score) {
       stats.isNewBest = true;
       best = { score: stats.score, wave: Math.max(stats.wave, best.wave) };
@@ -619,10 +658,13 @@ function boot() {
    * (game over has banked its own).
    */
   function bankRun() {
+    if (ctx.game !== 'wave') return;
     if (state.mode === 'playing' || state.mode === 'paused') commitBest(buildStats());
   }
 
+  /** The end of a wave run. A campaign ends its runs itself, with screens of its own. */
   function gameOver() {
+    if (ctx.game !== 'wave') return;
     const stats = buildStats();
     commitBest(stats);
     state.dying = false;
@@ -633,9 +675,30 @@ function boot() {
     events.emit('game:over', { stats });
   }
 
+  /**
+   * The end of a campaign run, finished or failed: the campaign calls this (ctx.endRun) with
+   * {chapter, done, failed, time, metres, progress, downs, retries, checkpoint}. After a failure the
+   * view goes round the place as after a wave run; a chapter that was finished is looked at from
+   * the place its screens name (CONFIG.campaign.screens.endView), since it ends indoors behind a
+   * shutter, where a view round the player is a view of walls. The screen is the campaign's own,
+   * and nothing is stored here: the record is the wave game's.
+   * 'game:over' is not sent, since its listeners speak of a death; 'campaign:end' is.
+   */
+  function endCampaignRun(result) {
+    if (ctx.game !== 'campaign' || state.mode !== 'playing') return;
+    state.dying = false;
+    setMode('gameover');
+    input.exitLock();
+    startOverCamera();
+    if (result && result.done) endView = CONFIG.campaign.screens.endView[result.chapter] || null;
+    hud.showScreen('chapterend', result);
+    events.emit('campaign:end', result);
+  }
+  ctx.endRun = endCampaignRun;
+
   // ---- event wiring -----------------------------------------------------------------------
   events.on('ui:start', startRun);
-  events.on('ui:restart', startRun);
+  events.on('ui:restart', () => startRun({ game: ctx.game }));      // the same game again
   events.on('ui:resume', resume);
   events.on('ui:quit', showTitle);
 
@@ -667,7 +730,10 @@ function boot() {
   // A launcher shell is fired as a shot and only counts as a hit when its blast reaches a zombie.
   events.on('weapon:hit', () => { score.stats.hits += 1; });
 
+  // The score, the flawless wave and the slow death are the wave game's: the three listeners below
+  // leave a campaign run alone (it keeps no score, and going down is not dying there).
   events.on('zombie:killed', ({ zombie, type, headshot, source }) => {
+    if (ctx.game !== 'wave') return;
     const def = CONFIG.zombies[type] || (zombie && zombie.def);
     const r = score.onKill({ type, baseScore: def ? def.score : 100, headshot, source, time: state.time });
     events.emit('score:add', {
@@ -676,11 +742,13 @@ function boot() {
   });
 
   events.on('player:hurt', ({ amount }) => {
+    if (ctx.game !== 'wave') return;
     score.stats.damageTaken += amount;
     waveFlawless = false;
   });
 
   events.on('player:died', () => {
+    if (ctx.game !== 'wave') return;
     if (state.mode !== 'playing' || state.dying) return;
     state.dying = true;
     deathTimer = DEATH_SLOWMO_TIME;
@@ -697,6 +765,9 @@ function boot() {
     events.emit('quality:change', { quality: ctx.quality });
   }
 
+  // A setting is the player's, whichever game is on: one that is changed in the pause menu of a campaign run is
+  // stored at once, as in a wave run, and with the same bytes. A campaign run stores nothing else under this key
+  // and nothing under 'best'.
   events.on('ui:setting', ({ key, value }) => {
     if (!(key in CONFIG.settingsDefaults)) return;
     settings[key] = value;
@@ -933,7 +1004,7 @@ function boot() {
   /** Is there cover (a prop, a wall, a drum) along the aim from the eye nearer than `dist`? */
   function botCover(dist) {
     player.getAimDirection(botAim);
-    return botShellBlocked(world, botEye, botAim, dist);
+    return botShellBlocked(ctx.world, botEye, botAim, dist);
   }
 
   // ---- simulation -------------------------------------------------------------------------
@@ -947,9 +1018,9 @@ function boot() {
     // The nav grid does not know the drums, so a cell it offers may have one standing in it, and
     // a zombie would climb out of the ground through the drum.
     for (let tries = 0; tries < SPAWN_PICK_TRIES; tries++) {
-      const p = nav.pickSpawn(player.pos.x, player.pos.z, spawnPick);
+      const p = ctx.nav.pickSpawn(player.pos.x, player.pos.z, spawnPick);
       if (!p) return false;
-      if (!barrels.overlaps(p.x, p.z, radius)) return !!zombies.spawn(type, p.x, p.z, director.modifiers);
+      if (!ctx.barrels.overlaps(p.x, p.z, radius)) return !!zombies.spawn(type, p.x, p.z, director.modifiers);
     }
     return false;
   }
@@ -960,33 +1031,40 @@ function boot() {
     player.update(dt);
     weapons.update(dt);            // also while dying: grenades already in flight still go off
 
-    navTimer -= dt;
-    if (navTimer <= 0) {
-      navTimer = NAV_RETARGET_INTERVAL;
-      nav.updateTarget(player.pos.x, player.pos.z);
-    }
+    // Who comes, and when: the wave game's director in the arena, or the campaign's own step.
+    // What goes before (the player, the guns) and after (the horde, the drums, the loot, the
+    // score's clock) is the same in both.
+    if (ctx.game === 'wave') {
+      navTimer -= dt;
+      if (navTimer <= 0) {
+        navTimer = NAV_RETARGET_INTERVAL;
+        ctx.nav.updateTarget(player.pos.x, player.pos.z);
+      }
 
-    if (!ctx.debug.noSpawn && player.alive) {
-      const res = director.update(dt, zombies.count, ctx.quality.maxZombies);
-      if (res.countdown != null) events.emit('wave:countdown', { wave: director.wave + 1, seconds: res.countdown });
-      if (res.started) {
-        waveFlawless = true;
-        events.emit('wave:start', res.started);
+      if (!ctx.debug.noSpawn && player.alive) {
+        const res = director.update(dt, zombies.count, ctx.quality.maxZombies);
+        if (res.countdown != null) events.emit('wave:countdown', { wave: director.wave + 1, seconds: res.countdown });
+        if (res.started) {
+          waveFlawless = true;
+          events.emit('wave:start', res.started);
+        }
+        for (let i = 0; i < res.spawns.length; i++) {
+          if (!spawnFromDirector(res.spawns[i])) director.requeue(res.spawns[i]);
+        }
+        if (res.cleared) {
+          const { bonus } = score.onWaveClear(res.cleared.wave, waveFlawless);
+          events.emit('score:add', {
+            amount: bonus, reason: waveFlawless ? 'flawless' : 'wave', combo: score.combo, multiplier: score.multiplier, total: score.score,
+          });
+          events.emit('wave:clear', { ...res.cleared, bonus, flawless: waveFlawless });
+        }
       }
-      for (let i = 0; i < res.spawns.length; i++) {
-        if (!spawnFromDirector(res.spawns[i])) director.requeue(res.spawns[i]);
-      }
-      if (res.cleared) {
-        const { bonus } = score.onWaveClear(res.cleared.wave, waveFlawless);
-        events.emit('score:add', {
-          amount: bonus, reason: waveFlawless ? 'flawless' : 'wave', combo: score.combo, multiplier: score.multiplier, total: score.score,
-        });
-        events.emit('wave:clear', { ...res.cleared, bonus, flawless: waveFlawless });
-      }
+    } else {
+      ctx.campaign.step(dt);
     }
 
     zombies.update(dt);
-    barrels.update(dt);
+    ctx.barrels.update(dt);
     pickups.update(dt);
 
     const ended = score.update(state.time);
@@ -996,7 +1074,7 @@ function boot() {
   let titleAngle = 0;
   function stepTitleCamera(dt) {
     titleAngle += dt * 0.045;
-    const shot = world.titleShot || { radius: 27, height: 8.5, lookY: 1.2 };
+    const shot = ctx.world.titleShot || { radius: 27, height: 8.5, lookY: 1.2 };
     camera.position.set(Math.cos(titleAngle) * shot.radius, shot.height, Math.sin(titleAngle) * shot.radius);
     camera.lookAt(0, shot.lookY, 0);
     if (camera.fov !== CONFIG.player.fov) { camera.fov = CONFIG.player.fov; camera.updateProjectionMatrix(); }
@@ -1016,6 +1094,7 @@ function boot() {
   let overSpin = 0;               // rad/s, eased toward that heading
   let overGoal = 0;
   let overDist = 0;
+  let endView = null;             // the fixed view of a finished chapter, or null: the orbit round the player
 
   /**
    * How far a camera can travel from `from` along `dir` (at most `max`) and still be
@@ -1023,7 +1102,7 @@ function boot() {
    * `from` itself counts with the gap it has, or the camera could not leave at all.
    */
   function overCast(from, dir, max) {
-    const list = world.colliders;
+    const list = ctx.world.colliders;
     let reach = max;
     for (let i = 0; i < list.length; i++) {
       const c = list[i];
@@ -1064,6 +1143,7 @@ function boot() {
   }
 
   function startOverCamera() {
+    endView = null;
     overTime = 0;
     overTurn = 1;
     overSpin = 0;
@@ -1079,7 +1159,27 @@ function boot() {
     overGoal = overDist = overRoom(overAngle);
   }
 
+  /**
+   * The view over a chapter that was finished: from `eye` at `look`, both [x, y, z] in the chapter,
+   * swaying `sway` metres to either side once in `period` seconds. It is cut to, not flown to: the
+   * way there from the player's eyes would lead through a wall.
+   */
+  function stepEndView(realDt) {
+    const v = endView;
+    overTime += realDt;
+    const dx = v.look[0] - v.eye[0];
+    const dz = v.look[2] - v.eye[2];
+    const flat = Math.hypot(dx, dz) || 1;
+    const off = Math.sin(overTime * Math.PI * 2 / v.period) * v.sway;
+    // Aside: square to the line of sight, on the ground's plane.
+    camera.position.set(v.eye[0] - (dz / flat) * off, v.eye[1], v.eye[2] + (dx / flat) * off);
+    camera.lookAt(v.look[0], v.look[1], v.look[2]);
+    const fov = v.fov || CONFIG.player.fov;
+    if (camera.fov !== fov) { camera.fov = fov; camera.updateProjectionMatrix(); }
+  }
+
   function stepOverCamera(realDt) {
+    if (endView) { stepEndView(realDt); return; }
     overTime += realDt;
     overPivot.set(player.pos.x, OVER_PIVOT_HEIGHT, player.pos.z);
     // Beside a wall or a vehicle a full circle would spend half its time pressed against it, looking
@@ -1261,7 +1361,11 @@ function boot() {
           if (state.dying) deathTimer -= realDt;
           for (let s = 0; s < steps && state.mode === 'playing'; s++) {
             if (s > 0) input.endFrame();          // one-shot presses count once per frame
-            if (ctx.debug.bot) runBot(stepDt);
+            if (ctx.debug.bot) {
+              // The bot of the game that is on: a campaign brings its own, if it has one.
+              if (ctx.game === 'wave') runBot(stepDt);
+              else if (typeof ctx.campaign.bot === 'function') ctx.campaign.bot(stepDt);
+            }
             let d = stepDt;
             if (state.dying) d *= 0.35;
             stepPlaying(d);
@@ -1283,7 +1387,10 @@ function boot() {
     }
 
     try {
-      world.update(dt);
+      // The sky and the dust are the arena's in either game (hidden, it updates nothing else);
+      // a campaign's level is a world of its own beside it.
+      arena.world.update(dt);
+      if (ctx.world !== arena.world) ctx.world.update(dt);
       effects.update(dt);
       audio.update(dt);
       hud.update(dt);
@@ -1333,6 +1440,9 @@ function boot() {
   // Hooks for automated tests and debugging from the console. `i18n` is ctx.i18n: getLanguage(),
   // setLanguage('zh' | 'en') switches the interface while the game runs, t(key, params) is the
   // string for a key in the language in use, LANGUAGES lists what can be asked for.
+  // `start(payload)` starts a run: the wave game with no payload or { game: 'wave' }, the campaign
+  // with { game: 'campaign' } in a build that holds one (in one that does not, nothing happens but
+  // a console warning). `campaign` is there only in such a build: see the end of this block.
   window.__game = {
     ctx,
     i18n: ctx.i18n,
@@ -1344,6 +1454,7 @@ function boot() {
     /** Compact snapshot used by the smoke test. */
     snapshot() {
       return {
+        game: ctx.game,
         mode: state.mode, time: state.time, wave: director.wave, phase: director.phase,
         zombies: zombies.count, remaining: director.remaining, score: score.score,
         health: player.health, alive: player.alive,
@@ -1354,6 +1465,7 @@ function boot() {
       };
     },
   };
+  if (ctx.campaign) window.__game.campaign = ctx.campaign;
 }
 
 function safeBoot() {

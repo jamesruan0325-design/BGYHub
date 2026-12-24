@@ -67,6 +67,7 @@ const DEATH_EYE_HEIGHT = 0.3;      // far enough above the ground for the rolled
 const DEATH_ROLL = 1.25;           // radians
 const DEATH_PITCH = 0.1;
 const DEATH_SIDE = 0.12;           // metres the head ends up toward the side it fell to
+const DOWN_EYE_RATE = 7;           // 1/s; how fast the eye sinks when a mode puts the body down, and comes back up
 
 const DEG2RAD = Math.PI / 180;
 const DEFAULT_START = { x: 0, z: 0, yaw: 0 };
@@ -108,6 +109,28 @@ export function createPlayer(ctx) {
     /** 0..1 smoothed horizontal speed / walk speed. */
     moveAmount: 0,
     touchingZombie: false,
+    // ---- what a game mode may set (the wave game leaves all four as they are) ----
+    /** Regeneration never lifts health above this. reset() does not touch it: who sets it puts it back. */
+    regenCap: cfg.regenCap,
+    /**
+     * null, or a function (cut, sourcePos, kind): then health never falls below 1. A blow that would
+     * take it lower stops there and the function is called with the damage that was cut off, every
+     * time, also for each further blow at 1 health. The player does not die and player:died is not
+     * emitted; what being down means is the mode's business.
+     */
+    floor: null,
+    /**
+     * Down: alive, but on the ground. The mode sets and clears it; reset() clears it. While it is
+     * set the body moves at crawlSpeed at most, does not sprint or jump, and health does not regenerate.
+     */
+    downed: false,
+    /** Metres a second a downed body can crawl. */
+    crawlSpeed: 0,
+    /**
+     * Metres above the ground of the eye of a downed body: the view, and where its shots start.
+     * 0 (the wave game's value) leaves the eye where it is. reset() does not touch it.
+     */
+    downEye: 0,
     reset, update, damage, heal, knockback, addViewKick, addTrauma, getEyePosition, getAimDirection,
   };
 
@@ -142,6 +165,7 @@ export function createPlayer(ctx) {
 
   let deathTime = 0;
   let deathSide = 1;        // +1: the body falls to its left, -1: to its right
+  let low = 0;              // 0 on its feet … 1 down on the ground (only a mode that sets `downed` moves it)
 
   let baseFov = cfg.fov;    // resting vertical field of view for the current aspect ratio
   let baseFovAspect = 0;    // the aspect ratio it was worked out for
@@ -172,6 +196,7 @@ export function createPlayer(ctx) {
     player.sprinting = false;
     player.moveAmount = 0;
     player.touchingZombie = false;
+    player.downed = false;
 
     sinceHurt = 0; invuln = 0; staminaIdle = 0; exhausted = false; wantSprint = false;
     jumpBuffer = 0; contactTimer = 0; shoveTimer = 0;
@@ -180,6 +205,7 @@ export function createPlayer(ctx) {
     bobPhase = 0; stepIndex = 0; bobWeight = 0; restTime = 0; dipPos = 0; dipVel = 0;
     strafeRoll = 0; sprintBlend = 0;
     deathTime = 0; deathSide = 1;
+    low = 0;
     placeCamera();
   }
 
@@ -219,7 +245,9 @@ export function createPlayer(ctx) {
       if (invuln > 0) return 0;
       invuln = cfg.hurtInvuln;
     }
-    const dealt = Math.min(amount, player.health);
+    // With a floor the blow stops at 1 health (see `floor` above); without one it takes what there is.
+    const floored = typeof player.floor === 'function';
+    const dealt = Math.min(amount, floored ? Math.max(0, player.health - 1) : player.health);
     player.health -= dealt;
     sinceHurt = 0;
     const died = player.health <= 0;
@@ -240,6 +268,7 @@ export function createPlayer(ctx) {
     events.emit('player:hurt', hurtPayload);
     hurtPayload.sourcePos = null;       // do not keep a caller's scratch vector alive
     if (died) events.emit('player:died', NO_PAYLOAD);
+    else if (floored && amount > dealt) player.floor(amount - dealt, sourcePos || null, kind);
     return dealt;
   }
 
@@ -287,7 +316,12 @@ export function createPlayer(ctx) {
 
   /** Eye position without head bob (stable origin for shots and distance checks). */
   function getEyePosition(out) {
-    return out.set(player.pos.x, player.pos.y + cfg.eyeHeight, player.pos.z);
+    return out.set(player.pos.x, player.pos.y + eyeHeight(), player.pos.z);
+  }
+
+  /** How high the eye is above the feet now: the body's own height, or less for one that is down. */
+  function eyeHeight() {
+    return low > 0 ? lerp(cfg.eyeHeight, player.downEye, low) : cfg.eyeHeight;
   }
 
   /** Unit forward of the view: aim plus the current recoil kick, without screen shake. */
@@ -336,6 +370,11 @@ export function createPlayer(ctx) {
     wantSprint = !!st.sprint && !st.ads && iy > SPRINT_MIN_FORWARD && !exhausted && player.stamina > 0;
     let maxSpeed = (wantSprint ? cfg.sprintSpeed : cfg.walkSpeed) * lerp(1, cfg.adsSpeedMul, ads);
     if (player.touchingZombie) maxSpeed *= cfg.contactSlow;
+    if (player.downed) {
+      // Down, the body crawls: at the mode's speed and no faster, whatever the keys ask for.
+      wantSprint = false;
+      maxSpeed = Math.min(maxSpeed, player.crawlSpeed > 0 ? player.crawlSpeed : 0);
+    }
 
     // World-space wish velocity: forward is (-sin yaw, -cos yaw), right is (cos yaw, -sin yaw).
     const sin = Math.sin(player.yaw);
@@ -351,7 +390,7 @@ export function createPlayer(ctx) {
       approachVelocity(wishX, wishZ, cfg.accel * cfg.airControl * grip * dt);
     }
 
-    if (st.jumpPressed) jumpBuffer = JUMP_BUFFER;
+    if (st.jumpPressed && !player.downed) jumpBuffer = JUMP_BUFFER;
     if (jumpBuffer > 0 && player.onGround) {
       jumpBuffer = 0;
       player.vel.y = cfg.jumpSpeed;
@@ -575,8 +614,9 @@ export function createPlayer(ctx) {
   }
 
   function regenerate(dt) {
-    if (sinceHurt < cfg.regenDelay || player.health >= cfg.regenCap) return;
-    player.health = Math.min(cfg.regenCap, player.health + cfg.regenRate * dt);
+    if (player.downed) return;
+    if (sinceHurt < cfg.regenDelay || player.health >= player.regenCap) return;
+    player.health = Math.min(player.regenCap, player.health + cfg.regenRate * dt);
   }
 
   /** Everything that only shapes the view: stride, bob, lean, recoil settle, shake decay, dip spring. */
@@ -642,6 +682,13 @@ export function createPlayer(ctx) {
     trauma = Math.max(0, trauma - TRAUMA_DECAY * dt);
     shakeClock += dt * SHAKE_SPEED;
 
+    // Down, the eye sinks to the ground, and it comes back up on standing. Nothing here runs for
+    // a body that was never put down.
+    if (player.downed || low > 0) {
+      low = damp(low, player.downed && player.downEye > 0 ? 1 : 0, DOWN_EYE_RATE, dt);
+      if (!player.downed && low < 0.002) low = 0;
+    }
+
     // Landing dip: exact step of a critically damped spring (stable at any dt).
     const w = LAND_DIP_STIFFNESS;
     const decay = Math.exp(-w * dt);
@@ -681,7 +728,7 @@ export function createPlayer(ctx) {
     let pitch = player.pitch + kickPitch + shake * SHAKE_PITCH * wobble(shakeClock, 0);
     const yaw = player.yaw - kickYaw + shake * SHAKE_YAW * wobble(shakeClock, 1);
     let roll = strafeRoll + shake * SHAKE_ROLL * wobble(shakeClock, 2);
-    let eyeY = pos.y + cfg.eyeHeight;
+    let eyeY = pos.y + eyeHeight();
     let side = 0;   // metres along the body's right vector
 
     if (player.alive) {
@@ -695,7 +742,7 @@ export function createPlayer(ctx) {
       const thud = sinceImpact > 0 ? 0.05 * Math.exp(-7 * sinceImpact) * Math.abs(Math.sin(13 * sinceImpact)) : 0;
       const t = clamp01(deathTime / DEATH_ROLL_TIME);
       const tilt = t * t * (3 - 2 * t);
-      eyeY = pos.y + lerp(cfg.eyeHeight, DEATH_EYE_HEIGHT, fall * fall) + thud;
+      eyeY = pos.y + lerp(eyeHeight(), DEATH_EYE_HEIGHT, fall * fall) + thud;
       pitch = lerp(pitch, DEATH_PITCH, tilt);
       roll += deathSide * DEATH_ROLL * tilt;
       side = -deathSide * DEATH_SIDE * tilt;
@@ -726,7 +773,7 @@ export function createPlayer(ctx) {
   // ---- trauma sources -------------------------------------------------------------------------
 
   function distanceToEye(p) {
-    return Math.hypot(p.x - player.pos.x, p.y - (player.pos.y + cfg.eyeHeight), p.z - player.pos.z);
+    return Math.hypot(p.x - player.pos.x, p.y - (player.pos.y + eyeHeight()), p.z - player.pos.z);
   }
 
   events.on('explosion', (e) => {

@@ -48,11 +48,18 @@ const AIM_THUMB_PLAY = 0.45;       // px up and down from where a thumb comes do
                                    // twice this: still under one pixel, so a move of a whole one always counts
 const AIM_STILL = 0.001;           // the view has not moved up or down while its aim direction's y stays within this
 const AIM_AWAY_MAX = 1;            // seconds the pull waits for a zombie that swayed away from where the thumb aimed
+const HOLD_SLACK = 1.25;           // a held button is let go when the finger is this many of its radii from its middle
 const MOUSE_ID = 'mouse';          // stands in for a touch identifier (those are numbers)
 
-/** Keys that are held (movement, sprint). Two keys can drive the same direction. */
-const HELD_CODES = [
+/**
+ * Keys that are held (movement, sprint). Two keys can drive the same direction. KeyE (use) and
+ * KeyF (heal) are held too: what they do takes its time, and only a game mode that has something
+ * to use or to heal with reads them (state.use, state.heal); the wave game does not. On a touch
+ * screen such a mode asks for two held buttons in their place (holdButtons).
+ */
+export const HELD_CODES = [
   'KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowLeft', 'ArrowDown', 'ArrowRight', 'ShiftLeft', 'ShiftRight',
+  'KeyE', 'KeyF',
 ];
 /** Keys that trigger once per press. */
 export const ACTION_CODES = [
@@ -61,7 +68,7 @@ export const ACTION_CODES = [
 ];
 /** `event.key` → code, for the rare keyboard event without `event.code`. */
 const KEY_TO_CODE = {
-  w: 'KeyW', a: 'KeyA', s: 'KeyS', d: 'KeyD', r: 'KeyR', g: 'KeyG', q: 'KeyQ', p: 'KeyP',
+  w: 'KeyW', a: 'KeyA', s: 'KeyS', d: 'KeyD', r: 'KeyR', g: 'KeyG', q: 'KeyQ', p: 'KeyP', e: 'KeyE', f: 'KeyF',
   ' ': 'Space', spacebar: 'Space', escape: 'Escape', esc: 'Escape', shift: 'ShiftLeft', tab: 'Tab',
   arrowup: 'ArrowUp', arrowleft: 'ArrowLeft', arrowdown: 'ArrowDown', arrowright: 'ArrowRight',
   up: 'ArrowUp', left: 'ArrowLeft', down: 'ArrowDown', right: 'ArrowRight',
@@ -165,6 +172,29 @@ html:lang(en) #touch-root .tc-hint{font-size:clamp(.74rem,1.9vw,1rem);line-heigh
 @media (max-width:499px) and (orientation:portrait){html:lang(en) #touch-root .tc-hint{max-width:calc(12.72rem + 28px);font-size:.8rem;line-height:1.16}}
 `;
 
+// The two held buttons of a game that has something to use and something to heal with (the journey,
+// src/campaign/touch.js): 用 / USE and 药 / MED. Their style is no part of a page that plays waves: the sheet
+// is put in with the buttons and taken out with them (holdButtons). They are four fifths of a button across,
+// never under 44px, and stand side by side in the row the released buttons leave free, above the grenade and
+// left of the scope: MED next to the scope, USE beyond it. Held upright, a phone has no room there (the
+// buttons' side is a little over a hundred pixels wide), and the two stand above the scope button.
+const HOLD_STYLE_ID = 'touch-holds-style';
+const HOLD_STYLE = `
+.tc-hold{width:calc(var(--tc-u)*.8);height:calc(var(--tc-u)*.8)}
+.tc-use{right:calc(var(--tc-sr) + var(--tc-u)*2.46);bottom:calc(var(--tc-sb) + var(--tc-u)*3.45)}
+.tc-med{right:calc(var(--tc-sr) + var(--tc-u)*1.5);bottom:calc(var(--tc-sb) + var(--tc-u)*3.45)}
+@media (orientation:portrait){
+.tc-use{right:calc(var(--tc-sr) + var(--tc-u)*.42);bottom:calc(var(--tc-sb) + var(--tc-u)*4.66)}
+.tc-med{right:calc(var(--tc-sr) + var(--tc-u)*.42);bottom:calc(var(--tc-sb) + var(--tc-u)*5.62)}
+}
+`;
+// What each says under its icon and to a screen reader (keys of the string tables). The use button is read
+// out as what a press would do, when the game says so (holdButtons).
+const HOLDS = [
+  { role: 'use', held: 'use', label: 'campaign.touch.use', name: 'campaign.touch.useName' },
+  { role: 'med', held: 'heal', label: 'campaign.touch.med', name: 'campaign.touch.medName' },
+];
+
 const ICONS = {
   fire: '<circle cx="12" cy="12" r="6"/><path d="M12 2.5v5M12 16.5v5M2.5 12h5M16.5 12h5"/>',
   jump: '<path d="M5 12.5l7-7 7 7M5 19.5l7-7 7 7"/>',
@@ -175,6 +205,10 @@ const ICONS = {
   // short of the middle, a dot. The fire button's sight is a small ring with lines reaching out of it.
   scope: '<circle cx="12" cy="12" r="9"/><path d="M12 3v4.6M12 16.4V21M3 12h4.6M16.4 12H21"/><circle cx="12" cy="12" r="1.3"/>',
   pause: '<path d="M8.5 5v14M15.5 5v14"/>',
+  // The ring that fills while a thing is worked, three quarters round, and the hand in its middle.
+  use: '<path d="M12 3a9 9 0 1 0 9 9"/><circle cx="12" cy="12" r="2.6"/>',
+  // The medicine box: a case with a handle and its cross.
+  med: '<rect x="4" y="7.5" width="16" height="12" rx="2"/><path d="M9.5 7.5V5h5v2.5M12 10.5v6M9 13.5h6"/>',
 };
 
 function injectStyle() {
@@ -217,7 +251,10 @@ function edgePush(n, zone) {
  * `nearTarget` is written by the owner once per frame: the crosshair is at a zombie (aim friction).
  */
 function createTouchControls(root, raw) {
-  const pad = { moveX: 0, moveY: 0, sprint: false, fire: false, nearTarget: false, setVisible, layout, releaseAll, showScope };
+  const pad = {
+    moveX: 0, moveY: 0, sprint: false, fire: false, use: false, heal: false, nearTarget: false,
+    setVisible, layout, releaseAll, showScope, holdButtons,
+  };
 
   const layer = document.createElement('div');
   layer.className = 'tc-layer';
@@ -231,8 +268,8 @@ function createTouchControls(root, raw) {
     return el;
   }
   /** `label` and `name` are keys of the string tables: the text under the icon, and what a screen reader is told. */
-  function addButton(role, label, name) {
-    const el = addPart(`tc-btn tc-${role}`, role);
+  function addButton(role, label, name, more = '') {
+    const el = addPart(`tc-btn tc-${role}${more}`, role);
     el.setAttribute('role', 'button');
     el.dataset.i18nLabel = name || label;
     const icon = `<svg viewBox="0 0 24 24" aria-hidden="true">${ICONS[role]}</svg>`;
@@ -271,6 +308,10 @@ function createTouchControls(root, raw) {
   let stickId = null;
   let originX = 0;        // stick centre, layer-local px
   let originY = 0;
+  // The held buttons, while a game has asked for them (holdButtons): {role, held, name, el, shown, id, x, y, reach}.
+  // `id` is the finger that holds one down, (x, y) the button's middle and `reach` how far from it that
+  // finger may go, both measured when it came down.
+  let holds = null;
   const lookDrag = { id: null, x: 0, y: 0, t: 0 };
   const lookSpare = { id: null, x: 0, y: 0, t: 0 };   // the look finger before the current one, while it stays down
   const fireDrag = { id: null, x: 0, y: 0, t: 0 };
@@ -404,6 +445,13 @@ function createTouchControls(root, raw) {
     fireButton.classList.remove('is-down');
   }
 
+  /** A held button is let go: by its finger, by a finger that slid off it, or because it is no longer there. */
+  function holdEnd(hold) {
+    hold.id = null;
+    pad[hold.held] = false;
+    hold.el.classList.remove('is-down');
+  }
+
   function roleOf(target) {
     const el = target && target.closest ? target.closest('[data-tc]') : null;
     return el ? el.dataset.tc : '';
@@ -432,6 +480,17 @@ function createTouchControls(root, raw) {
         if (role === 'swap') raw.switchDelta = 1;
         else raw[role] = true;
       }
+      for (let k = 0; holds && k < holds.length; k++) {
+        const hold = holds[k];
+        if (hold.role !== role || hold.id !== null || !hold.shown) continue;
+        const rect = hold.el.getBoundingClientRect();
+        hold.id = t.identifier;
+        hold.x = rect.left + rect.width / 2;
+        hold.y = rect.top + rect.height / 2;
+        hold.reach = Math.max(rect.width, rect.height) * 0.5 * HOLD_SLACK;
+        pad[hold.held] = true;
+        hold.el.classList.add('is-down');
+      }
     }
   }
 
@@ -441,6 +500,13 @@ function createTouchControls(root, raw) {
     else if (id === lookDrag.id) dragMove(lookDrag, t, stamp);
     else if (id === lookSpare.id) dragStart(lookSpare, t, stamp);   // only keeps track of where it is
     else if (id === fireDrag.id) dragMove(fireDrag, t, stamp);
+    else {
+      // A finger that slides off a held button has let go of it, and holds nothing from then on.
+      for (let k = 0; holds && k < holds.length; k++) {
+        const hold = holds[k];
+        if (hold.id === id && Math.hypot(t.clientX - hold.x, t.clientY - hold.y) > hold.reach) holdEnd(hold);
+      }
+    }
   }
 
   function touchUp(id) {
@@ -514,6 +580,7 @@ function createTouchControls(root, raw) {
       taps[k].id = null;
       taps[k].el.classList.remove('is-down');
     }
+    for (let k = 0; holds && k < holds.length; k++) if (holds[k].id === id) holdEnd(holds[k]);
   }
 
   /** Forget every touch (they may still be on the glass; their later events are ignored). */
@@ -527,6 +594,7 @@ function createTouchControls(root, raw) {
       taps[k].id = null;
       taps[k].el.classList.remove('is-down');
     }
+    for (let k = 0; holds && k < holds.length; k++) holdEnd(holds[k]);
   }
 
   function setVisible(on) {
@@ -555,6 +623,52 @@ function createTouchControls(root, raw) {
     scopeLabel.dataset.i18n = words.label;
     el.setAttribute('aria-label', t(words.name));
     scopeLabel.textContent = t(words.label);
+  }
+
+  /**
+   * The held buttons of a game that has something to use and something to heal with. `spec` null: there are
+   * none, and the layer and the page's sheets are what a page that never had them has. Otherwise
+   * {use, heal}: each is shown or not, and the two are made the first time. `use` may be the string-table
+   * key of what a press would do now, which a screen reader is then told in place of the button's own name.
+   * A button that goes while a finger is on it is let go.
+   */
+  function holdButtons(spec) {
+    if (!spec) {
+      if (!holds) return;
+      for (let k = 0; k < holds.length; k++) { holdEnd(holds[k]); holds[k].el.remove(); }
+      holds = null;
+      const sheet = document.getElementById(HOLD_STYLE_ID);
+      if (sheet) sheet.remove();
+      return;
+    }
+    if (!holds) {
+      const sheet = document.createElement('style');
+      sheet.id = HOLD_STYLE_ID;
+      sheet.textContent = HOLD_STYLE;
+      document.head.appendChild(sheet);
+      holds = HOLDS.map((h) => {
+        const el = addButton(h.role, h.label, h.name, ' tc-hold');
+        el.hidden = true;
+        localize(el);
+        el.setAttribute('aria-label', t(h.name));
+        return { role: h.role, held: h.held, name: h.name, el, shown: false, id: null, x: 0, y: 0, reach: 0 };
+      });
+    }
+    for (let k = 0; k < holds.length; k++) {
+      const hold = holds[k];
+      const want = spec[hold.held];
+      const shown = !!want;
+      // The key stays on the element: a change of language says the same thing in the other one.
+      const name = typeof want === 'string' ? want : hold.name;
+      if (hold.el.dataset.i18nLabel !== name) {
+        hold.el.dataset.i18nLabel = name;
+        hold.el.setAttribute('aria-label', t(name));
+      }
+      if (shown === hold.shown) continue;
+      if (!shown && hold.id !== null) holdEnd(hold);
+      hold.shown = shown;
+      hold.el.hidden = !shown;
+    }
   }
 
   // passive:false + preventDefault: the page never scrolls, zooms or synthesises mouse clicks.
@@ -589,6 +703,7 @@ export function createInput(ctx) {
     moveX: 0, moveY: 0,
     lookX: 0, lookY: 0,
     fire: false, ads: false, sprint: false,
+    use: false, heal: false,      // held: E and F, or a finger on the touch buttons of a game that has them
     jumpPressed: false, reloadPressed: false, grenadePressed: false, pausePressed: false,
     switchTo: null, switchDelta: 0,
   };
@@ -675,6 +790,7 @@ export function createInput(ctx) {
     state.moveX = 0; state.moveY = 0;
     state.lookX = 0; state.lookY = 0;
     state.fire = false; state.ads = false; state.sprint = false;
+    state.use = false; state.heal = false;
     clearFrameFlags();
   }
 
@@ -1104,6 +1220,7 @@ export function createInput(ctx) {
     const range = assistRange(weapon);
 
     let onZombie = false;
+    let asleep = false;
     // A gun whose blast would reach the shooter is not fired unasked while any zombie is that near:
     // the one under the crosshair, or one the shell could meet on its way.
     const minRange = autoFireMin(weapon);
@@ -1118,6 +1235,9 @@ export function createInput(ctx) {
       const radius = zombie.radius;
       if (!blocked(aim, dist)) {
         onZombie = true;
+        // One that sleeps (the journey's Standers; nothing sleeps among the waves) is the player's to shoot or
+        // to leave standing: the trigger stays with the thumb. The crosshair is helped onto it like any other.
+        asleep = zombie.dormant === true;
         if (dist < minRange) tooNear = true;
         if (dist > maxRange) tooFar = true;
         // Where the thumb has just steered the pitch to is where the player wants it (see pitchPull).
@@ -1140,7 +1260,7 @@ export function createInput(ctx) {
         else if (cone > AUTO_FIRE_CONE_WIDE) autoFireSettle = true;
       }
     }
-    if (ctx.settings.autoFire === false || (onZombie && autoFireSettle) || tooNear || tooFar) autoFireHold = 0;
+    if (ctx.settings.autoFire === false || (onZombie && autoFireSettle) || tooNear || tooFar || asleep) autoFireHold = 0;
     else if (onZombie) autoFireHold = AUTO_FIRE_HOLD;
     else if (autoFireHold > 0) autoFireHold -= dt;
 
@@ -1296,6 +1416,8 @@ export function createInput(ctx) {
     state.sprint = sprint;
     state.fire = fire;
     state.ads = mouseAds || scopeUp;
+    state.use = keys.KeyE || (pad !== null && pad.use);
+    state.heal = keys.KeyF || (pad !== null && pad.heal);
 
     // The edge push is a turn rate that has taken what it wants from the sensitivity setting.
     // The pull is a correction in world terms: neither the sensitivity nor an inverted axis applies.
@@ -1430,6 +1552,14 @@ export function createInput(ctx) {
     setEnabled,
     requestLock,
     exitLock,
+    /**
+     * Touch: the two held buttons of a game that has something to use and something to heal with, 用 / USE
+     * and 药 / MED. While a finger is on one, state.use or state.heal is true, as while E or F is held.
+     * holdButtons({use, heal}) makes them at the first call and shows each or not (`use` may be the
+     * string-table key of what a press would do, for a screen reader); holdButtons(null) takes them out of
+     * the page again. A page without touch controls has E and F, and this does nothing there.
+     */
+    holdButtons(spec) { if (pad) pad.holdButtons(spec); },
     /** True while the pointer is locked to the canvas. */
     get locked() { return locked; },
     /** 'pointerlock' | 'fallback' | 'touch' — how the view is turned right now. */

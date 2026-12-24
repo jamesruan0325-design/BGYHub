@@ -12,7 +12,7 @@
 // updates that text, and listens for a change if the text stays on screen.
 //
 // TABLES. src/lang/<name>.js exports STRINGS = { zh: {...}, en: {...} }; a key carries its
-// table's name as a prefix ('common.', 'hud.', 'game.'). An entry is a string, in which {name}
+// table's name as a prefix ('common.', 'hud.', 'game.', 'campaign.'). An entry is a string, in which {name}
 // stands for a parameter, or a function of the parameters for wording that depends on a number
 // (English plurals). Both languages hold every key (test/i18n.test.js).
 //
@@ -29,6 +29,7 @@ import { loadJSON, saveJSON } from './storage.js';
 import { STRINGS as COMMON } from './lang/common.js';
 import { STRINGS as HUD } from './lang/hud.js';
 import { STRINGS as GAME } from './lang/game.js';
+import { STRINGS as CAMPAIGN } from './lang/campaign.js';
 
 export const LANGUAGES = ['zh', 'en'];
 /** Each language under its own name: what a language switch shows, whatever language is in use. */
@@ -42,7 +43,7 @@ const STORAGE_KEY = 'language';             // + ':' + the page's default, where
 const PLACEHOLDER = /\{(\w+)\}/g;
 
 const tables = { zh: {}, en: {} };
-for (const part of [COMMON, HUD, GAME]) {
+for (const part of [COMMON, HUD, GAME, CAMPAIGN]) {
   for (const lang of LANGUAGES) Object.assign(tables[lang], part[lang]);
 }
 

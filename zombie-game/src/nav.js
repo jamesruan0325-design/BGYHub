@@ -43,9 +43,16 @@ const PICK_ORDER = [PICK_BAND_HIDDEN, PICK_WIDE_HIDDEN, PICK_BAND_VISIBLE, PICK_
  * @param {Array<object>} opts.colliders  collider records; only `solid` (and not inactive) boxes block
  * @param {number} [opts.cellSize]     metres per cell
  * @param {number} [opts.agentRadius]  obstacles are grown by this much
+ * @param {number} [opts.reach]        metres of path the field is built out to; cells farther from the
+ *   target along the path than this stay without a path. None (the default) builds the whole grid.
  */
-export function createNav({ bounds, colliders, cellSize = 1, agentRadius = 0.5 }) {
+export function createNav({ bounds, colliders, cellSize = 1, agentRadius = 0.5, reach = Infinity }) {
   const size = cellSize > 0 ? cellSize : 1;
+  // A long map with a field for each of several targets cannot pay for the whole grid with every
+  // rebuild, and nothing far from a target needs its field. `limited` is what the rest of the
+  // module asks: without a reach every path through it is the one it always was.
+  const limited = reach > 0 && reach < Infinity;
+  const reachCost = limited ? Math.round((reach / size) * COST_ORTHO) : UNREACHED;
   const inv = 1 / size;
   const originX = bounds.minX;
   const originZ = bounds.minZ;
@@ -263,7 +270,10 @@ export function createNav({ bounds, colliders, cellSize = 1, agentRadius = 0.5 }
    * goal cell is a candidate from two cells away as well: the last steps to a target that
    * hugs a prop lead through its margin. Where nothing around qualifies (deep inside a nook,
    * or inside a box) it falls back on the nearest cell that has a path, which always exists:
-   * the goal cell qualifies. Overwrites the scratch segment.
+   * the goal cell qualifies. Not so with a reach: beyond it no cell near has a path, and the
+   * search for one would walk ring by ring over the whole grid for every agent that stands in a
+   * margin out there (measured at 158 to 169 µs a call, against 4 µs). There the answer is -1,
+   * no way from here, and the callers say so. Overwrites the scratch segment.
    */
   function exitCell(cell, x, z) {
     const gx = (x - originX) * inv;
@@ -310,7 +320,8 @@ export function createNav({ bounds, colliders, cellSize = 1, agentRadius = 0.5 }
         }
       }
     }
-    return best >= 0 ? best : nearestOpen(x, z, true, false);
+    if (best >= 0) return best;
+    return limited ? -1 : nearestOpen(x, z, true, false);
   }
 
   /**
@@ -401,7 +412,7 @@ export function createNav({ bounds, colliders, cellSize = 1, agentRadius = 0.5 }
     queued = 0;
     relax(from, 0);
     let level = 0;
-    while (queued > 0) {
+    while (queued > 0 && level <= reachCost) {
       const b = level & BUCKET_MASK;
       const i = bucketHead[b];
       if (i < 0) { level++; continue; }
@@ -416,6 +427,15 @@ export function createNav({ bounds, colliders, cellSize = 1, agentRadius = 0.5 }
         const nd = level + STEP_COST[k];
         if (nd < dist[j]) relax(j, nd);
       }
+    }
+    // Stopped at the reach: what is still queued lies beyond it, with a distance nobody settled.
+    // Those cells have no path, like everything behind them.
+    if (queued > 0) {
+      for (let b = 0; b < BUCKET_COUNT; b++) {
+        for (let i = bucketHead[b]; i >= 0; i = queueNext[i]) dist[i] = UNREACHED;
+        bucketHead[b] = -1;
+      }
+      queued = 0;
     }
   }
 
@@ -487,8 +507,9 @@ export function createNav({ bounds, colliders, cellSize = 1, agentRadius = 0.5 }
 
   /**
    * Writes the unit direction to walk from (x, z) into out.x / out.z. Returns false when the
-   * target cannot be reached from there (out then holds the straight direction to the target,
-   * or zero when no target was ever set). The direction is zero only when standing on the target.
+   * target cannot be reached from there, or lies beyond the reach (out then holds the straight
+   * direction to the target, or zero when no target was ever set). The direction is zero only
+   * when standing on the target.
    */
   function sampleDir(x, z, out) {
     seg[0] = x;
@@ -507,6 +528,11 @@ export function createNav({ bounds, colliders, cellSize = 1, agentRadius = 0.5 }
       const exit = exitCell(cell, x, z);
       seg[0] = x;
       seg[1] = z;
+      if (exit < 0) {             // only with a reach: no cell around has a path
+        endAtTarget();
+        segDirection(out);
+        return false;
+      }
       if (exit !== goal) endAtCell(exit); else endAtTarget();
       segDirection(out);
       return true;
@@ -538,7 +564,7 @@ export function createNav({ bounds, colliders, cellSize = 1, agentRadius = 0.5 }
     return true;
   }
 
-  /** Path distance in metres from (x, z) to the target along the grid (Infinity if unreachable). */
+  /** Path distance in metres from (x, z) to the target along the grid (Infinity if unreachable, or beyond the reach). */
   function distanceTo(x, z) {
     if (goal < 0) return Infinity;
     const cell = cellAt(x, z);
@@ -546,6 +572,7 @@ export function createNav({ bounds, colliders, cellSize = 1, agentRadius = 0.5 }
     // From inside an obstacle's margin: the way out to the cell sampleDir leaves through,
     // plus the path from there.
     const exit = exitCell(cell, x, z);
+    if (exit < 0) return Infinity;
     const dx = centreX(exit) - x;
     const dz = centreZ(exit) - z;
     return Math.sqrt(dx * dx + dz * dz) + (dist[exit] / COST_ORTHO) * size;
@@ -682,6 +709,8 @@ export function createNav({ bounds, colliders, cellSize = 1, agentRadius = 0.5 }
 
   return {
     cols, rows, cellSize: size, originX, originZ,
+    /** Metres of path the field is built out to (Infinity: the whole grid). */
+    reach: limited ? reach : Infinity,
     isWalkable, updateTarget, sampleDir, distanceTo, hasLineOfSight, pickSpawn, randomWalkable,
   };
 }

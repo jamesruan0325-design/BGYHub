@@ -14,14 +14,66 @@
 //
 //  game:start        {}                                  a new run began (everything was reset)
 //  game:over         { stats }                           run ended; stats as built by main.js
+//  campaign:end      { chapter, done, failed, time, metres, progress, downs, retries, checkpoint }   a campaign run
+//                                                      ended, finished (done) or failed; game:over is not sent for it.
+//                                                      time, downs, retries are the result (time: the chapter's clock,
+//                                                      which the first shutter starts; downs: times the player went
+//                                                      down; retries: times the chapter failed and was taken up
+//                                                      again); checkpoint: the id of the last one reached
+//  campaign:door     { id, kind:'shutter'|'gate', step, open, resumed? }   a door of the chapter has moved; open: a body
+//                                                      can pass. A shutter that opens while the director rests starts the road.
+//                                                      resumed: nobody worked it, the run began beyond it
+//  campaign:use      { id, kind, verb, time, still, blocked }   the thing in reach of the player changed (id null: nothing).
+//                                                      kind 'kick'|'lift'|'fuse'|'chain'|'event'; verb and blocked are keys of the
+//                                                      string table; time: seconds to work it; still: standing beside it works it
+//  campaign:ring     { id, kind, by:'use'|'still', state:'begin'|'break'|'done', progress }   the ring on that thing began
+//                                                      to fill, emptied before it was full, or is full (the thing is done)
+//  campaign:gate     { id, state:'start'|'step'|'end'|'open', step, steps, elapsed, remaining, seconds, why? }   the gate's
+//                                                      event: the control box was used; a step began (the leaves slide); the hold
+//                                                      ended (why 'time'|'passed'); the gate stands open
+//  campaign:notice   { id, n, runners, elapsed }        the loudspeaker played notice number n, which calls that many runners
+//  campaign:speaker  { id, state:'hit'|'out', health, saved, amount }   the loudspeaker was hurt, or shot out (saved: seconds
+//                                                      taken off the gate's remaining time)
+//  campaign:state    { state, from, why, time, metres } the director changed state: 'quiet'|'dread'|'tide'|'lull'|'hold'
+//  campaign:tide     { index, side:'ahead'|'behind', seconds, total, metres, progress, strain }   a tide's warning: its
+//                                                      first pulse comes from `side` in `seconds`
+//  campaign:spawn    { type, x, z, side, why, via:'cell'|'entry' }   an ordered zombie was created on a hidden place
+//  campaign:stander  { index, type, x, z, zone, lamp }  a Stander was created, asleep, on Stander spot number `index`
+//  campaign:wake     { why:'near'|'view'|'hurt'|'shot'|'chain', index, type, x, z }   a Stander woke
+//  campaign:cull     { why:'behind'|'lost'|'stuck', type, x, z, asleep }   a zombie was taken out without a trace
+//  campaign:item     { spot, item:'box'|'ammo' }        the director wants this laid on item spot number `spot`
+//  campaign:lay      { id, kind:'box'|'ammo'|'grenade'|'gun', gun, spot, x, z, tier, why:'start'|'need' }   a thing lies
+//                                                      on the road now (gun: the weapon id, for a gun)
+//  campaign:take     { id, kind, gun, spot, x, z, tier, time, boxes?, grenades?, share? }   the player took it
+//  campaign:full     { id, kind, spot }                 the player stands on a thing there is no room for; once a visit
+//  campaign:heal     { phase:'start'|'cancel'|'done'|'refused', ... }   the medicine box. start {seconds, down}: the
+//                                                      hold began; cancel: let go before the end; done {healed, health,
+//                                                      stood, boxes}: used; refused {why:'none'|'full'}: held with no
+//                                                      box, or with nothing to heal
+//  campaign:down     { count, bar, time, x, z, zone, metres, state, boxes }   the player went down: `bar` seconds to
+//                                                      live, `state` the director's at that moment
+//  campaign:downhit  { cost, bar }                      a blow taken while down took `cost` seconds off the bar
+//  campaign:stand    { health, by:'box', boxes, time }  the player is on their feet again
+//  campaign:dead     { time, downs, zone, metres, state }   the bar ran out; `state`: the director's at the last going
+//                                                      down. The chapter has failed
+//  campaign:checkpoint { id, zh, en, time, how:'start'|'passed'|'resume'|'refused', stored }   a checkpoint was reached
+//                                                      and stored (refused: storage would not take it), or a run began
+//                                                      at the stored one
+//  campaign:goal     { id, key, place, from }           what the player is to do next has changed, or the named place
+//                                                      it lies at: id 'raise'|'go'|'start'|'hold'|'pass'|'end'|'close'|
+//                                                      'none' (src/campaign/guide.js), key: the objective line's key in
+//                                                      the string table, place: the id of the next named place ahead
+//  campaign:coach    { id, args }                       a coach line came up: id 'box'|'cap'|'sleeper'|'box-at-gate'|
+//                                                      'speaker' (src/campaign/coach.js), args: what its sentence is
+//                                                      filled with. Once for a save
 //  game:pause        {}        game:resume {}
 //  resize            { width, height }                   viewport size in CSS pixels
 //  quality:change    { quality }                         ctx.quality was replaced/mutated
 //  settings:change   { key, value }                      ctx.settings[key] changed (already applied)
 //  input:lockchange  { locked }                          pointer lock gained/lost (desktop only)
 //
-//  ui:start          {}        player pressed "start" on the title menu
-//  ui:restart        {}        "play again"/"restart"
+//  ui:start          { game? } player pressed "start" on the title menu; game 'wave' (also when left out) | 'campaign'
+//  ui:restart        {}        "play again"/"restart": the game that is on, from its beginning
 //  ui:resume         {}        "continue" on the pause menu
 //  ui:quit           {}        "back to title" from pause/game over
 //  ui:setting        { key, value }                      player changed a setting in a menu
@@ -54,6 +106,7 @@
 //  zombie:killed     { zombie, type, position:Vec3, headshot, source, weaponId }
 //  zombie:attack     { zombie, type, position:Vec3 }     melee swing started
 //  zombie:groan      { type, position:Vec3 }             idle vocalisation
+//  zombie:wake       { zombie, hurt }                    a dormant zombie starts to hunt; hurt: a blow woke it
 //  zombie:spit       { position:Vec3 }                   spitter launched a glob
 //  acid:splash       { position:Vec3, radius }
 //  boss:spawn        { zombie }

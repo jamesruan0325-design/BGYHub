@@ -1,0 +1,212 @@
+// What the campaign keeps between visits: one value under one key, `zombie-night:campaign`,
+// through the wrappers of src/storage.js that never throw. No three.js; the only thing it needs
+// of a page is window.localStorage, and it works (as "no save") without it.
+//
+// The stored form:
+//
+//   { v: 1,
+//     chapters: { [chapterId]: { done, lamps, time } },     what was finished, and how well
+//     checkpoint: null | {
+//       chapter, id,            the chapter and the checkpoint of it that was reached
+//       time,                   seconds of the run so far
+//       draws,                  the run's variety as pacing.reset() gave it: {guns, standers, items}
+//       survivors,              [{id, health, downs, boxes, dead}], the human first
+//       weapons,                weapons.snapshot(): {current, grenades, guns: [{id, mag, reserve}]};
+//                               reserve is null for a gun whose reserve is endless
+//       taken,                  indices of the item spots that were emptied
+//       doors,                  {[doorId]: step}
+//       tally,                  {downs, retries}: what the result counts (owner's decision B-7):
+//                               times the player went down on the way here, and how often the
+//                               chapter failed and was taken up again from a checkpoint
+//     },
+//     taught: [ids]             the coach lines that were shown, once per save
+//   }
+//
+// Whatever is read is checked before it is believed: storage is the player's to edit, another
+// build may have written it, and a phone may cut a write short. A value that is not this form
+// reads as "no save" and is never an error. Nothing here touches another key.
+import { loadJSON, saveJSON } from '../storage.js';
+
+export const SAVE_NAME = 'campaign';
+/** The whole key in storage. The prefix is that of src/storage.js; a test holds the two together. */
+export const SAVE_KEY = 'zombie-night:campaign';
+export const SAVE_VERSION = 1;
+
+const MAX_LIST = 256;           // no list of a real save is anywhere near this long
+const MAX_SECONDS = 360000;     // a hundred hours: a time beyond it was not written by this game
+
+const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+const isCount = (v) => Number.isInteger(v) && v >= 0 && v < 100000;
+const isId = (v) => typeof v === 'string' && v.length > 0 && v.length <= 40;
+const isSeconds = (v) => Number.isFinite(v) && v >= 0 && v <= MAX_SECONDS;
+const isList = (v, each) => Array.isArray(v) && v.length <= MAX_LIST && v.every(each);
+
+/** A save with nothing in it. */
+export function emptySave() {
+  return { v: SAVE_VERSION, chapters: {}, checkpoint: null, taught: [] };
+}
+
+function cleanSurvivor(s) {
+  if (!isObject(s) || !isId(s.id) || !Number.isFinite(s.health) || s.health < 0 || s.health > 1000) return null;
+  if (!isCount(s.downs) || !isCount(s.boxes) || typeof s.dead !== 'boolean') return null;
+  return { id: s.id, health: s.health, downs: s.downs, boxes: s.boxes, dead: s.dead };
+}
+
+function cleanWeapons(w) {
+  if (!isObject(w) || !isId(w.current) || !isCount(w.grenades) || !Array.isArray(w.guns) || w.guns.length > 32) return null;
+  const guns = [];
+  for (const g of w.guns) {
+    if (!isObject(g) || !isId(g.id) || !isCount(g.mag) || !(g.reserve === null || isCount(g.reserve))) return null;
+    guns.push({ id: g.id, mag: g.mag, reserve: g.reserve });
+  }
+  return { current: w.current, grenades: w.grenades, guns };
+}
+
+function cleanDraws(d) {
+  if (!isObject(d)) return null;
+  const kind = (v) => v === null || isId(v);
+  if (!isList(d.guns, isId) || !isList(d.standers, kind) || !isList(d.items, kind)) return null;
+  return { guns: d.guns.slice(), standers: d.standers.slice(), items: d.items.slice() };
+}
+
+/**
+ * A checkpoint as it may be restored, or null when any part of it is not what this game writes.
+ * A checkpoint is all or nothing: half of one would start a run that never was.
+ */
+export function validateCheckpoint(c) {
+  if (!isObject(c) || !isId(c.chapter) || !isId(c.id) || !isSeconds(c.time)) return null;
+  const draws = cleanDraws(c.draws);
+  const weapons = cleanWeapons(c.weapons);
+  if (!draws || !weapons) return null;
+  if (!Array.isArray(c.survivors) || c.survivors.length < 1 || c.survivors.length > 8) return null;
+  const survivors = c.survivors.map(cleanSurvivor);
+  if (survivors.includes(null)) return null;
+  if (!isList(c.taken, isCount)) return null;
+  if (!isObject(c.doors)) return null;
+  const doors = {};
+  for (const id of Object.keys(c.doors)) {
+    if (!isId(id) || !isCount(c.doors[id]) || Object.keys(doors).length >= 32) return null;
+    doors[id] = c.doors[id];
+  }
+  // The tally came with the rules of a run; a checkpoint written without one counts from nothing.
+  const tally = { downs: 0, retries: 0 };
+  if (c.tally !== undefined) {
+    if (!isObject(c.tally) || !isCount(c.tally.downs) || !isCount(c.tally.retries)) return null;
+    tally.downs = c.tally.downs;
+    tally.retries = c.tally.retries;
+  }
+  return { chapter: c.chapter, id: c.id, time: c.time, draws, survivors, weapons, taken: c.taken.slice(), doors, tally };
+}
+
+/**
+ * The save in a value read from storage, or null: "no save". The version must be this build's;
+ * a checkpoint that does not hold is dropped while the chapters and the coach lines are kept.
+ */
+export function validateSave(value) {
+  if (!isObject(value) || value.v !== SAVE_VERSION) return null;
+  const save = emptySave();
+  if (isObject(value.chapters)) {
+    for (const id of Object.keys(value.chapters)) {
+      const ch = value.chapters[id];
+      if (!isId(id) || !isObject(ch) || Object.keys(save.chapters).length >= 64) continue;
+      save.chapters[id] = {
+        done: ch.done === true,
+        lamps: isCount(ch.lamps) ? Math.min(4, ch.lamps) : 0,
+        time: isSeconds(ch.time) ? ch.time : null,
+      };
+    }
+  }
+  save.checkpoint = validateCheckpoint(value.checkpoint);
+  if (Array.isArray(value.taught)) {
+    for (const id of value.taught) if (isId(id) && !save.taught.includes(id) && save.taught.length < 64) save.taught.push(id);
+  }
+  return save;
+}
+
+/** The stored save, checked; null when there is none or it cannot be believed. Never throws. */
+export function readSave() {
+  return validateSave(loadJSON(SAVE_NAME, null));
+}
+
+/** Writes a save. False when it is not a save or storage would not take it; nothing is written then. */
+export function writeSave(save) {
+  const clean = validateSave(save);
+  if (!clean) return false;
+  return saveJSON(SAVE_NAME, clean);
+}
+
+/** The stored save or a new empty one, changed by `change(save)` and written back. Returns what was written, or null. */
+function amend(change) {
+  const save = readSave() || emptySave();
+  change(save);
+  const clean = validateSave(save);
+  return clean && saveJSON(SAVE_NAME, clean) ? clean : null;
+}
+
+/** Stores a checkpoint at once. Returns the save as written, or null (the checkpoint did not hold, or storage refused). */
+export function writeCheckpoint(checkpoint) {
+  const clean = validateCheckpoint(checkpoint);
+  if (!clean) return null;
+  return amend((save) => { save.checkpoint = clean; });
+}
+
+/** The stored checkpoint, or null. */
+export function readCheckpoint() {
+  const save = readSave();
+  return save ? save.checkpoint : null;
+}
+
+/**
+ * The run that started at the stored checkpoint has failed: one more retry on its tally.
+ * Returns the save as written, or null when there is no checkpoint of that chapter.
+ */
+export function countRetry(chapter) {
+  const save = readSave();
+  if (!save || !save.checkpoint || save.checkpoint.chapter !== chapter) return null;
+  save.checkpoint.tally.retries += 1;
+  return saveJSON(SAVE_NAME, save) ? save : null;
+}
+
+/** Forgets the checkpoint (the chapter was finished, or begun again) and keeps the rest. */
+export function clearCheckpoint() {
+  const save = readSave();
+  if (!save || !save.checkpoint) return true;
+  save.checkpoint = null;
+  return saveJSON(SAVE_NAME, save);
+}
+
+/** A chapter was finished: its best result is kept (more lamps; with as many lamps, the shorter time). */
+export function finishChapter(chapter, result) {
+  return amend((save) => {
+    const old = save.chapters[chapter];
+    const lamps = isCount(result && result.lamps) ? Math.min(4, result.lamps) : 0;
+    const time = isSeconds(result && result.time) ? result.time : null;
+    const better = !old || !old.done || lamps > old.lamps || (lamps === old.lamps && time !== null && (old.time === null || time < old.time));
+    if (better) save.chapters[chapter] = { done: true, lamps, time };
+    if (save.checkpoint && save.checkpoint.chapter === chapter) save.checkpoint = null;
+  });
+}
+
+/** A coach line was shown. Returns true when it was new, so the caller shows each line once per save. */
+export function markTaught(id) {
+  const save = readSave() || emptySave();
+  if (!isId(id) || save.taught.includes(id)) return false;
+  save.taught.push(id);
+  saveJSON(SAVE_NAME, save);
+  return true;
+}
+
+export function wasTaught(id) {
+  const save = readSave();
+  return !!save && save.taught.includes(id);
+}
+
+/** Removes the campaign's key, and only that one. True when storage holds no campaign save afterwards. */
+export function clearSave() {
+  try {
+    window.localStorage.removeItem(SAVE_KEY);
+    return true;
+  } catch {
+    return false;
+  }
+}

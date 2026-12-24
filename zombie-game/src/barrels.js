@@ -1,4 +1,4 @@
-// Explosive oil drums. They stand at ctx.world.barrelSpots, block movement and bullets through
+// Explosive oil drums. They stand at the barrelSpots of their world, block movement and bullets through
 // one collider each, take bullet damage and blow up through ctx.explode. A blast that reaches
 // another drum lights a short fuse instead of detonating it on the spot, so chains cascade
 // visibly and ctx.explode is never re-entered.
@@ -232,10 +232,17 @@ function makeFlameTexture() {
   return texture;
 }
 
-export function createBarrels(ctx) {
+/**
+ * @param {object} ctx  shared context (see main.js)
+ * @param {object} [world]  the world whose barrelSpots these drums stand at, whose colliders they
+ *   join and whose props shelter them. Passed in, because each world of the game has drums of its
+ *   own; left out, it is the world the context holds when the drums are made.
+ * @param {THREE.Object3D} [parent]  what the drums and their flames hang under: the scene, unless a
+ *   world keeps everything it draws under a group of its own (a level does, src/campaign/levelworld.js).
+ */
+export function createBarrels(ctx, world = ctx.world, parent = ctx.scene) {
   const cfg = ctx.config.barrels;
   const events = ctx.events;
-  const world = ctx.world;
   const spots = (world && world.barrelSpots) || [];
   const count = spots.length;
 
@@ -256,7 +263,7 @@ export function createBarrels(ctx) {
   drums.receiveShadow = true;
   drums.frustumCulled = false;                 // the drums are spread over the whole arena
   drums.name = 'barrels';
-  ctx.scene.add(drums);
+  parent.add(drums);
 
   const flameGeometry = new THREE.PlaneGeometry(1, 1);
   flameGeometry.translate(0, 0.5, 0);          // grows upwards from its base
@@ -271,8 +278,8 @@ export function createBarrels(ctx) {
   primer.position.y = -20;                     // under the ground
   primer.scale.setScalar(0.01);
   primer.frustumCulled = false;
-  primer.onAfterRender = () => ctx.scene.remove(primer);
-  ctx.scene.add(primer);
+  primer.onAfterRender = () => primer.removeFromParent();
+  parent.add(primer);
 
   // ---- records -----------------------------------------------------------------------------
   /** Every drum, standing or not: { pos, alive, health, maxHealth, ... }. */
@@ -284,7 +291,7 @@ export function createBarrels(ctx) {
     const flame = new THREE.Mesh(flameGeometry, flameMaterial);
     flame.position.set(spot.x, HEIGHT - 0.12, spot.z);
     flame.visible = false;
-    ctx.scene.add(flame);
+    parent.add(flame);
     const barrel = {
       index: i,
       pos: new THREE.Vector3(spot.x, 0, spot.z),
@@ -325,6 +332,7 @@ export function createBarrels(ctx) {
   const due = [];                              // drums whose fuse ran out this frame
   let time = 0;
   let resolving = false;                       // inside our own ctx.explode call
+  let active = true;                           // false while another world is the one played in (setActive)
 
   function writeMatrix(b) {
     let s = 0;
@@ -365,7 +373,7 @@ export function createBarrels(ctx) {
     b.fuse = 0;
     b.owed = false;
     b.pop = animate ? 0 : 1;
-    b.collider.active = true;
+    b.collider.active = active;
     writeMatrix(b);
     writeLook(b, 0);
   }
@@ -416,7 +424,7 @@ export function createBarrels(ctx) {
 
   /** Bullet (or other direct) damage. Emits barrel:hit; the drum explodes when its health is gone. */
   function damage(barrel, amount) {
-    if (!barrel || !barrel.alive || !(amount > 0)) return;
+    if (!active || !barrel || !barrel.alive || !(amount > 0)) return;
     eventPos.set(barrel.pos.x, BLAST_HEIGHT, barrel.pos.z);
     events.emit('barrel:hit', { position: eventPos });
     if (!barrel.alive) return;                 // a listener reset the game
@@ -435,7 +443,7 @@ export function createBarrels(ctx) {
    * from update(). Nothing explodes inside this call, so explosions never nest.
    */
   function damageRadius(position, radius, amount) {
-    if (!position || !(radius > 0)) return;
+    if (!active || !position || !(radius > 0)) return;
     if (amount !== undefined && !(amount > 0)) return;
     // Cover that shelters a body from a blast shelters a drum as well. A drum's own blast is
     // exempt (NaN: no cover to be had), so drums stacked round a prop still go up as one chain.
@@ -456,6 +464,7 @@ export function createBarrels(ctx) {
 
   /** True when an upright body of `radius` centred on (x, z) would stand in a standing drum. */
   function overlaps(x, z, radius) {
+    if (!active) return false;
     const min = RADIUS + radius;
     for (let i = 0; i < count; i++) {
       const b = list[i];
@@ -469,6 +478,7 @@ export function createBarrels(ctx) {
 
   /** Nearest standing drum hit by a ray (dir normalised). The result is reused by the next call. */
   function raycast(origin, dir, maxDist) {
+    if (!active) return null;
     let best = maxDist;
     let found = null;
     for (let i = 0; i < count; i++) {
@@ -493,7 +503,7 @@ export function createBarrels(ctx) {
   }
 
   function update(dt) {
-    if (!(dt > 0)) return;
+    if (!(dt > 0) || !active) return;
     time += dt;
 
     // Fuses run down first and detonations follow, so a drum armed by this frame's blasts
@@ -548,7 +558,25 @@ export function createBarrels(ctx) {
     return true;
   }
 
+  /**
+   * Put this set of drums away, or bring it back: the game has one set for each world and plays
+   * in one world at a time. Away, the drums are not drawn, block nothing, are met by no ray and
+   * no blast, and are not restocked. Brought back, they stand as they stood; reset() stands them
+   * all up again.
+   */
+  function setActive(on) {
+    active = !!on;
+    drums.visible = active;
+    for (let i = 0; i < count; i++) {
+      const b = list[i];
+      b.collider.active = active && b.alive;
+      if (active) writeLook(b, 0);
+      else b.flame.visible = false;
+    }
+  }
+
   events.on('wave:clear', (e) => {
+    if (!active) return;
     const every = cfg.respawnEveryWaves;
     const scheduled = !!e && every > 0 && e.wave % every === 0;
     for (let i = 0; i < count; i++) {
@@ -561,5 +589,5 @@ export function createBarrels(ctx) {
 
   reset();
 
-  return { list, reset, update, raycast, damage, damageRadius, overlaps };
+  return { list, reset, update, raycast, damage, damageRadius, overlaps, setActive };
 }

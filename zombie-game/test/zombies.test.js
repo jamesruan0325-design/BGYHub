@@ -52,6 +52,10 @@ test('zombies: the record of a zombie stays under 128 fields', () => {
   assert.equal(fields[fields.length - 1], 'boundR', 'the reading of the literal ends at its last field');
   assert.equal(new Set(fields).size, fields.length, `a field named twice: ${fields.join(' ')}`);
   assert.ok(fields.length < 128, `makeRecord() returns ${fields.length} fields`);
+  // What the record holds today, so that a field added in passing shows up here as a number that
+  // moved: 120 in the released game, and `dormant` for the zombies that stand and wait.
+  assert.equal(fields.length, 121, `makeRecord() returns ${fields.length} fields: ${fields.join(' ')}`);
+  assert.ok(fields.includes('dormant'), 'the record carries `dormant`');
 });
 
 /**

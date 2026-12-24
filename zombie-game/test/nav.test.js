@@ -1048,3 +1048,122 @@ test('nav: updateTarget on a 90 x 90 grid with 60 boxes stays far below a millis
   assert.ok(mean < 3, `updateTarget took ${mean} ms on average`);
   assert.ok(sampleMean < 0.05, `sampleDir took ${sampleMean} ms on average`);
 });
+
+// ---- reach (a field that is built only so far from its target) -----------------------------------
+
+/** A street 360 m long and 24 m wide (z runs along it), with a prop every 12 m on alternating sides. */
+function longStreet(reach) {
+  const colliders = [];
+  for (let z = 6; z < 360; z += 12) {
+    const x = (z / 12) % 2 === 0 ? 4 : 16;
+    // Off the grid lines by 0.3 m, so each prop has cells around it that are blocked by its margin only.
+    colliders.push(box(x + 0.3, x + 3.3, z + 0.3, z + 2.3));
+  }
+  const opts = { bounds: { minX: 0, maxX: 24, minZ: 0, maxZ: 360 }, colliders, cellSize: 1, agentRadius: 0.5 };
+  if (reach !== undefined) opts.reach = reach;
+  return { nav: createNav(opts), colliders };
+}
+
+test('nav: without a reach the field covers the whole grid, as it always did', () => {
+  const { nav } = longStreet();
+  assert.equal(nav.reach, Infinity);
+  nav.updateTarget(12.5, 350.5);
+  const out = { x: 0, z: 0 };
+  assert.equal(nav.sampleDir(12.5, 2.5, out), true, 'the far end of the street has a path');
+  assert.ok(Number.isFinite(nav.distanceTo(12.5, 2.5)));
+  // A body in a prop's margin at the far end still gets its way out (the nearest cell that has a path).
+  assert.equal(nav.isWalkable(19.6, 7), false, 'the point stands in a margin');
+  assert.equal(nav.sampleDir(19.6, 7, out), true);
+  assert.ok(Number.isFinite(nav.distanceTo(19.6, 7)));
+});
+
+test('nav: with a reach the field is the same within it and has no path beyond it', () => {
+  const whole = longStreet().nav;
+  const near = longStreet(72).nav;
+  assert.equal(near.reach, 72);
+  whole.updateTarget(12.5, 350.5);
+  near.updateTarget(12.5, 350.5);
+  const a = { x: 0, z: 0 };
+  const b = { x: 0, z: 0 };
+  let within = 0;
+  let beyond = 0;
+  for (let z = 0.5; z < 360; z += 1) {
+    for (let x = 0.5; x < 24; x += 1) {
+      if (!whole.isWalkable(x, z)) continue;
+      const d = whole.distanceTo(x, z);
+      if (d <= 72) {
+        within += 1;
+        assert.equal(near.distanceTo(x, z), d, `(${x}, ${z}): the same distance within the reach`);
+        assert.equal(near.sampleDir(x, z, b), whole.sampleDir(x, z, a));
+        assert.deepEqual(b, a, `(${x}, ${z}): the same heading within the reach`);
+      } else {
+        beyond += 1;
+        assert.equal(near.distanceTo(x, z), Infinity, `(${x}, ${z}) lies ${d} m away along the path`);
+        assert.equal(near.sampleDir(x, z, b), false, `(${x}, ${z}): no heading beyond the reach`);
+        // What is written then is the straight direction to the target, as for any point without a path.
+        const len = Math.hypot(12.5 - x, 350.5 - z);
+        assert.ok(Math.abs(b.x - (12.5 - x) / len) < 1e-9 && Math.abs(b.z - (350.5 - z) / len) < 1e-9);
+      }
+    }
+  }
+  assert.ok(within > 1200 && beyond > 5000, `cells within ${within}, beyond ${beyond}`);
+  // A new target moves the reach with it: what was beyond has a path now, and the old end has none.
+  near.updateTarget(12.5, 20.5);
+  assert.equal(near.sampleDir(12.5, 60.5, b), true);
+  assert.equal(near.sampleDir(12.5, 340.5, b), false);
+  assert.equal(near.distanceTo(12.5, 340.5), Infinity);
+});
+
+test('nav: pickSpawn with a reach only offers cells within it', () => {
+  const { nav } = longStreet(40);
+  nav.updateTarget(12.5, 180.5);
+  const rng = mulberry32(5);
+  for (let i = 0; i < 200; i++) {
+    const p = nav.pickSpawn(12.5, 180.5, { minDist: 14, maxDist: 34, rng });
+    assert.ok(p, 'a cell is found');
+    assert.ok(nav.distanceTo(p.x, p.z) <= 40, `(${p.x}, ${p.z}) is ${nav.distanceTo(p.x, p.z)} m away along the path`);
+  }
+  // Asked for a band that lies wholly beyond the reach, the answer is still a cell with a path.
+  const far = nav.pickSpawn(12.5, 180.5, { minDist: 80, maxDist: 120, rng });
+  assert.ok(far && nav.distanceTo(far.x, far.z) <= 40);
+});
+
+test('nav: beyond the reach a body in a prop\'s margin is told at once that there is no way (no search of the grid)', (t) => {
+  // The cliff: exitCell() used to fall back on the nearest cell with a path, which beyond the reach
+  // is a ring-by-ring search out to the whole grid for every such body, every frame.
+  const { nav, colliders } = longStreet(72);
+  nav.updateTarget(12.5, 350.5);
+  const points = [];
+  for (const c of colliders) {
+    if (c.maxZ > 250) continue;                       // props more than 100 m of path from the target
+    for (const [x, z] of [[c.minX - 0.3, c.minZ + 1], [c.maxX + 0.3, c.minZ + 1], [c.minX + 1.5, c.minZ - 0.3], [c.minX + 1.5, c.maxZ + 0.3]]) {
+      if (!nav.isWalkable(x, z)) points.push({ x, z });
+    }
+  }
+  assert.ok(points.length >= 60, `${points.length} points in margins`);
+  const out = { x: 0, z: 0 };
+  for (const p of points) {
+    assert.equal(nav.sampleDir(p.x, p.z, out), false, `(${p.x}, ${p.z})`);
+    assert.ok(Math.abs(Math.hypot(out.x, out.z) - 1) < 1e-9, 'the straight direction to the target is still written');
+    assert.equal(nav.distanceTo(p.x, p.z), Infinity);
+  }
+  // The same points within the reach of a nearer target are led out of their margins as ever.
+  nav.updateTarget(12.5, 100.5);
+  let led = 0;
+  for (const p of points) if (Math.abs(p.z - 100.5) < 40 && nav.sampleDir(p.x, p.z, out)) led += 1;
+  assert.ok(led >= 10, `${led} margin points near the target have a way out`);
+
+  nav.updateTarget(12.5, 350.5);
+  for (let k = 0; k < 200; k++) for (const p of points) nav.sampleDir(p.x, p.z, out);     // warm-up (JIT)
+  // The best of five rounds: another program busy on this machine must not fail the test.
+  let best = Infinity;
+  for (let round = 0; round < 5; round++) {
+    const t0 = performance.now();
+    let calls = 0;
+    for (let k = 0; k < 300; k++) for (const p of points) { nav.sampleDir(p.x, p.z, out); calls++; }
+    best = Math.min(best, ((performance.now() - t0) / calls) * 1000);
+  }
+  t.diagnostic(`sampleDir from a margin beyond the reach: ${best.toFixed(3)} µs a call`);
+  console.log(`[nav timing] sampleDir from a margin beyond the reach: ${best.toFixed(3)} µs a call (${points.length} points)`);
+  assert.ok(best < 10, `sampleDir took ${best} µs on average from a margin beyond the reach`);
+});

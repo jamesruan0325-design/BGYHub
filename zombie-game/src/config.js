@@ -183,7 +183,7 @@ export const CONFIG = {
       radius: 0.34, height: 1.7, headRadius: 0.19, scale: 0.94, score: 150, staggerChance: 0.8,
     },
     spitter: {
-      id: 'spitter', name: '喷吐者', health: 85, speed: 1.9, speedJitter: 0.2,
+      id: 'spitter', name: '投毒者', health: 85, speed: 1.9, speedJitter: 0.2,
       damage: 10, attackRange: 1.3, attackWindup: 0.45, attackCooldown: 1.3,
       radius: 0.38, height: 1.8, headRadius: 0.22, scale: 1, score: 200, staggerChance: 0.6,
       spit: { minRange: 5, maxRange: 22, windup: 0.7, cooldown: 4.4, speed: 15, damage: 9, splashRadius: 1.6 },
@@ -293,6 +293,209 @@ export const CONFIG = {
     comboMaxSteps: 20,        // multiplier tops out at 1 + 20 * 0.1 = 3x
     waveClearBonus: 200,      // times the wave number
     flawlessBonus: 300,       // wave cleared without taking damage
+  },
+
+  /**
+   * The campaign mode (src/campaign/). Every number of it starts here and nothing in the campaign
+   * writes to CONFIG at run time. The wave mode reads none of this.
+   * Units as above, with one difference: angles here are in degrees, as a level designer reads
+   * them. A pair [a, b] is a range that is drawn from, or a value that rises from a to b.
+   * These are starting values: the stage that measures a number writes the tuned one back here.
+   */
+  campaign: {
+    // The most infected alive at once. The same on every quality preset, unlike
+    // quality.*.maxZombies: a chapter is one game, and a tide must not be smaller on a phone.
+    aliveCap: 24,
+    // How a chapter is drawn (src/campaign/levelworld.js). A material with more triangles than
+    // bucketTriangles in the whole chapter is one mesh for each sector, any other one mesh for the
+    // chapter. The number is high on purpose: a frame of a chapter is short of draw calls long
+    // before it is short of triangles, and a material cut by sector costs a call for every sector
+    // in sight. The arena's six point lights stand on the nearest burning lamps: chosen again
+    // every relight seconds, a light fades over `fade` seconds before it moves. lampReach and
+    // lampPower are the arena's own street lamp; tubeReach and tubePower a fluorescent tube's,
+    // unless the level gives a tube its own. moonStep: the moon's shadow box follows the camera
+    // in steps of this many metres. haloSize: metres across a lamp's halo. signFloor: the part of
+    // its own colour a sign of the town's atlas gives back with no light on it, so that every
+    // board can be read at night; signAnisotropy: filter taps on that atlas. paintedSign: how
+    // bright a painted sign of the arena's atlas is drawn in a chapter, where it shares the one
+    // mesh of the arena's lit signs (1 is a sign that glows). signsPerFrame: regions of the
+    // town's atlas painted in a frame after the build has painted the first room's.
+    world: {
+      bucketTriangles: 16000, relight: 0.5, fade: 0.4, lampReach: 27, lampPower: 240, moonStep: 4,
+      tubeReach: 15, tubePower: 60, haloSize: 3.4, signFloor: 0.25, signAnisotropy: 4, paintedSign: 0.42,
+      signsPerFrame: 4,
+    },
+    // Path fields (src/campaign/fields.js): one for each survivor, built out to `reach` metres of
+    // path. One of the `turns` places in the squad has its turn every `turn` seconds, so a field
+    // is turns * turn = 0.2 s old at most, the wave game's own interval.
+    fields: { reach: 72, turn: 0.05, turns: 4 },
+    // The road (src/campaign/road.js), which turns the director's orders into infected. types: the
+    // prologue's cast (owner's decision B-4); an order for any other type comes as a walker. Every
+    // standerBeat seconds the road looks which Stander spots can be filled unseen; every cullBeat
+    // seconds it judges who is left behind. stuck: an awake zombie farther than `near` metres from
+    // its prey that has got on less than `moved` metres in `window` seconds is hunting without
+    // moving; after `after` more seconds of that, unseen, it is taken out and one of its kind is
+    // ordered again from a hidden place. body: half the width of a body, in metres, for the test
+    // whether a place is in view (the widest of the cast is 0.45 m; a hand's breadth on top).
+    road: {
+      types: ['walker', 'runner', 'spitter', 'exploder'],
+      standerBeat: 0.2, cullBeat: 0.5, stuck: { near: 3, window: 2, moved: 0.5, after: 6 }, body: 0.5,
+    },
+    rules: {
+      regenCap: 25, liftHealth: 25, liftTime: 3, useRange: 1.6,
+      box: { heal: 60, time: 3, carry: 1, friendBelow: 60, friendCone: 30 },
+      // Seconds on the ground before dying: the first, the second, the third and every later time.
+      // downEye: metres above the ground of the eye of a player who is down.
+      downBars: [40, 25, 12], downHitCost: 1.5, crawlSpeed: 0.8, downEye: 0.55,
+      // What lies on the road (src/campaign/items.js) is taken within takeRadius metres. Only
+      // what lies within itemDrawWithin metres of the player is drawn; itemGlow is the share of
+      // its own colour a thing gives back with no light on it.
+      takeRadius: 1.5, itemDrawWithin: 45, itemGlow: 0.45,
+      still: { speed: 0.5, delay: 0.4, leave: 1.0 }, kickTime: 1, chainTime: 3, fuseTime: 4, eventUseTime: 1,
+      ammoFraction: 0.35, teammateDamageMul: 0.5,
+    },
+    // The director (src/campaign/pacing.js). The solo numbers were tuned on this chapter with the
+    // test bots (design stage 1.8; report c-tune): the phone player on the touch page, the mouse
+    // player on the desktop page, low preset, pixel ratio 1.5. "Choosing" is seeds 101 to 120,
+    // 20 runs a bot; "confirming" is seeds 201 to 240 for the phone player and 201 to 220 for
+    // the mouse player, run once on the numbers below. A rate comes with its standard error.
+    // Confirming, the numbers below: the phone player arrived without a retry in 62.5 % ± 7.7
+    // (25 of 40) and with up to 3 retries in 20 of 20 (seeds 201 to 220); the mouse player in
+    // 85 % ± 8 (17 of 20). Tides that lift strain by 20: 84 % ± 4 (70 of 83) and 78 % ± 9
+    // (18 of 23); tides of which nobody came within 3 m of the player: 10 % ± 3 and 13 % ± 7.
+    // The squad's numbers are still the start values of design 7.7.
+    director: {
+      strain: { perHealth: 1, near: { range: 7, perWeight: 2 }, hunt: { range: 25, each: 0.4, max: 4 }, down: 22, held: 12,
+                calmAfter: 2, calmRate: 6, slowRate: 1.5, humanShare: 0.6,
+                weights: { walker: 1, runner: 1.5, spitter: 1.5, exploder: 2, brute: 4, special: 2 } },
+      quiet: { length: [18, 34], afterShutter: [12, 18], strainBelow: 30, rushAfter: 6, dwell: 75, dwellMetres: 20 },
+      // dread.runners stays 0.2. Choosing, phone player, tides of 10 + 7p with 0.2 of them
+      // runners: 0.1 and 0.3 both arrived without a retry in 85 % ± 8 (17 of 20) against 80 % ± 9
+      // (16 of 20) with 0.2, and moved no other band by more than its error.
+      dread: { length: [14, 36], every: [3.5, 5.5], awakeBelow: 6, runners: 0.2, ahead: 0.7, toTide: 60, mercy: 85 },
+      // tide.solo: 10 + 7p, was 7 + 5p. Choosing, phone player, arrived without a retry: 6 + 4p
+      //   95 % ± 5 (19 of 20), 7 + 5p 100 % (20 of 20), 9 + 6p 90 % ± 7, 10 + 7p 80 % ± 9; tides
+      //   that lift strain by 20: 49 % ± 7, 53 % ± 7, 67 % ± 7, 70 % ± 6; tides of which nobody
+      //   came within 3 m of the player: 53 % ± 7, 45 % ± 7, 35 % ± 7, 26 % ± 6. Mouse player:
+      //   100, 100, 95, 95 % ± 5.
+      // tide.runners: 0.45, was 0.2; the hold's refills use the same share. Choosing, 10 + 7p,
+      //   arrived without a retry, phone player: 0.2 80 % ± 9, 0.4 85 % ± 8, 0.45 65 % ± 11,
+      //   0.5 45 % ± 11, 0.6 55 % ± 11; mouse player: 95 ± 5, 90 ± 7, 80 ± 9, 60 ± 11, 65 ± 11.
+      //   Tides of which nobody came within 3 m (phone): 26 % ± 6, 8 % ± 4, 15 % ± 5, 12 % ± 5,
+      //   17 % ± 6.
+      // The three together with lull.notWhile.count 0, choosing: phone player 70 % ± 10
+      //   (14 of 20), mouse player 85 % ± 8 (17 of 20).
+      tide:  { solo: { base: 10, perProgress: 7, pulse: 4 }, squad: { base: 18, perProgress: 8, pulse: 6 },
+               pulseEvery: 2.5, tightLess: 2, runners: 0.45, spitterFrom: 0.35, exploderFrom: 0.5,
+               maxTime: 45, endAwake: 4, mercy: 85, mercyFor: 3, warn: 3 },
+      // lull.notWhile.count: 0, was 4: a Lull begins when no awake infected is within `within`
+      //   metres of a survivor. With 4, in the choosing runs of nine sets of numbers (both bots),
+      //   14 of 58 lost runs (24 % ± 6) went down for the last time 0.7 to 6.8 s into a Lull that
+      //   had begun with 2 to 12 awake around the player. With 0: 0 of 9 choosing, 0 of 18
+      //   confirming. The price: the state stays 'tide' or 'hold' until the player is clear, a
+      //   median of 6.4 s after the director's end of a tide and 51 s at the longest (phone
+      //   player, confirming, 79 tides); nothing is created in that time.
+      lull:  { length: [10, 18], afterDown: [20, 28], notWhile: { count: 0, within: 14 }, endAwake: 3 },
+      hold:  { refillEvery: 4, mercy: 85, mercyFor: 3, mercyOff: 6, mercyMax: 2 },
+      // band: metres of path from the nearest survivor at which a hidden cell may take a spawn.
+      // The level lint (src/campaign/level.js) counts hidden cells in this same band.
+      // entryJitter: cells around an entry spot in which its yard is tried for a free one,
+      // entryTries times.
+      spawn: { band: [14, 34], darkBandMin: 9, probes: 48, picks: 3, wait: 6, entryClear: 12, entryJitter: 2, entryTries: 6 },
+      // standers.share stays 0.6. Choosing, phone player, arrived without a retry: with 0.4 of a
+      // tide runners, a share of 0.8 gave 70 % ± 10 against 85 % ± 8; with 0.5 of a tide runners,
+      // 0.8 gave 70 % ± 10 and 0.4 gave 80 % ± 9 against 45 % ± 11. More Standers made it harder
+      // in one pair and easier in the other: no direction to follow, so nothing was moved.
+      standers: { share: 0.6, runners: 0.1, create: 80, skip: 45, max: 10,
+                  wake: { view: 10, viewAngle: 120, near: 4, shot: 12, chain: 5, chainDelay: 0.4 } },
+      behind: { metres: 60, unseen: 10, lost: 2 },
+      items: { luck: 0.35, needWithin: 40, boxBelow: 50, ammoBelow: 0.4 },
+    },
+    events: {
+      // slide: seconds the leaves take to travel one step; the opening can be walked when they have arrived.
+      // gate.solo stays at the start values. Choosing, phone player, tides of 10 + 7p with 0.4 of
+      // them runners, arrived without a retry: awake [6, 10], refill 4 and notice 3, each moved
+      // alone, 80 % ± 9 (16 of 20) against 85 % ± 8 (17 of 20): no move larger than its error.
+      gate: { steps: 4, stepTime: 15, stepWidth: 2, passFrom: 2, noticeEvery: 15, bridgeShare: 0.7, slide: 1.5,
+              solo: { awake: [5, 8], refill: 3, notice: 2 }, squad: { awake: [10, 16], refill: 4, notice: 3 },
+              speaker: { health: 60, saves: 15 }, bruteAtStep: 4 },
+      bus:  { seat: 5, tries: [5, 25, 45, 65, 85], open: 88, awake: [8, 16], refill: 4, perTry: 4, bruteAtTry: 4, leaveAfter: 2 },
+    },
+    squad: {
+      slots: { side: 1.7, back: 2.0, rear: 3.4, point: 4 }, keep: 0.9, lane: { angle: 12, length: 10 },
+      sprintBeyond: 12, placeBeyond: 30, placeAfter: 4, placeBand: [8, 14],
+      reaction: 0.35, hit: [[8, 0.75], [20, 0.5], [35, 0.25]], leaveAim: 12, backArc: 90, close: 3,
+      guns: { smg:     { damage: 9, interval: 0.1, burst: [3, 5], rest: [0.4, 0.8], mag: 30, reload: 2.0 },
+              rifle:   { damage: 34, interval: 1.0, mag: 10, reload: 2.2 },
+              shotgun: { damage: [70, 25], range: [6, 12], interval: 1.0, mag: 6, reload: 2.6 } },
+      liftClear: 6, liftFriendDelay: 2, giveBelow: 40, giveClear: 8, selfBelow: 30, fetchWithin: 6,
+      lines: { every: 4, repeat: 30, uprightMax: 2 }, sound: { gain: 0.6, voicesEach: 2 },
+    },
+    // The campaign's own infected (milestone 3). The six types above keep their numbers.
+    zombies: {
+      tunneler: { health: 180, speed: 6.0, ring: 1.2, tell: 0.7, escape: 2.5, exposed: 3, hold: 8, damage: 6,
+                  victimMul: 0.5, kick: 1, stun: { within: 3, time: 2 }, max: 3 },
+      gong:     { health: 120, speed: 1.4, strokeEvery: 2.4, heard: 60, sees: 18, noAutoFire: true,
+                  alarm: { strokes: 3, gap: 0.6, wake: 35, runners: 6, every: 20 }, brass: { rings: 3, within: 4 } },
+      snuffer:  { health: 90, speed: 6.5, strike: 1.5, lamps: 3, darkAt: 2 },
+    },
+    touch: { tideMul: 1 },
+    // The test bots (src/campaign/bot.js). Switches for measuring, not numbers of the game; every one is 0 as
+    // the game ships. speaker: 0, the bot leaves the gate's loudspeaker alone; above 0, it shoots it out once
+    // the hold has run that many seconds. reaction and aimError: 0, every bot has its own (the mouse player's
+    // are in its files, the phone player's in bot/thumbs.js); above 0, the bots that play with keys and mouse
+    // notice a thing after `reaction` seconds and aim every shot with a spread of `aimError` radians, so that
+    // the mouse player can be run with the phone player's two numbers and without its thumbs.
+    bot: { speaker: 0, reaction: 0, aimError: 0 },
+    // The play HUD of a run (src/campaign/guide.js, src/hud.js). Metres: within `straight` of the
+    // goal's own thing (a chain, the control box) the objective's arrow points straight at it and
+    // no longer along the way; a named place counts as reached `arrive` short of it, and as ahead
+    // again only `back` farther back. Seconds: a notice of the loudspeaker stays `notice`, any
+    // other toast of the mode as long as the wave game's; a refusal's word stays `refusal`; the
+    // tide's arc stays for the warning's own seconds and `tideAfter` more; the notch a blow takes
+    // out of the down bar is seen for `notch`. bracket: the loudspeaker's mark is drawn while the
+    // loudspeaker is within `bracketWithin` metres, `bracketSize` metres across where it hangs,
+    // and never smaller than `bracketMin` or larger than `bracketMax` CSS pixels.
+    hud: {
+      straight: 30, arrive: 4, back: 3,
+      notice: 5, refusal: 1.6, tideAfter: 2, notch: 0.9,
+      bracketWithin: 70, bracketSize: 1.5, bracketMin: 18, bracketMax: 64,
+    },
+    // What a first run is told (src/campaign/coach.js). Seconds: a line stays up `show`, the next
+    // comes no sooner than `gap` after it, and one that has waited `drop` since its occasion was
+    // last there is dropped; `cap`: how long health must have stood at the cap. Metres: no line
+    // comes up while an infected that is awake is within `fight`; a sleeper counts as in view
+    // within `sleeper`, the gate's control box within `gateBox`. viewShare: the part of the
+    // view's width, from its middle, in which a thing counts as in view.
+    coach: { show: 6, gap: 1.5, drop: 20, fight: 4, cap: 3, sleeper: 25, gateBox: 20, viewShare: 0.8 },
+    // The screens of the mode (src/hud.js, src/main.js). endView: where the finished screen of a
+    // chapter looks from and at, each [x, y, z] in the chapter's own metres; the view sways `sway`
+    // metres to either side once in `period` seconds, with a field of view of `fov` degrees.
+    // c1: from the forecourt at the waiting hall's front, the shutter down under its sign.
+    screens: {
+      endView: { c1: { eye: [-7.5, 3.4, -251.5], look: [1.5, 3.1, -270], sway: 1.2, period: 26, fov: 62 } },
+    },
+    // How the mode sounds (src/campaign/sound.js; the cues and the beds themselves are in
+    // src/audio.js). cueVoices: one-shot voices the mode's cues may hold at once (design 7.5: 4 of
+    // 24, so that 8 stay free for the player's gun). cross: seconds a bed takes to cross over to
+    // the next; lullFade: the same for the Lull, in which the drone fades; roomIn: for the first
+    // bed of a run. warnAt: metres from the listener, toward the side the tide comes from, at
+    // which its warning is placed. notice: the loudspeaker's: `lead` seconds from the first note
+    // of its chime to its voice, which goes on for `seconds`. heart: seconds between beats while down, `slow` with a full bar and `fast` with
+    // an empty one, and how loud a beat is at each end (soft, loud; 1 is the wave game's loudest);
+    // first: seconds from the fall to the first beat. creak: seconds between metal creaks while
+    // the director is in Dread. chainY, gateY, wakeY: metres above the ground at which a chain,
+    // the gate's motor and a sleeper's throat sound.
+    // dip: the lamps before a tide (src/campaign/omens.js): every burning lamp within `reach`
+    // metres of the player dips once for each entry of `at`. An entry is the share of the
+    // warning's seconds at which a dip begins; it lasts `width` of them, falls to `depth` of the
+    // lamp's light in the first `fall` of its length and comes back in the last `rise` of it.
+    sound: {
+      cueVoices: 4, cross: 2, lullFade: 6, roomIn: 0.4, warnAt: 25, notice: { lead: 1.15, seconds: 6 },
+      heart: { slow: 1.0, fast: 0.36, soft: 0.55, loud: 1, first: 0.7 },
+      creak: [6, 13], chainY: 1.5, gateY: 0.6, wakeY: 1.4,
+      dip: { reach: 60, at: [0.1, 0.5], width: 0.24, depth: 0.3, fall: 0.2, rise: 0.4 },
+    },
   },
 
   quality: {

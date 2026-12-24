@@ -85,13 +85,14 @@ export const BROWSER_LOCALES = { zh: 'zh-CN', en: 'en-US' };
  * pointerLock: 'emulate' | 'deny' | 'real', see POINTER_LOCK_SCRIPTS.
  * mobile: a touch phone in landscape; its viewport is always 844x390, width and height are
  * for the desktop page (page.setViewportSize() resizes either afterwards).
+ * init: [[function, argument], ...] run in the page before any of its scripts (a harness's clock).
  * lang: one of BROWSER_LOCALES, 'zh' unless given: the browser's own language, which the page
  * takes its interface language from (src/i18n.js) unless the address or the page says otherwise.
  * `errors` holds every console error, page error and failed request; realErrors() leaves out
  * the ones that are not the page's fault.
  * @returns {{browser, context, page, logs:string[], errors:string[], close:Function}}
  */
-export async function openPage(url, { width = 1280, height = 720, mobile = false, scale = 1, pointerLock = 'emulate', lang = 'zh' } = {}) {
+export async function openPage(url, { width = 1280, height = 720, mobile = false, scale = 1, pointerLock = 'emulate', lang = 'zh', init = [] } = {}) {
   if (pointerLock !== 'real' && !Object.hasOwn(POINTER_LOCK_SCRIPTS, pointerLock)) {
     throw new Error(`unknown pointerLock mode: ${pointerLock}`);
   }
@@ -104,6 +105,7 @@ export async function openPage(url, { width = 1280, height = 720, mobile = false
           userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1' }
       : { viewport: { width, height }, deviceScaleFactor: scale, locale });
     if (pointerLock !== 'real') await context.addInitScript(POINTER_LOCK_SCRIPTS[pointerLock]);
+    for (const [script, arg] of init) await context.addInitScript(script, arg);
     const page = await context.newPage();
     const logs = [];
     const errors = [];

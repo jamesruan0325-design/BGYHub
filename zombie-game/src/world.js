@@ -23,15 +23,15 @@ import { mulberry32, rayAABB, TAU } from './mathutil.js';
 // Mood
 // ---------------------------------------------------------------------------------------
 
-const CJK_FONT = '"PingFang SC","Microsoft YaHei","Noto Sans CJK SC","Noto Sans SC","Source Han Sans SC","WenQuanYi Zen Hei","WenQuanYi Micro Hei",sans-serif';
+export const CJK_FONT = '"PingFang SC","Microsoft YaHei","Noto Sans CJK SC","Noto Sans SC","Source Han Sans SC","WenQuanYi Zen Hei","WenQuanYi Micro Hei",sans-serif';
 
 /** Fog colour = horizon colour of the sky, so distant geometry melts into the sky instead of a void. */
 const FOG_COLOR = 0x333e45;
 const FOG_DENSITY = 0.0125;
 const SKY_ZENITH = 0x0b1424;
 const MOON_LIGHT = 0xb8cdf0;
-const SODIUM = 0xffa64e;
-const TUBE_WHITE = 0xffe6bd;
+export const SODIUM = 0xffa64e;
+export const TUBE_WHITE = 0xffe6bd;
 
 /** Compass bearing of the moon (north-west) and its two elevations: the disc hangs low so it is
  *  in view over the water tower, the light comes from a little higher so shadows stay short. */
@@ -50,7 +50,7 @@ const ANISOTROPY_LOW = 2;    // ...on the low preset and on phones, where eight 
 
 const HUBCAP = 0x6f767b;
 
-const TINT = {
+export const TINT = {
   concrete: 0xa9a79f, concreteDark: 0x6f6e69, concreteLight: 0xc4c2b8,
   steel: 0x4f565c, steelDark: 0x2b3034, rust: 0x7a4a2c, rustDark: 0x55341f,
   rubber: 0x1b1c1e, glass: 0x10161c, chrome: 0x9aa2a8,
@@ -63,14 +63,14 @@ const TINT = {
 // Canvas textures
 // ---------------------------------------------------------------------------------------
 
-function makeCanvas(w, h) {
+export function makeCanvas(w, h) {
   const c = document.createElement('canvas');
   c.width = w;
   c.height = h;
   return c;
 }
 
-function toTexture(canvas, { srgb = true, repeat = false, anisotropy = 1 } = {}) {
+export function toTexture(canvas, { srgb = true, repeat = false, anisotropy = 1 } = {}) {
   const t = new THREE.CanvasTexture(canvas);
   if (srgb) t.colorSpace = THREE.SRGBColorSpace;
   if (repeat) { t.wrapS = THREE.RepeatWrapping; t.wrapT = THREE.RepeatWrapping; }
@@ -78,7 +78,7 @@ function toTexture(canvas, { srgb = true, repeat = false, anisotropy = 1 } = {})
   return t;
 }
 
-function softBlob(g, x, y, r, rgb, a) {
+export function softBlob(g, x, y, r, rgb, a) {
   const grad = g.createRadialGradient(x, y, 0, x, y, r);
   grad.addColorStop(0, `rgba(${rgb},${a})`);
   grad.addColorStop(1, `rgba(${rgb},0)`);
@@ -645,9 +645,9 @@ function paintGround(size, P) {
 
 // ---- signage --------------------------------------------------------------------------
 
-const ATLAS_SIZE = 1024;
+export const ATLAS_SIZE = 1024;
 /** Pixel rectangles [x, y, w, h] of every sign in the atlas. */
-const SIGN = {
+export const SIGN = {
   shop: [0, 0, 1024, 128],
   canopy: [0, 128, 512, 64],
   gate: [512, 128, 256, 64],
@@ -906,7 +906,17 @@ function paintSignAtlas() {
 /** Metres covered by one texture tile, per textured material. */
 const UV_TILE = { concrete: 4, metal: 2, wood: 1.2 };
 
-function createKit() {
+/**
+ * The kit and the prop builders below are exported for the worlds of the other game mode
+ * (src/campaign/), which are built from the same parts and drawn with the same materials.
+ * @param {() => number} [rand] where a tiled box draws its texture offset from. A world built from
+ *   data passes its own seeded generator and looks the same every time; the arena passes none and
+ *   keeps Math.random, so it draws exactly the random numbers it always did.
+ */
+export function createKit(rand) {
+  // Math.random is looked up at each draw, as it was when the kit called it by name: a page that
+  // puts a seeded generator in its place after the kit was made gets the same draws as before.
+  const random = rand || (() => Math.random());
   /** @type {Map<string, THREE.BufferGeometry[]>} */
   const buckets = new Map();
   const colliders = [];
@@ -965,8 +975,8 @@ function createKit() {
   /** Rescales a BoxGeometry's 0..1 face UVs to world metres so tiled textures keep their scale. */
   function scaleBoxUVs(geom, sx, sy, sz, tile) {
     const uv = geom.attributes.uv;
-    const ou = Math.random();
-    const ov = Math.random();
+    const ou = random();
+    const ov = random();
     for (let f = 0; f < 6; f++) {
       const su = (f < 2 ? sz : sx) / tile;
       const sv = (f === 2 || f === 3 ? sz : sy) / tile;
@@ -1115,7 +1125,9 @@ function createKit() {
     buckets.clear();
   }
 
-  return { box, cyl, rod, beam, ring, sign, curvedSign, collide, at, finish, colliders };
+  // `buckets` is what finish() would merge, by material: a world of several kits may take some
+  // of them out first and merge them its own way (one mesh for a material it holds little of).
+  return { box, cyl, rod, beam, ring, sign, curvedSign, collide, at, finish, colliders, buckets };
 }
 
 // ---------------------------------------------------------------------------------------
@@ -1123,7 +1135,7 @@ function createKit() {
 // ---------------------------------------------------------------------------------------
 
 /** A row of `count` 3 m jersey barriers along `axis`, centred on (x, z): low cover, one collider. */
-function barrierLine(k, x, z, axis, count, rnd) {
+export function barrierLine(k, x, z, axis, count, rnd) {
   const f = k.at(x, z, axis === 'x' ? 0 : Math.PI / 2);
   const len = count * 3;
   for (let i = 0; i < count; i++) {
@@ -1140,7 +1152,7 @@ function barrierLine(k, x, z, axis, count, rnd) {
  * Car wreck, 4.4 × 1.8 m, nose toward local +X. kind: 'sedan' | 'taxi' | 'burnt' | 'blocks'.
  * Two colliders: the body blocks walking and bullets, the glasshouse only bullets.
  */
-function carWreck(k, x, z, ry, body, kind, rnd) {
+export function carWreck(k, x, z, ry, body, kind, rnd) {
   const f = k.at(x, z, ry);
   const burnt = kind === 'burnt';
   const paintTint = burnt ? TINT.rustDark : body;
@@ -1176,7 +1188,7 @@ function carWreck(k, x, z, ry, body, kind, rnd) {
 }
 
 /** Pickup truck wreck, 5.2 × 1.9 m, nose toward local +X, junk in the bed. */
-function pickupWreck(k, x, z, ry, body) {
+export function pickupWreck(k, x, z, ry, body) {
   const f = k.at(x, z, ry);
   f.box('paint', 5.2, 0.66, 1.9, 0, 0.32, 0, body, { bottom: TINT.steelDark, cast: true });
   f.box('paint', 5.26, 0.18, 1.8, 0, 0.36, 0, TINT.steelDark);
@@ -1200,7 +1212,7 @@ function pickupWreck(k, x, z, ry, body) {
 }
 
 /** City bus wreck, 11.5 × 2.55 × 3.05 m, nose toward local +X. One collider (the shape is a box). */
-function busWreck(k, x, z, ry) {
+export function busWreck(k, x, z, ry) {
   const f = k.at(x, z, ry);
   const cream = 0xbdb69e;
   f.box('paint', 11.5, 1.0, 2.55, 0, 0.32, 0, cream, { bottom: 0x4a463c, cast: true });
@@ -1231,7 +1243,7 @@ function busWreck(k, x, z, ry) {
 }
 
 /** Fuel tanker, 11 × 2.6 m, cab toward local +X. One collider: cab and tank are the same height. */
-function tankerTruck(k, x, z, ry) {
+export function tankerTruck(k, x, z, ry) {
   const f = k.at(x, z, ry);
   const cabTint = 0xa8502c;
   f.box('paint', 2.4, 1.5, 2.5, 4.3, 0.55, 0, cabTint, { bottom: 0x4a2a1c, cast: true });
@@ -1273,7 +1285,7 @@ function tankerTruck(k, x, z, ry) {
  * Shipping container (2.44 wide, 2.59 high) lying along local X, standing on height y.
  * Returns nothing; the caller registers colliders because stacks share them.
  */
-function container(k, x, z, ry, len, tint, y, withCode) {
+export function container(k, x, z, ry, len, tint, y, withCode) {
   const f = k.at(x, z, ry);
   const dark = new THREE.Color(tint).multiplyScalar(0.55).getHex();
   f.box('metal', len, 2.59, 2.44, 0, y, 0, tint, { bottom: dark, cast: true });
@@ -1293,7 +1305,7 @@ function container(k, x, z, ry, len, tint, y, withCode) {
 }
 
 /** Wheelie skip, 2.2 × 1.3 m footprint, long side along local X. */
-function dumpster(f, lx, tint, lidOpen) {
+export function dumpster(f, lx, tint, lidOpen) {
   const dark = new THREE.Color(tint).multiplyScalar(0.5).getHex();
   f.box('paint', 2.12, 1.1, 1.24, lx, 0.14, 0, tint, { bottom: dark, taper: [1, 0.94], cast: true });
   for (const sx of [-0.7, 0, 0.7]) for (const sz of [-1, 1]) f.box('paint', 0.08, 1.0, 0.05, lx + sx, 0.2, sz * 0.61, dark);
@@ -1302,13 +1314,13 @@ function dumpster(f, lx, tint, lidOpen) {
   for (const sx of [-0.85, 0.85]) for (const sz of [-0.5, 0.5]) f.cyl('matte', 0.08, 0.08, 0.14, lx + sx, 0, sz, TINT.rubber, { seg: 6 });
 }
 
-function tyreStack(k, x, z, count, rnd) {
+export function tyreStack(k, x, z, count, rnd) {
   for (let i = 0; i < count; i++) {
     k.ring('matte', 0.3, 0.125, x + (rnd() - 0.5) * 0.07, 0.125 + i * 0.245, z + (rnd() - 0.5) * 0.07, i % 3 === 1 ? 0x242527 : TINT.rubber, { cast: i === 0 });
   }
 }
 
-function palletStack(k, x, z, count, rnd) {
+export function palletStack(k, x, z, count, rnd) {
   for (let i = 0; i < count; i++) {
     const y = i * 0.15;
     const ry = (rnd() - 0.5) * 0.12;
@@ -1319,12 +1331,12 @@ function palletStack(k, x, z, count, rnd) {
   }
 }
 
-function crate(k, x, y, z, size, ry, tint) {
+export function crate(k, x, y, z, size, ry, tint) {
   k.box('wood', size, size, size, x, y, z, tint, { ry, cast: true, bottom: TINT.woodDark });
   for (const dy of [0, size - 0.1]) k.box('wood', size + 0.05, 0.1, size + 0.05, x, y + dy, z, TINT.woodDark, { ry });
 }
 
-function trafficCone(k, x, z, rnd) {
+export function trafficCone(k, x, z, rnd) {
   const lean = rnd() < 0.25 ? 1.45 : 0;                     // some have been knocked over
   k.box('matte', 0.34, 0.04, 0.34, x, 0, z, 0x1c1c1e);
   k.cyl('matte', 0.03, 0.14, 0.5, x, lean ? 0.14 : 0.04, z, 0xd2561e, { seg: 8, rz: lean, ry: rnd() * TAU });
@@ -1332,7 +1344,7 @@ function trafficCone(k, x, z, rnd) {
 }
 
 /** Leafless tree: leaning trunk plus recursively forking limbs. The collider covers the trunk only. */
-function deadTree(k, x, z, rnd) {
+export function deadTree(k, x, z, rnd) {
   const trunkH = 2.6 + rnd() * 0.8;
   const tx = x + (rnd() - 0.5) * 0.5;
   const tz = z + (rnd() - 0.5) * 0.5;
@@ -1370,7 +1382,7 @@ function deadTree(k, x, z, rnd) {
  * Street lamp: 7 m pole with an arm reaching toward (dirX, dirZ). Returns the lamp head position.
  * A dead lamp gets a dark, drooping head and no glow.
  */
-function lampPost(k, x, z, dirX, dirZ, dead) {
+export function lampPost(k, x, z, dirX, dirZ, dead) {
   const pole = 0x3a4246;
   k.box('concrete', 0.5, 0.25, 0.5, x, 0, z, TINT.concrete);
   k.cyl('paint', 0.07, 0.11, 7.0, x, 0.25, z, pole, { seg: 7, cast: true });
@@ -2044,6 +2056,13 @@ export function createWorld(ctx) {
   };
   materials.signGlow.color.setScalar(1.5);
 
+  // Everything of the arena that another world must not show hangs under one group: the ground,
+  // the props, the fence, the clutter, the horizon, the halos and the beacon. The lights, the sky
+  // and the dust stay in the scene itself: whichever world is shown uses them (see setVisible).
+  const arenaGroup = new THREE.Group();
+  arenaGroup.name = 'arena';
+  scene.add(arenaGroup);
+
   // ---- ground ----
   const groundSize = lowSpec ? 1024 : 2048;
   const groundMap = toTexture(paintGround(groundSize, GROUND_COLOR), { anisotropy: maxAniso });
@@ -2075,12 +2094,12 @@ export function createWorld(ctx) {
     ground.name = 'world:ground';
     ground.receiveShadow = true;
     ground.matrixAutoUpdate = false;
-    scene.add(ground);
+    arenaGroup.add(ground);
   }
 
   // ---- static geometry and colliders ----
   const k = createKit();
-  buildPerimeter(k, scene, half, arena.wallHeight, wireTex, rnd);
+  buildPerimeter(k, arenaGroup, half, arena.wallHeight, wireTex, rnd);
   buildCanopy(k, rnd);
   buildShop(k);
   buildPylon(k);
@@ -2110,9 +2129,9 @@ export function createWorld(ctx) {
     lampPost(k, -29.5, 40.2, 0, -1, false),
   ];
   lampPost(k, -21, -19, 0.7, 0.7, true);
-  buildClutter(k, scene, tuftTex, rnd, half);
+  buildClutter(k, arenaGroup, tuftTex, rnd, half);
 
-  k.finish(scene, materials);
+  k.finish(arenaGroup, materials);
   const colliders = k.colliders;
 
   // ---- lights ----
@@ -2206,7 +2225,7 @@ export function createWorld(ctx) {
     const mesh = new THREE.Mesh(mergeGeometries(parts, false), tubeMat);
     mesh.name = 'world:tubes';
     mesh.matrixAutoUpdate = false;
-    scene.add(mesh);
+    arenaGroup.add(mesh);
   }
 
   // Halos: additive sprites on every burning lamp, and the beacon on the water tower.
@@ -2216,7 +2235,7 @@ export function createWorld(ctx) {
     const s = new THREE.Sprite(i === 1 ? buzzHaloMat : haloMat);
     s.position.copy(p);
     s.scale.set(3.4, 3.4, 1);
-    scene.add(s);
+    arenaGroup.add(s);
   });
   const beaconPos = new THREE.Vector3(-31, 16.6, -31);
   const beaconMat = new THREE.MeshBasicMaterial({ color: 0xff2a1a });
@@ -2225,16 +2244,16 @@ export function createWorld(ctx) {
   beacon.position.copy(beaconPos);
   beacon.matrixAutoUpdate = false;
   beacon.updateMatrix();
-  scene.add(beacon);
+  arenaGroup.add(beacon);
   const beaconHaloMat = new THREE.SpriteMaterial({ map: glowTex, color: 0xff2a1a, blending: THREE.AdditiveBlending, depthWrite: false, transparent: true, fog: false });
   const beaconHalo = new THREE.Sprite(beaconHaloMat);
   beaconHalo.position.copy(beaconPos);
-  scene.add(beaconHalo);
+  arenaGroup.add(beaconHalo);
 
   // ---- sky and horizon ----
   const sky = buildSky(moonDiscDir);
   scene.add(sky.group);
-  buildHorizon(scene, treelineTex);
+  buildHorizon(arenaGroup, treelineTex);
 
   // ---- drifting dust, catching the lamp light ----
   const dustCount = Math.round(520 * (ctx.quality.particles || 1));
@@ -2275,6 +2294,53 @@ export function createWorld(ctx) {
   const canopyDustColor = dustMat.uniforms.uLampColor.value[lampLights.length];
   const canopyDustBase = canopyDustColor.clone();
 
+  // ---- one world of several ----
+  // A world of the other game mode is lit by the same six point lights, under the same moon, sky
+  // and dust, and drawn with the same materials: a seventh light or a second set of materials would
+  // compile every lit shader again. It borrows them through `shared`, hides the arena meanwhile,
+  // and setVisible(true) puts back whatever it may have moved.
+  const lightHome = dustLights.map((l) => ({ position: l.position.clone(), color: l.color.clone(), distance: l.distance, intensity: l.intensity }));
+  const moonHome = { position: moon.position.clone(), target: moon.target.position.clone() };
+  let shown = true;
+
+  /**
+   * Place point light `i` of the six (0 to 5) and let the dust catch its light there; intensity 0
+   * puts it out. For a world that has hidden the arena: while the arena is on show its own
+   * flicker writes the intensity of three of them every frame.
+   */
+  function setLamp(i, x, y, z, color, distance, intensity) {
+    const light = dustLights[i];
+    if (!light) return;
+    light.position.set(x, y, z);
+    light.color.set(color);
+    light.distance = distance;
+    light.intensity = intensity;
+    dustMat.uniforms.uLampPos.value[i].copy(light.position);
+    dustMat.uniforms.uLampColor.value[i].copy(light.color).multiplyScalar(intensity / 60);
+  }
+
+  /**
+   * Show or hide the arena. Hidden, update() still moves the sky and the dust and leaves the
+   * lights alone. Shown again, the six point lights, the dust that catches them, the moon with its
+   * shadow box, the fog and the background are as the arena had them.
+   */
+  function setVisible(on) {
+    shown = !!on;
+    arenaGroup.visible = shown;
+    if (!shown) return;
+    for (let i = 0; i < dustLights.length; i++) {
+      const home = lightHome[i];
+      setLamp(i, home.position.x, home.position.y, home.position.z, home.color, home.distance, home.intensity);
+    }
+    moon.position.copy(moonHome.position);
+    moon.target.position.copy(moonHome.target);
+    fitShadowCamera(moon, half + 2, 16);
+    scene.fog.color.setHex(FOG_COLOR);
+    scene.fog.density = FOG_DENSITY;
+    scene.background.setHex(FOG_COLOR);
+    update(0);
+  }
+
   // ---- ambient animation ----
   const drawSize = new THREE.Vector2();
   let time = 0;
@@ -2282,26 +2348,30 @@ export function createWorld(ctx) {
   function update(dt) {
     if (dt > 0) time += dt;
 
-    const tube = tubeFlicker(time);
-    canopyLight.intensity = CANOPY_INTENSITY * tube;
-    tubeMat.color.setScalar(0.12 + 0.88 * tube);
-    canopyDustColor.copy(canopyDustBase).multiplyScalar(tube);
+    // The arena's own lamps flicker only while the arena is the world on show: hidden, three of
+    // its six point lights are another world's to place and to dim (see `shared`).
+    if (shown) {
+      const tube = tubeFlicker(time);
+      canopyLight.intensity = CANOPY_INTENSITY * tube;
+      tubeMat.color.setScalar(0.12 + 0.88 * tube);
+      canopyDustColor.copy(canopyDustBase).multiplyScalar(tube);
 
-    // One sodium lamp buzzes, and the far end of the shop sign keeps dropping out.
-    const buzz = 0.9 + 0.1 * Math.sin(time * 23) * Math.sin(time * 3.1);
-    lampLights[1].intensity = BUZZ_INTENSITY * buzz;
-    buzzHaloMat.opacity = buzz;
-    const signOn = hash1(Math.floor(time * 7)) > 0.3 || Math.sin(time * 0.7) > 0.2 ? 1 : 0.12;
-    flickerSignMat.color.setScalar(1.5 * signOn);
-    shopLight.intensity = SHOP_INTENSITY * (0.72 + 0.28 * signOn);
+      // One sodium lamp buzzes, and the far end of the shop sign keeps dropping out.
+      const buzz = 0.9 + 0.1 * Math.sin(time * 23) * Math.sin(time * 3.1);
+      lampLights[1].intensity = BUZZ_INTENSITY * buzz;
+      buzzHaloMat.opacity = buzz;
+      const signOn = hash1(Math.floor(time * 7)) > 0.3 || Math.sin(time * 0.7) > 0.2 ? 1 : 0.12;
+      flickerSignMat.color.setScalar(1.5 * signOn);
+      shopLight.intensity = SHOP_INTENSITY * (0.72 + 0.28 * signOn);
 
-    // Beacon: a slow red pulse every 2.6 s.
-    const phase = (time / 2.6) % 1;
-    const pulse = phase < 0.4 ? Math.pow(Math.sin((phase / 0.4) * Math.PI), 2) : 0;
-    beaconMat.color.copy(beaconColor).multiplyScalar(0.25 + 5 * pulse);
-    beaconHaloMat.opacity = 0.12 + 0.88 * pulse;
-    const haloSize = 2.2 + 5 * pulse;
-    beaconHalo.scale.set(haloSize, haloSize, 1);
+      // Beacon: a slow red pulse every 2.6 s.
+      const phase = (time / 2.6) % 1;
+      const pulse = phase < 0.4 ? Math.pow(Math.sin((phase / 0.4) * Math.PI), 2) : 0;
+      beaconMat.color.copy(beaconColor).multiplyScalar(0.25 + 5 * pulse);
+      beaconHaloMat.opacity = 0.12 + 0.88 * pulse;
+      const haloSize = 2.2 + 5 * pulse;
+      beaconHalo.scale.set(haloSize, haloSize, 1);
+    }
 
     sky.group.position.copy(camera.position);
     sky.skyMat.uniforms.uTime.value = time;
@@ -2373,11 +2443,16 @@ export function createWorld(ctx) {
     titleShot: { radius: 31, height: 10, lookY: 2 },
     raycast,
     update,
+    /** The group everything of the arena hangs under (not the lights, the sky or the dust). */
+    group: arenaGroup,
+    setVisible,
+    /** What another world borrows while the arena is hidden (see "one world of several" above). */
+    shared: { materials, glowTexture: glowTex, lampCount: dustLights.length, setLamp, moon },
   };
 }
 
 /** Fits a directional light's orthographic shadow camera around the arena box (±extent, 0..height). */
-function fitShadowCamera(light, extent, height) {
+export function fitShadowCamera(light, extent, height) {
   const cam = light.shadow.camera;
   light.updateMatrixWorld();
   light.target.updateMatrixWorld();

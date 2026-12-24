@@ -1,0 +1,962 @@
+// Scene tests in Node of the second game's sound: the part of a run that asks for it
+// (src/campaign/sound.js), what the sound system does for it (audio.road in src/audio.js), and the
+// lamps that dip before a tide (src/campaign/omens.js, on the real chapter world). The real
+// modules run against a stand-in AudioContext that makes no sound and keeps count: every node
+// made, what it is connected to, whether it was started, stopped and let go, and where each of
+// its parameters was last sent.
+//
+// What it pins:
+//   - nothing of the mode exists before a campaign run begins: no node, no buffer, no listener
+//   - a scripted minute (tools/lib/sound-minute.js: a tide's warning, a hold with two notices, a
+//     chain, gunfire) never has more than four of the mode's cues sounding, and no shot of the
+//     player's gun goes unheard in it; without the cap the same minute would have more
+//   - the bed is nodes of its own: it takes no voice of the pool, and a change of bed makes nothing
+//   - when the run is left, what is alive in the sound system is what a fresh page has
+//   - a paused run is silent; the heart and the bed are back when it goes on, and a long cue is
+//     taken up again where it stood
+//   - volume and mute reach every new sound: none has a way to the output past the master
+//   - a lamp dips twice in a warning's seconds and is as it was after it, after the run's end,
+//     after leaving and at the next start; a lamp that is out stays out; nothing is created
+// Run: npm test
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import * as THREE from 'three';
+import { CONFIG } from '../src/config.js';
+import { createEvents } from '../src/events.js';
+import { mulberry32 } from '../src/mathutil.js';
+import { compileLevel } from '../src/campaign/level.js';
+import { LEVEL } from '../src/campaign/levels/c1-oldstreet.js';
+import { createSound } from '../src/campaign/sound.js';
+import { createOmens, dipLevel } from '../src/campaign/omens.js';
+import { createMinuteStage, MINUTE_SECONDS, MINUTE_STEP } from '../tools/lib/sound-minute.js';
+
+// ---- a stand-in for Web Audio that keeps count ------------------------------------------------
+
+const METHODS = ['setValueAtTime', 'linearRampToValueAtTime', 'exponentialRampToValueAtTime', 'setTargetAtTime'];
+
+/** A parameter of a node: `target` is the value it was last sent to. */
+function makeParam(value = 0) {
+  const p = { value, target: value, writes: 0 };
+  for (const m of METHODS) p[m] = (v) => { p.target = v; p.writes += 1; return p; };
+  p.setValueCurveAtTime = (curve) => { p.target = curve[curve.length - 1]; p.writes += 1; return p; };
+  p.cancelScheduledValues = () => p;
+  p.cancelAndHoldAtTime = () => p;
+  return p;
+}
+
+const PARAMS = {
+  gain: ['gain'], oscillator: ['frequency', 'detune'], filter: ['frequency', 'Q', 'gain', 'detune'], source: ['playbackRate', 'detune'],
+  panner: ['pan'], compressor: ['threshold', 'knee', 'ratio', 'attack', 'release'], shaper: [], convolver: [], destination: [],
+};
+const START = { gain: 1, frequency: 440, Q: 1, playbackRate: 1 };
+
+class CountingContext {
+  constructor() {
+    this.state = 'running';
+    this.currentTime = 1;
+    this.sampleRate = 8000;
+    this.made = [];                 // every node, in the order it was made
+    this.buffers = 0;
+    this.tag = '';                  // whoever is at work marks what is made meanwhile
+    this.destination = this.node('destination');
+    CountingContext.last = this;
+  }
+
+  node(kind) {
+    const context = this;
+    // outs: what it is connected to now. wired: everything it was ever connected to (a node let go keeps that record).
+    const n = { kind, tag: this.tag, index: this.made.length, outs: [], wired: [], started: false, stopped: false, gone: false };
+    for (const name of PARAMS[kind]) n[name] = makeParam(START[name] || 0);
+    n.connect = (to) => { n.outs.push(to); n.wired.push(to); return to; };
+    n.disconnect = () => { n.outs.length = 0; n.gone = true; };
+    if (kind === 'oscillator' || kind === 'source') {
+      n.start = () => { n.started = true; };
+      n.stop = () => { n.stopped = true; };
+    }
+    context.made.push(n);
+    return n;
+  }
+
+  createGain() { return this.node('gain'); }
+  createOscillator() { return this.node('oscillator'); }
+  createBiquadFilter() { return this.node('filter'); }
+  createBufferSource() { return this.node('source'); }
+  createStereoPanner() { return this.node('panner'); }
+  createDynamicsCompressor() { return this.node('compressor'); }
+  createWaveShaper() { return this.node('shaper'); }
+  createConvolver() { return this.node('convolver'); }
+  createBuffer(channels, length, rate) {
+    this.buffers += 1;
+    const data = Array.from({ length: channels }, () => new Float32Array(length));
+    return { numberOfChannels: channels, length, sampleRate: rate, duration: length / rate, getChannelData: (c) => data[c] };
+  }
+  resume() { return Promise.resolve(); }
+  suspend() { return Promise.resolve(); }
+  close() { return Promise.resolve(); }
+
+  /** The nodes that were made and not let go. */
+  alive() { return this.made.filter((n) => !n.gone); }
+}
+
+globalThis.window = { AudioContext: CountingContext, addEventListener() {} };
+const { createAudio, SOUNDS, ROAD_BEDS, MIX_LEVELS } = await import('../src/audio.js');
+
+// The chapter's world paints its textures on a canvas: in Node one that takes every call.
+const paint = new Proxy({}, { get: (o, k) => (k in o ? o[k] : () => paint), set: (o, k, v) => { o[k] = v; return true; } });
+if (typeof globalThis.document === 'undefined') {
+  globalThis.document = { hidden: false, addEventListener() {}, createElement: () => ({ width: 0, height: 0, style: {}, getContext: () => paint }) };
+}
+const { createLevelWorld } = await import('../src/campaign/levelworld.js');
+
+const S = CONFIG.campaign.sound;
+const MODULES = { CONFIG, createEvents, createAudio, createSound };
+/** The sounds only the mode plays: the catalogue from its first cue on. */
+const ROAD_CUES = Object.keys(SOUNDS).slice(Object.keys(SOUNDS).indexOf('tideWarning'));
+const GUNS = ['pistol', 'rifle', 'smg'];
+
+/** A bus that counts its listeners. */
+function countingEvents() {
+  const events = createEvents();
+  const on = events.on;
+  events.listeners = 0;
+  events.on = (name, fn) => {
+    const off = on(name, fn);
+    events.listeners += 1;
+    let done = false;
+    return () => { if (!done) { done = true; events.listeners -= 1; off(); } };
+  };
+  return events;
+}
+
+/**
+ * The minute's stage with the page's random stream replaced by a seeded one while it is built
+ * (the wave game's beds draw from it), a counting bus, and a mark on every node the mode makes.
+ */
+function minuteStage(options) {
+  const random = Math.random;
+  Math.random = mulberry32(20240);
+  try {
+    const stage = createMinuteStage({ ...MODULES, createEvents: countingEvents }, options);
+    stage.audio.unlock();
+    stage.fake = stage.audio.context;
+    const road = stage.audio.road;
+    for (const name of ['open', 'cue']) {
+      const call = road[name];
+      road[name] = (...args) => {
+        stage.fake.tag = 'road';
+        try { return call(...args); } finally { stage.fake.tag = ''; }
+      };
+    }
+    stage.begin();
+    /** Play the script from one of its seconds to another, frame by frame. */
+    stage.run = (from, to, each) => {
+      const frames = Math.round((to - from) / MINUTE_STEP);
+      for (let i = 0; i < frames; i++) {
+        stage.fake.currentTime += MINUTE_STEP;
+        stage.frame(from + (i + 1) * MINUTE_STEP, MINUTE_STEP);
+        if (each) each(from + (i + 1) * MINUTE_STEP);
+      }
+    };
+    /** Let seconds pass with nothing of the script: the part and the sound system are stepped, no event is sent. */
+    stage.idle = (seconds) => {
+      for (let i = 0; i < Math.round(seconds / MINUTE_STEP); i++) {
+        stage.fake.currentTime += MINUTE_STEP;
+        if (stage.part) stage.part.step(MINUTE_STEP);
+        stage.audio.update(MINUTE_STEP);
+      }
+    };
+    return stage;
+  } finally {
+    Math.random = random;
+  }
+}
+
+/** Watch a sound of the catalogue: how often its builder ran. Returns what puts the builder back. */
+function watch(ids, counts) {
+  const kept = ids.map((id) => SOUNDS[id].build);
+  ids.forEach((id, i) => {
+    counts[id] = 0;
+    SOUNDS[id].build = (...args) => { counts[id] += 1; return kept[i](...args); };
+  });
+  return () => ids.forEach((id, i) => { SOUNDS[id].build = kept[i]; });
+}
+
+// ---- nothing on a wave path -------------------------------------------------------------------
+
+test('campaign sound: nothing of the mode exists before a run begins: no node, no buffer, no listener, no sound system', () => {
+  const events = countingEvents();
+  const ctx = { config: CONFIG, events, settings: { volume: 0.8, muted: false }, state: { mode: 'title' }, camera: null, player: { pos: { x: 0, y: 0, z: 0 }, health: 100, maxHealth: 100, alive: true }, audio: null };
+  ctx.audio = createAudio(ctx);
+  const listening = events.listeners;
+  const host = { run: {}, chapter: null, playing: false, part: () => null };
+  const sound = createSound(ctx, host);
+  const omens = createOmens(ctx, host);
+  assert.equal(events.listeners, listening, 'making the two parts, as the page does at its start, listens to nothing');
+  assert.equal(ctx.audio.context, null, 'and wakes no sound system');
+  assert.deepEqual(sound.snapshot(), { open: false, bed: '', cues: 0, peak: 0, played: 0, dropped: 0, heart: false, held: [] });
+  assert.deepEqual(omens.snapshot(), { dipping: false, lamps: 0, level: 1, warnings: 0 });
+
+  // A wave run: the sound system is up, and a minute of the wave game's own events is heard.
+  ctx.audio.unlock();
+  const fake = ctx.audio.context;
+  ctx.state.mode = 'playing';
+  events.emit('game:start', {});
+  const nodes = () => fake.made.length;
+  const before = { nodes: nodes(), buffers: fake.buffers };
+  const road = ctx.audio.road;
+  assert.equal(road.stats.open, false);
+  assert.equal(road.cue('notice', { seconds: 6 }, { x: 0, y: 0, z: 0 }, 0), null, 'a cue asked for with no run open is not played');
+  assert.equal(road.bed('dread', 2), false, 'nor a bed');
+  road.follow();
+  road.holdHeart(true);
+  road.stop(null, 0);
+  road.close();
+  assert.equal(road.count(), 0);
+  assert.deepEqual({ nodes: nodes(), buffers: fake.buffers }, before, 'none of those calls made a node or a buffer');
+  // The events of the mode, were one to stray into a wave run, are heard by nobody of the mode.
+  for (const name of ['campaign:tide', 'campaign:notice', 'campaign:ring', 'campaign:door', 'campaign:gate', 'campaign:heal', 'campaign:down', 'campaign:take', 'campaign:wake']) {
+    events.emit(name, { id: 'gate', kind: 'chain', state: 'begin', phase: 'start', side: 'ahead', seconds: 3, type: 'walker', x: 0, z: 0 });
+  }
+  sound.step(1 / 60);
+  omens.step(1 / 60);
+  assert.deepEqual({ nodes: nodes(), buffers: fake.buffers }, before);
+  assert.equal(events.listeners, listening);
+
+  // The wave game's heart is its own: with 10 % health it beats, held by nobody.
+  const counts = {};
+  const restore = watch(['heartbeat'], counts);
+  try {
+    ctx.player.health = 10;
+    for (let i = 0; i < 120; i++) { fake.currentTime += 1 / 60; ctx.audio.update(1 / 60); }
+    assert.ok(counts.heartbeat >= 2, `the wave game's heartbeat: ${counts.heartbeat} beats in two seconds`);
+  } finally {
+    restore();
+  }
+});
+
+// ---- the scripted minute ----------------------------------------------------------------------
+
+test('campaign sound: in the scripted minute never more than four cues sound at once, and every shot of the gun is heard', () => {
+  const counts = {};
+  const restore = watch([...GUNS, ...ROAD_CUES, 'heartbeat'], counts);
+  try {
+    const stage = minuteStage();
+    const road = stage.audio.road;
+    const stats = stage.audio.stats;
+    const shots = { pistol: 0, rifle: 0, smg: 0 };
+    for (const [, what, payload] of stage.script) if (what === 'weapon:fire') shots[payload.weaponId] += 1;
+    assert.ok(shots.pistol > 60 && shots.rifle > 60 && shots.smg > 60, 'gunfire of three guns');
+
+    let peak = 0;                   // counted here, frame by frame: cue voices that still sound
+    let peakShots = 0;
+    const beds = [];
+    stage.run(0, MINUTE_SECONDS, () => {
+      peak = Math.max(peak, road.count());
+      peakShots = Math.max(peakShots, stats.live[0] + stats.live[1]);
+      if (beds[beds.length - 1] !== road.stats.bed) beds.push(road.stats.bed);
+    });
+
+    assert.equal(S.cueVoices, 4, 'the cap is the design\'s');
+    assert.ok(road.stats.peakCues <= 4, `the sound system saw ${road.stats.peakCues} cues at once`);
+    assert.ok(peak <= 4, `counted frame by frame: ${peak}`);
+    assert.equal(road.stats.peakCues, 4, 'and the minute is dense enough to reach the cap');
+    assert.ok(road.stats.dropped + road.stats.stolen > 0, 'which then held a cue back or ended one early');
+    for (const id of GUNS) assert.equal(counts[id], shots[id], `${id}: every one of its ${shots[id]} shots was played`);
+    assert.ok(peakShots <= 24, `one-shot voices at once: ${peakShots} of 24`);
+
+    // What the minute was made of: each of these was heard at least once.
+    for (const id of ['tideWarning', 'shutterWork', 'shutterStop', 'gateSwitch', 'gateMotor', 'gateStop', 'speakerHit', 'speakerDie', 'healWork', 'healDone', 'dullTick', 'fall', 'standUp', 'checkpoint', 'take', 'wakeStart']) {
+      assert.ok(counts[id] >= 1, `${id} was played`);
+    }
+    assert.equal(counts.notice, 2, 'two notices');
+    assert.equal(counts.tideWarning, 1);
+    assert.ok(counts.take >= 3, 'ammunition, a box, a grenade');
+    assert.ok(counts.heartbeat >= 8, `the heart while down: ${counts.heartbeat} beats in seven seconds`);
+    assert.deepEqual(beds, ['room', 'quiet', 'dread', 'tide', 'lull', 'hold'], 'the bed followed the director');
+    stage.end();
+  } finally {
+    restore();
+  }
+});
+
+test('campaign sound: it is the cap that holds the minute to four: with the cap lifted the same minute has more', () => {
+  const kept = S.cueVoices;
+  S.cueVoices = 24;
+  try {
+    const stage = minuteStage();
+    stage.run(0, MINUTE_SECONDS);
+    assert.ok(stage.audio.road.stats.peakCues > 4, `uncapped: ${stage.audio.road.stats.peakCues} cues at once`);
+    stage.end();
+  } finally {
+    S.cueVoices = kept;
+  }
+});
+
+test('campaign sound: no cue can take a voice from the gun, however many there are', () => {
+  // The pool's 24 one-shot voices full of shots, and then every cue of the mode asked for.
+  const counts = {};
+  const restore = watch(['pistol'], counts);
+  const build = SOUNDS.pistol.build;
+  SOUNDS.pistol.build = (...args) => { build(...args); return 5; };       // shots that ring for five seconds
+  try {
+    const stage = minuteStage();
+    const stats = stage.audio.stats;
+    const road = stage.audio.road;
+    for (let i = 0; i < 40; i++) {
+      stage.fake.currentTime += 0.04;
+      stage.events.emit('weapon:fire', { weaponId: 'pistol', muzzle: null, dir: null, hitZombie: false });
+    }
+    assert.equal(stats.live[0], 24, 'the one-shot voices are all taken by shots');
+    assert.equal(counts.pistol, 24);
+    const stolen = stats.stolen;
+    const played = stats.played;
+    for (const id of ROAD_CUES) road.cue(id, null, { x: 0, y: 1, z: -1 }, 0);
+    assert.equal(stats.played, played, 'no cue was played');
+    assert.equal(stats.stolen, stolen, 'and no shot gave its voice up');
+    assert.equal(road.stats.dropped, ROAD_CUES.length, 'each was left out');
+    // By the catalogue: the nearest cue there can be still ranks below a shot.
+    for (const id of [...GUNS, 'shotgun', 'sniper', 'launcher']) assert.ok(ROAD_CUES.every((cue) => SOUNDS[cue].prio + 0.5 < SOUNDS[id].prio), `${id} outranks every cue, however near`);
+    stage.end();
+  } finally {
+    restore();
+  }
+});
+
+// ---- the bed ----------------------------------------------------------------------------------
+
+/** Of the mode's nodes, a bus is a gain whose one output is a node the mode did not make. */
+const leadsOut = (mine) => (n) => n.kind === 'gain' && n.outs.length === 1 && !!n.outs[0].kind && !mine.includes(n.outs[0]);
+
+test('campaign sound: the bed is two voices of its own, takes none of the pool\'s, and a change of bed makes nothing', () => {
+  const stage = minuteStage();
+  const fake = stage.fake;
+  const road = stage.audio.road;
+  const stats = stage.audio.stats;
+  const mine = fake.made.filter((n) => n.tag === 'road');
+  // Two buses, and the bed: its nodes end in two gains on the bed's bus, the hum's and the drone's.
+  const buses = mine.filter(leadsOut(mine));
+  assert.equal(buses.length, 2, 'the mode\'s two buses lead out of what it made');
+  const bedBus = buses.find((b) => mine.some((n) => n.outs.includes(b)));
+  const voices = mine.filter((n) => n.outs.includes(bedBus));
+  assert.equal(voices.length, 2, 'two voices sound into the bed\'s bus');
+  assert.ok(voices.every((v) => v.kind === 'gain' && v.gain.value === 0), 'both silent until a bed is named');
+  const sources = mine.filter((n) => n.kind === 'oscillator');
+  assert.equal(sources.length, 6, 'made of six oscillators: a buzz and its waver, three for the drone and its swell');
+  assert.ok(sources.every((n) => n.started && !n.stopped));
+  assert.equal(mine.filter((n) => n.kind === 'source').length, 0, 'and no noise: the wind is the night\'s own');
+  assert.equal(stats.voices, 0, 'no voice of the pool is taken by the bed');
+  assert.deepEqual([...stats.live], [0, 0, 0]);
+
+  const made = fake.made.length;
+  const [hum, drone] = voices;
+  const level = { hum: 'hum', drone: 'drone' };
+  for (const name of Object.keys(ROAD_BEDS)) {
+    assert.equal(road.bed(name, 2), true, name);
+    assert.equal(hum.gain.target, ROAD_BEDS[name][level.hum], `${name}: the hum`);
+    assert.equal(drone.gain.target, ROAD_BEDS[name][level.drone], `${name}: the drone`);
+  }
+  assert.equal(fake.made.length, made, 'eight beds, and not a node more');
+  assert.equal(road.bed('no such bed', 2), false);
+  // The states the design names, as it names them.
+  assert.ok(ROAD_BEDS.room.hum > 0 && ROAD_BEDS.room.drone === 0 && ROAD_BEDS.room.wind === 0, 'the room: the tube\'s hum alone');
+  assert.ok(ROAD_BEDS.quiet.hum > 0 && ROAD_BEDS.quiet.drone === 0 && ROAD_BEDS.quiet.wind > 0.5, 'Quiet: wind and lamp hum');
+  assert.ok(ROAD_BEDS.dread.drone > 0 && ROAD_BEDS.tide.open > ROAD_BEDS.dread.open * 3, 'Dread: the drone; Tide: it opens');
+  assert.ok(ROAD_BEDS.lull.drone === 0 && ROAD_BEDS.hold.drone > 0 && ROAD_BEDS.hold.pulse > 0 && ROAD_BEDS.dread.pulse === 0, 'Lull: it fades; Hold: it pulses');
+  assert.ok(ROAD_BEDS.shut.hum === 0 && ROAD_BEDS.shut.drone === 0 && ROAD_BEDS.shut.wind === 0, 'the last shutter down: nothing');
+  assert.ok(ROAD_BEDS.none.hum === 0 && ROAD_BEDS.none.drone === 0 && ROAD_BEDS.none.wind === 1, 'a failed run: the night as the wave game has it');
+  assert.ok(ROAD_BEDS.dread.wind < ROAD_BEDS.quiet.wind, 'the wind drops as the dread comes');
+  stage.end();
+});
+
+test('campaign sound: the bed crosses over in the config\'s seconds and the night\'s own wind follows it', () => {
+  const stage = minuteStage();
+  const fake = stage.fake;
+  const calls = [];
+  const road = stage.audio.road;
+  const bed = road.bed;
+  road.bed = (name, seconds) => { calls.push([name, seconds]); return bed(name, seconds); };
+  // Entered a second time, as a restart does: the room again, and the same two buses' worth of nodes.
+  const first = fake.made.filter((n) => n.tag === 'road').length;
+  stage.part.enter(stage.chapter, {});
+  assert.equal(fake.made.filter((n) => n.tag === 'road' && !n.gone).length, first * 2, 'the old bed is still fading');
+  fake.currentTime += 0.5;
+  stage.audio.update(0.016);
+  assert.equal(fake.made.filter((n) => n.tag === 'road' && !n.gone).length, first, 'and then gone: one bed, not two');
+  assert.deepEqual(calls, [['room', S.roomIn]]);
+
+  stage.director.resting = false;
+  stage.part.step(0.016);
+  stage.director.state = 'dread';
+  stage.part.step(0.016);
+  stage.director.state = 'tide';
+  stage.part.step(0.016);
+  stage.director.state = 'lull';
+  stage.part.step(0.016);
+  stage.part.step(0.016);
+  assert.deepEqual(calls.slice(1), [['quiet', S.cross], ['dread', S.cross], ['tide', S.cross], ['lull', S.lullFade]]);
+  assert.equal(S.cross, 2, 'a change crosses in about two seconds');
+
+  // The ambient bus of the wave game is the wind: silent in the room, let through on the road as far as the bed says.
+  const lull = MIX_LEVELS.ambient * ROAD_BEDS.lull.wind;
+  const ambient = fake.made.find((n) => n.kind === 'gain' && n.tag === '' && Math.abs(n.gain.target - lull) < 1e-9);
+  assert.ok(ambient, 'the night\'s ambience at the Lull\'s share of its level');
+  road.bed('room', 0);
+  assert.equal(ambient.gain.target, 0, 'no wind in the room');
+  road.bed('dread', 2);
+  assert.equal(ambient.gain.target, MIX_LEVELS.ambient * ROAD_BEDS.dread.wind);
+  road.bed('none', 2);
+  assert.equal(ambient.gain.target, MIX_LEVELS.ambient, 'a failed run: all of it');
+  stage.part.end({ done: true, failed: false });
+  assert.deepEqual(calls[calls.length - 1], ['shut', S.cross], 'a finished run ends in nothing');
+  assert.equal(ambient.gain.target, 0);
+  stage.part.leave();
+  assert.equal(ambient.gain.target, MIX_LEVELS.ambient, 'left: the wave game has its ambience back');
+});
+
+// ---- leaving ----------------------------------------------------------------------------------
+
+/** What is alive in a sound system and belongs to no voice of the pool: kind and where its parameters stand. */
+function standing(stage) {
+  const pool = stage.audio.stats.nodes;
+  const alive = stage.fake.alive();
+  const fixed = alive.slice(0, alive.length - pool);
+  return fixed.map((n) => {
+    const params = PARAMS[n.kind].map((name) => `${name}=${Math.round(n[name].target * 1e4) / 1e4}`).join(' ');
+    return `${n.kind} ${params} →${n.outs.length}`;
+  });
+}
+
+test('campaign sound: when the run is left every cue and the bed stop, and what is alive is what a fresh page has', () => {
+  // A fresh page: the sound system woken, the title screen.
+  const fresh = minuteStage({ campaign: false });
+  fresh.ctx.state.mode = 'title';
+  fresh.events.emit('ui:quit', {});
+  for (let i = 0; i < 60; i++) { fresh.fake.currentTime += 1 / 60; fresh.audio.update(1 / 60); }
+
+  // A page that went 46.95 seconds into the minute: a notice is being read out, the gate's motor
+  // runs, sleepers are waking, the bed is the hold's.
+  const visited = minuteStage();
+  const fake = visited.fake;
+  const road = visited.audio.road;
+  visited.run(0, 46.95);
+  assert.equal(road.count(), 4, 'four cues are sounding when the run is left');
+  assert.equal(road.stats.bed, 'hold');
+  const mine = fake.made.filter((n) => n.tag === 'road');
+  assert.ok(mine.filter((n) => !n.gone).length > 40, `nodes of the mode alive in the run: ${mine.filter((n) => !n.gone).length}`);
+  assert.ok(visited.events.listeners >= fresh.events.listeners + 15, 'the part has listeners of its own while the run is on');
+
+  // Left as the page leaves a run: the campaign's parts first, then the title.
+  visited.end();
+  visited.ctx.state.mode = 'title';
+  visited.events.emit('ui:quit', {});
+  assert.equal(road.stats.open, false);
+  assert.equal(road.count(), 0, 'no cue counts as sounding from the moment of leaving');
+  assert.equal(visited.part.snapshot().open, false);
+  for (let i = 0; i < 60; i++) { fake.currentTime += 1 / 60; visited.audio.update(1 / 60); }
+
+  const left = mine.filter((n) => !n.gone);
+  assert.equal(left.length, 0, `${left.length} nodes of the mode are still alive a second after leaving`);
+  assert.ok(mine.filter((n) => n.kind === 'oscillator' || n.kind === 'source').every((n) => n.stopped), 'every source the mode started was stopped');
+  assert.equal(visited.events.listeners, fresh.events.listeners, 'as many listeners on the bus as a fresh page has');
+
+  // What stands in the sound system now, node for node, against the fresh page.
+  assert.deepEqual(standing(visited), standing(fresh));
+  assert.equal(standing(fresh).length, fresh.fake.alive().length - fresh.audio.stats.nodes);
+  // The buses that fade on a pause are the fresh page's: no fader of the mode is left behind.
+  const fadedBy = (stage) => {
+    const before = stage.fake.alive().map((n) => (n.gain ? n.gain.writes : 0));
+    stage.events.emit('game:pause', {});
+    const after = stage.fake.alive().map((n) => (n.gain ? n.gain.writes : 0));
+    stage.events.emit('game:resume', {});
+    return after.filter((w, i) => w !== before[i]).length;
+  };
+  assert.equal(fadedBy(visited), fadedBy(fresh));
+  // And the heart is the wave game's again.
+  const counts = {};
+  const restore = watch(['heartbeat'], counts);
+  try {
+    visited.ctx.state.mode = 'playing';
+    visited.ctx.player.health = 5;
+    for (let i = 0; i < 90; i++) { fake.currentTime += 1 / 60; visited.audio.update(1 / 60); }
+    assert.ok(counts.heartbeat >= 2, 'held by nobody');
+  } finally {
+    restore();
+  }
+});
+
+test('campaign sound: left at any moment of the minute, nothing of the mode outlives it; a run entered again starts clean', () => {
+  for (const at of [0.5, 2.5, 15.5, 24, 37, 47, 53.5, 60]) {
+    const stage = minuteStage();
+    stage.run(0, at);
+    stage.end();
+    stage.fake.currentTime += 0.5;
+    stage.audio.update(1 / 60);
+    const left = stage.fake.made.filter((n) => n.tag === 'road' && !n.gone).length;
+    assert.equal(left, 0, `left at ${at} s: ${left} nodes of the mode alive half a second later`);
+    assert.equal(stage.audio.road.count(), 0);
+    assert.deepEqual(stage.part.snapshot().held, []);
+    // In again: one bed, the room's, and the counters of this run.
+    stage.director.resting = true;
+    stage.part.enter(stage.chapter, {});
+    assert.equal(stage.audio.road.stats.bed, 'room');
+    assert.equal(stage.part.snapshot().peak, 0);
+    stage.end();
+  }
+});
+
+// ---- pause ------------------------------------------------------------------------------------
+
+test('campaign sound: a paused run is silent; the heart, the bed and a long cue are back when it goes on', () => {
+  const counts = {};
+  const restore = watch(['heartbeat', 'tideWarning', 'notice'], counts);
+  try {
+    const stage = minuteStage();
+    const fake = stage.fake;
+    const road = stage.audio.road;
+    const mine = () => fake.made.filter((n) => n.tag === 'road');
+    const buses = mine().filter(leadsOut(mine()));
+    const bedBus = buses.find((b) => mine().some((n) => n.outs.includes(b)));
+    const cueBus = buses.find((b) => b !== bedBus);
+
+    // Down, 15.2 s in: the warning has been rising for 1.2 of its 3 seconds, and for 2.2 when the game is paused.
+    stage.run(0, 15.2);
+    stage.survivor.bar = 20;
+    stage.survivor.barMax = 40;
+    stage.ctx.player.health = 1;
+    stage.events.emit('campaign:down', { count: 1, bar: 20 });
+    stage.idle(1);
+    assert.ok(counts.heartbeat >= 1, 'the heart beats while down');
+    assert.deepEqual(stage.part.snapshot().held, ['warning']);
+    assert.equal(bedBus.gain.target, MIX_LEVELS.roadBed);
+    assert.equal(cueBus.gain.target, MIX_LEVELS.road);
+
+    // Paused: the page stops stepping the run; the sound system goes on being asked.
+    stage.ctx.state.mode = 'paused';
+    stage.events.emit('game:pause', {});
+    assert.equal(bedBus.gain.target, 0, 'the bed fades out with the wave game\'s buses');
+    assert.equal(cueBus.gain.target, 0, 'and the mode\'s own cues');
+    const beats = counts.heartbeat;
+    const played = road.stats.played;
+    for (let i = 0; i < 600; i++) { fake.currentTime += 1 / 60; stage.audio.update(1 / 60); }
+    assert.equal(counts.heartbeat, beats, 'no beat in ten seconds of pause: neither the mode\'s nor the wave game\'s');
+    assert.equal(road.stats.played, played, 'and no cue');
+    assert.equal(road.count(), 0, 'the warning was stopped, not left running out of hearing');
+
+    // On again: the buses rise, the warning is taken up where it stood, the heart beats.
+    stage.ctx.state.mode = 'playing';
+    stage.events.emit('game:resume', {});
+    assert.equal(bedBus.gain.target, MIX_LEVELS.roadBed);
+    assert.equal(cueBus.gain.target, MIX_LEVELS.road);
+    assert.equal(counts.tideWarning, 2, 'the warning again');
+    assert.equal(road.count(), 1);
+    stage.run(16.2, 17.2);
+    assert.ok(counts.heartbeat > beats, 'the heart is back');
+    assert.equal(road.stats.bed, 'tide', 'and the bed went on to the tide\'s');
+    stage.end();
+
+    // What a warning taken up again is asked for: the rest of its seconds, and how far it had risen.
+    const asked = [];
+    const again = minuteStage();
+    const cue = again.audio.road.cue;
+    again.audio.road.cue = (id, params, pos, delay) => { asked.push([id, { ...params }]); return cue(id, params, pos, delay); };
+    again.run(0, 15);
+    again.events.emit('game:pause', {});
+    again.events.emit('game:resume', {});
+    const last = asked[asked.length - 1];
+    assert.equal(last[0], 'tideWarning');
+    assert.ok(Math.abs(last[1].seconds - 2) < 0.05 && Math.abs(last[1].from - 1 / 3) < 0.02, `2 s left, a third risen: ${JSON.stringify(last[1])}`);
+    // A notice 3 s into its voice: the rest of the voice, without its chime.
+    again.run(15, 36 + S.notice.lead + 3);
+    again.events.emit('game:pause', {});
+    again.events.emit('game:resume', {});
+    const notice = asked.filter((a) => a[0] === 'notice').pop();
+    assert.equal(notice[1].chime, false);
+    assert.ok(Math.abs(notice[1].seconds - 3) < 0.05, `3 s of the voice left: ${notice[1].seconds}`);
+    again.end();
+  } finally {
+    restore();
+  }
+});
+
+// ---- the heart, the loudspeaker, the hands ----------------------------------------------------
+
+test('campaign sound: the heart is the bar\'s while down: slow with a full bar, racing with an empty one, the wave game\'s rule held off', () => {
+  const beats = [];
+  const build = SOUNDS.heartbeat.build;
+  SOUNDS.heartbeat.build = (ac, dest, t0, p) => { beats.push({ t: ac.currentTime, level: p.level, tight: p.tight }); return build(ac, dest, t0, p); };
+  try {
+    const stage = minuteStage();
+    stage.director.resting = false;
+    stage.ctx.player.health = 1;
+    stage.survivor.bar = 40;
+    stage.survivor.barMax = 40;
+    stage.events.emit('campaign:down', { count: 1, bar: 40 });
+    const go = (seconds) => stage.idle(seconds);
+    const gaps = () => beats.slice(1).map((b, i) => b.t - beats[i].t);
+    go(5);
+    const full = gaps();
+    assert.ok(full.length >= 3 && full.every((g) => Math.abs(g - S.heart.slow) < 0.04), `a full bar: a beat every ${S.heart.slow} s (${full.map((g) => g.toFixed(2))})`);
+    assert.ok(beats.every((b) => b.tight === 0 && b.level === S.heart.soft));
+    // With 1 health the wave game's rule would beat every 0.43 s from the first second: it is held off.
+    beats.length = 0;
+    stage.survivor.bar = 2;
+    go(4);
+    const empty = gaps().slice(1);
+    assert.ok(empty.every((g) => g < S.heart.fast + 0.08), `an emptying bar: ${empty.map((g) => g.toFixed(2))}`);
+    assert.ok(beats[beats.length - 1].tight > 0.9 && beats[beats.length - 1].level > 0.95);
+    // A blow on the ground: the next beat comes at once (here a quarter of a second after the last one).
+    let n = beats.length;
+    while (beats.length === n) go(1 / 60);
+    go(0.25);
+    n = beats.length;
+    stage.events.emit('campaign:downhit', { cost: 1.5, bar: 1 });
+    go(0.05);
+    assert.equal(beats.length, n + 1);
+    // Up again: the heart is the wave game's, which beats by health.
+    stage.events.emit('campaign:stand', { health: 25, by: 'box' });
+    stage.ctx.player.health = 100;
+    beats.length = 0;
+    go(3);
+    assert.equal(beats.length, 0, 'standing with full health: no heart');
+    stage.ctx.player.health = 10;
+    go(2);
+    assert.ok(beats.length >= 2, 'standing with 10 % health: the wave game\'s heart');
+    stage.end();
+  } finally {
+    SOUNDS.heartbeat.build = build;
+  }
+});
+
+test('campaign sound: a loudspeaker shot out dies in the middle of its notice and stays silent; hands let go stop the working sound', () => {
+  const stage = minuteStage();
+  const fake = stage.fake;
+  const road = stage.audio.road;
+  const live = () => fake.made.filter((n) => n.tag === 'road' && !n.gone && n.kind === 'oscillator').length;
+  stage.director.resting = false;
+  stage.idle(0.5);
+  const bed = live();
+
+  stage.events.emit('campaign:notice', { id: 'gate', n: 1, runners: 2 });
+  assert.deepEqual(stage.part.snapshot().held, ['notice']);
+  assert.ok(live() > bed, 'the notice sounds');
+  stage.idle(3);
+  assert.equal(road.count(), 1, 'three seconds in, it is still being read out');
+  stage.events.emit('campaign:speaker', { id: 'gate', state: 'out', health: 0, saved: 15 });
+  assert.deepEqual(stage.part.snapshot().held, []);
+  // The voice's throat is an oscillator; the loudspeaker's death is over in 0.6 s. After that: the bed alone.
+  stage.idle(0.2);
+  assert.equal(road.count(), 1, 'what sounds now is the loudspeaker dying');
+  stage.idle(1.3);
+  assert.equal(live(), bed, 'the voice is gone, more than two seconds before its end');
+  assert.equal(road.count(), 0);
+  // A notice left alone runs its length and is then nobody's to hold.
+  stage.events.emit('campaign:notice', { id: 'gate', n: 2, runners: 2 });
+  stage.idle(S.notice.lead + S.notice.seconds - 0.3);
+  assert.equal(road.count(), 1);
+  stage.idle(0.8);
+  assert.equal(road.count(), 0);
+  assert.deepEqual(stage.part.snapshot().held, []);
+
+  // Medicine: begun, let go after a second.
+  stage.events.emit('campaign:heal', { phase: 'start', seconds: 3, down: false });
+  assert.deepEqual(stage.part.snapshot().held, ['hands']);
+  assert.equal(road.count(), 1);
+  stage.idle(1);
+  stage.events.emit('campaign:heal', { phase: 'cancel' });
+  stage.idle(0.3);
+  assert.equal(road.count(), 0, 'the working sound stopped with the hands');
+  // A chain: begun, broken off.
+  stage.events.emit('campaign:ring', { id: 'shutterA', kind: 'chain', state: 'begin', progress: 0 });
+  stage.idle(0.7);
+  assert.equal(road.count(), 1);
+  stage.events.emit('campaign:ring', { id: 'shutterA', kind: 'chain', state: 'break', progress: 0.2 });
+  stage.idle(0.3);
+  assert.equal(road.count(), 0, 'the rattle stops when the ring breaks');
+  // The ring of something that is no chain (the control box) rattles nothing.
+  stage.events.emit('campaign:ring', { id: 'gate', kind: 'event', state: 'begin', progress: 0 });
+  assert.equal(road.count(), 0);
+  // The two refusals are one tick; a gun found is the wave game's sound, not the mode's.
+  const played = road.stats.played;
+  stage.events.emit('campaign:heal', { phase: 'refused', why: 'full' });
+  assert.equal(road.stats.played, played + 1);
+  stage.idle(0.3);
+  stage.events.emit('campaign:full', { id: 'b2', kind: 'box' });
+  assert.equal(road.stats.played, played + 2);
+  stage.events.emit('campaign:take', { id: 'w1', kind: 'gun', weapon: 'rifle' });
+  assert.equal(road.stats.played, played + 2, 'a gun: the mode plays nothing of its own');
+  // A checkpoint that is only the start, or was not stored, is not announced.
+  stage.events.emit('campaign:checkpoint', { id: 'start', how: 'start' });
+  stage.events.emit('campaign:checkpoint', { id: 'market', how: 'refused' });
+  stage.events.emit('campaign:checkpoint', { id: 'market', how: 'resume' });
+  assert.equal(road.stats.played, played + 2);
+  stage.events.emit('campaign:checkpoint', { id: 'market', how: 'passed' });
+  assert.equal(road.stats.played, played + 3);
+  stage.end();
+});
+
+test('campaign sound: the warning is placed toward the side the tide comes from, and a long cue stays where it is as the listener turns', () => {
+  const stage = minuteStage();
+  const fake = stage.fake;
+  stage.director.resting = false;
+  stage.idle(0.2);
+  const panOf = (side, yaw) => {
+    stage.ctx.camera.rotation.y = yaw;
+    const from = fake.made.length;
+    stage.events.emit('campaign:tide', { index: 1, side, seconds: 3, total: 9 });
+    const panner = fake.made.slice(from).find((n) => n.kind === 'panner');
+    return panner;
+  };
+  // The way ahead is −z. Looking along it (yaw 0) a tide from ahead is in the middle; looking
+  // toward +x (yaw −90°), ahead is to the left and behind is to the right.
+  assert.ok(Math.abs(panOf('ahead', 0).pan.value) < 0.01, 'ahead, facing ahead: centred');
+  assert.ok(panOf('ahead', -Math.PI / 2).pan.value < -0.5, 'ahead, facing right of the way: from the left');
+  const behind = panOf('behind', -Math.PI / 2);
+  assert.ok(behind.pan.value > 0.5, 'behind, facing right of the way: from the right');
+  // The listener turns round while it sounds: the warning moves to the other ear.
+  stage.ctx.camera.rotation.y = Math.PI / 2;
+  stage.idle(0.1);
+  assert.ok(behind.pan.target < -0.5, `followed to the left: ${behind.pan.target}`);
+  stage.end();
+});
+
+// ---- settings ---------------------------------------------------------------------------------
+
+test('campaign sound: volume and mute act on every new sound: none reaches the output but through the master gain', () => {
+  const stage = minuteStage();
+  const fake = stage.fake;
+  stage.run(0, MINUTE_SECONDS, null);
+  // Every cue once more at the end, so that each kind has nodes made in this context.
+  for (const id of ROAD_CUES) {
+    fake.currentTime += 3;
+    stage.audio.road.cue(id, null, { x: 2, y: 1, z: -3 }, 0);
+  }
+  const mine = fake.made.filter((n) => n.tag === 'road');
+  assert.ok(mine.length > 500, `${mine.length} nodes of the mode`);
+  // The master gain is the node the settings write to.
+  const before = fake.made.map((n) => (n.gain ? n.gain.writes : 0));
+  stage.ctx.settings.muted = true;
+  stage.events.emit('settings:change', { key: 'muted', value: true });
+  const wrote = fake.made.filter((n, i) => n.gain && n.gain.writes !== before[i]);
+  assert.equal(wrote.length, 1, 'mute writes to one gain');
+  const master = wrote[0];
+  assert.equal(master.gain.target, 0, 'muted: the master is at nothing');
+  stage.ctx.settings.muted = false;
+  stage.ctx.settings.volume = 0.25;
+  stage.events.emit('settings:change', { key: 'volume', value: 0.25 });
+  assert.equal(master.gain.target, Math.pow(0.25, 1.5), 'volume: the same gain');
+
+  // Wiring as it was made (a node let go has no outputs left, so the graph is read from a record of every connection).
+  const reach = (start, without) => {
+    const seen = new Set([start]);
+    const queue = [start];
+    while (queue.length) {
+      const n = queue.pop();
+      if (n === fake.destination) return true;
+      for (const to of n.wired) if (to !== without && !seen.has(to) && to.wired) { seen.add(to); queue.push(to); }
+    }
+    return false;
+  };
+  const wired = fake.made.filter((n) => n.wired && n.wired.length > 0);
+  assert.ok(wired.length > 0);
+  let checked = 0;
+  for (const n of mine) {
+    if (!n.wired || n.wired.length === 0) continue;
+    // A node that drives a parameter (an LFO's depth) leads nowhere by itself; one that leads to the output must pass the master.
+    if (reach(n, null)) {
+      checked += 1;
+      assert.equal(reach(n, master), false, `a ${n.kind} of the mode reaches the output past the master`);
+    }
+  }
+  assert.ok(checked > 400, `${checked} nodes of the mode lead to the output, each through the master`);
+  stage.end();
+});
+
+// ---- the lamps before a tide ------------------------------------------------------------------
+
+const D = S.dip;
+
+test('omens: the shape of a dip: twice in the warning\'s seconds, down to the config\'s depth, full again between and after', () => {
+  assert.equal(D.reach, 60, 'lamps within 60 m');
+  assert.equal(D.at.length, 2, 'twice');
+  const seconds = CONFIG.campaign.director.tide.warn;
+  const samples = [];
+  for (let t = 0; t <= seconds + 0.5; t += 1 / 120) samples.push(dipLevel(D, t, seconds));
+  assert.ok(samples.every((v) => v >= D.depth - 1e-9 && v <= 1));
+  // Count the dips: runs of samples below full.
+  let dips = 0;
+  for (let i = 1; i < samples.length; i++) if (samples[i] < 1 && samples[i - 1] === 1) dips += 1;
+  assert.equal(dips, 2);
+  assert.ok(Math.abs(Math.min(...samples) - D.depth) < 0.01, 'each reaches the depth');
+  assert.equal(dipLevel(D, 0, seconds), 1);
+  assert.equal(dipLevel(D, (D.at[0] + D.width + D.at[1]) / 2 * seconds, seconds), 1, 'full between the two');
+  assert.ok(D.at[1] + D.width < 1, 'the second dip is over before the tide is there');
+  assert.equal(dipLevel(D, seconds, seconds), 1);
+  assert.equal(dipLevel(D, seconds + 1, seconds), 1);
+  assert.equal(dipLevel(D, -1, seconds), 1);
+  assert.equal(dipLevel(D, 1, 0), 1, 'a warning of no length dips nothing');
+});
+
+/** The real chapter world on a stand-in arena, with the omens part of a run on it. */
+function omenStage() {
+  const materials = {};
+  for (const name of ['concrete', 'metal', 'wood', 'paint', 'matte', 'glow', 'signGlow', 'signLit', 'signFlicker']) materials[name] = new THREE.MeshBasicMaterial();
+  const lights = [];
+  for (let i = 0; i < 6; i++) lights.push({ x: 0, y: 0, z: 0, intensity: -1, distance: 0, writes: 0 });
+  const moon = new THREE.DirectionalLight();
+  const shared = {
+    materials, lampCount: 6, moon,
+    setLamp(i, x, y, z, color, distance, intensity) { Object.assign(lights[i], { x, y, z, distance, intensity }); lights[i].writes += 1; },
+  };
+  const arenaWorld = { shared, colliders: [], barrelSpots: [], bounds: { minX: -45, maxX: 45, minZ: -45, maxZ: 45 }, playerStart: { x: 0, z: 0, yaw: 0 }, setVisible() {}, raycast: () => null };
+  const events = countingEvents();
+  const player = { pos: new THREE.Vector3(0, 0, -60), yaw: 0 };
+  const ctx = {
+    config: CONFIG, events, scene: new THREE.Scene(), camera: new THREE.PerspectiveCamera(),
+    renderer: { capabilities: { getMaxAnisotropy: () => 1 } }, world: arenaWorld, player, rng: mulberry32(7),
+  };
+  ctx.arena = { world: arenaWorld };
+  const level = compileLevel(LEVEL);
+  const world = createLevelWorld(ctx, level);
+  ctx.camera.position.set(0, 1.6, -60);
+  world.setVisible(true);
+  const host = { run: {}, chapter: { level, world }, playing: true, part: () => null };
+  const omens = createOmens(ctx, host);
+  const glass = world.group.getObjectByName('level:glows');
+  const halos = world.group.getObjectByName('level:halos');
+  const color = new THREE.Color();
+  const bright = (head) => { glass.getColorAt(head.glow, color); return color.r + color.g + color.b; };
+  const halo = (head) => {
+    if (!world.glows[head.glow].halo) return -1;
+    const c = halos.geometry.attributes.color;
+    const k = world.glows.slice(0, head.glow + 1).filter((g) => g.halo).length - 1;
+    return c.getX(k) + c.getY(k) + c.getZ(k);
+  };
+  const look = () => world.lampHeads.map((h) => (h.glow < 0 ? 'dead' : `${h.lit} ${h.level} ${bright(h).toFixed(4)} ${halo(h).toFixed(4)}`));
+  const power = () => lights.map((l) => Math.round(l.intensity * 1e4) / 1e4);
+  const count = () => {
+    let objects = 0;
+    const kinds = new Set();
+    ctx.scene.traverse((o) => { objects += 1; if (o.material) kinds.add(o.material); if (o.geometry) kinds.add(o.geometry); });
+    return { objects, resources: kinds.size, lights: lights.length };
+  };
+  return { ctx, events, player, level, world, host, omens, lights, bright, halo, look, power, count };
+}
+
+test('omens: the burning lamps within 60 m dip twice in a warning: glass, halo and pooled light; nothing is created and all is as it was after', () => {
+  const s = omenStage();
+  const { world, omens, events, player } = s;
+  const seconds = CONFIG.campaign.director.tide.warn;
+  for (let i = 0; i < 30; i++) world.update(0.1);
+  const before = { look: s.look(), power: s.power(), count: s.count() };
+  const near = world.lampHeads.map((h, i) => i).filter((i) => world.lampHeads[i].lit && Math.hypot(world.lampHeads[i].x - player.pos.x, world.lampHeads[i].z - player.pos.z) <= D.reach);
+  const far = world.lampHeads.map((h, i) => i).filter((i) => world.lampHeads[i].lit && !near.includes(i));
+  assert.ok(near.length >= 3 && far.length >= 3, `${near.length} lamps in reach, ${far.length} beyond it`);
+
+  const listening = events.listeners;
+  omens.enter(s.host.chapter, {});
+  assert.equal(events.listeners, listening + 1, 'it listens for the warning while a run is on');
+  events.emit('campaign:tide', { index: 1, side: 'ahead', seconds, total: 9 });
+  assert.deepEqual(omens.snapshot(), { dipping: true, lamps: near.length, level: 1, warnings: 1 });
+
+  // Step through the warning at the game's frame rate and watch one lamp in reach and its pooled light.
+  const lamp = world.lampHeads[near.find((i) => world.glows[world.lampHeads[i].glow].halo)];
+  const full = { glass: s.bright(lamp), halo: s.halo(lamp) };
+  const slot = () => s.lights.find((l) => l.x === lamp.x && l.z === lamp.z);
+  assert.ok(slot() && slot().intensity === lamp.power, 'one of the six lights stands on it');
+  const seen = [];
+  let lowest = { glass: 9, halo: 9, power: 9 };
+  for (let t = 0; t < seconds + 0.2; t += 1 / 60) {
+    omens.step(1 / 60);
+    world.update(1 / 60);
+    seen.push(lamp.level);
+    lowest = { glass: Math.min(lowest.glass, s.bright(lamp) / full.glass), halo: Math.min(lowest.halo, s.halo(lamp) / full.halo), power: Math.min(lowest.power, slot().intensity / lamp.power) };
+    for (const i of far) assert.equal(world.lampHeads[i].level, 1, 'a lamp beyond reach does not dip');
+    assert.deepEqual(s.count(), before.count, 'no object, material or geometry more in the scene, and six lights');
+  }
+  let dips = 0;
+  for (let i = 1; i < seen.length; i++) if (seen[i] < 1 && seen[i - 1] === 1) dips += 1;
+  assert.equal(dips, 2, 'it dipped twice');
+  for (const what of ['glass', 'halo', 'power']) assert.ok(Math.abs(lowest[what] - D.depth) < 0.02, `${what} fell to ${lowest[what].toFixed(3)} of itself`);
+
+  // The warning over: every lamp, every halo and every light as before it.
+  assert.deepEqual(omens.snapshot(), { dipping: false, lamps: 0, level: 1, warnings: 1 });
+  assert.deepEqual(s.look(), before.look);
+  assert.deepEqual(s.power(), before.power);
+  omens.leave();
+  assert.equal(events.listeners, listening);
+});
+
+test('omens: every lamp is as it was when the run ends, when it is left and at the next start; a lamp that is out stays out', () => {
+  const s = omenStage();
+  const { world, omens, events, player } = s;
+  const seconds = CONFIG.campaign.director.tide.warn;
+  for (let i = 0; i < 30; i++) world.update(0.1);
+  const before = { look: s.look(), power: s.power() };
+  const deep = () => { for (let t = 0; t < (D.at[0] + D.width / 2) * seconds; t += 1 / 60) { omens.step(1 / 60); world.update(1 / 60); } };
+  const dipped = () => world.lampHeads.filter((h) => h.level < 1).length;
+
+  // In the middle of a dip the run ends.
+  omens.enter(s.host.chapter, {});
+  events.emit('campaign:tide', { index: 1, side: 'ahead', seconds, total: 9 });
+  deep();
+  assert.ok(dipped() >= 3, `${dipped()} lamps are down`);
+  omens.end({ done: false, failed: true });
+  world.update(1 / 60);
+  assert.equal(dipped(), 0);
+  assert.deepEqual(s.look(), before.look, 'ended in a dip');
+  assert.deepEqual(s.power(), before.power);
+
+  // In the middle of a dip the run is left.
+  events.emit('campaign:tide', { index: 2, side: 'behind', seconds, total: 9 });
+  deep();
+  assert.ok(dipped() >= 3);
+  omens.leave();
+  world.update(1 / 60);
+  assert.deepEqual(s.look(), before.look, 'left in a dip');
+  assert.deepEqual(s.power(), before.power);
+  events.emit('campaign:tide', { index: 3, side: 'ahead', seconds, total: 9 });
+  assert.equal(omens.snapshot().dipping, false, 'left: a warning is nobody\'s business');
+
+  // A run is started again from a checkpoint without the last one being left (a restart), in the middle of a dip.
+  omens.enter(s.host.chapter, {});
+  events.emit('campaign:tide', { index: 1, side: 'ahead', seconds, total: 9 });
+  deep();
+  assert.ok(dipped() >= 3);
+  omens.enter(s.host.chapter, { resume: true });
+  world.update(1 / 60);
+  assert.deepEqual(s.look(), before.look, 'started again in a dip');
+  assert.deepEqual(s.power(), before.power);
+  assert.equal(omens.snapshot().warnings, 0);
+  assert.equal(events.listeners, 1, 'and it listens once, not twice');
+  // Whatever left a lamp low (a level the part does not remember): a start puts it back.
+  const stray = world.lampHeads.findIndex((h) => h.lit && h.glow >= 0);
+  world.setLampLevel(stray, 0.4);
+  omens.enter(s.host.chapter, {});
+  assert.equal(world.lampHeads[stray].level, 1);
+
+  // A lamp put out for another reason, before the warning and in the middle of it: out through the dip and after.
+  const near = world.lampHeads.map((h, i) => i).filter((i) => world.lampHeads[i].lit && Math.hypot(world.lampHeads[i].x - player.pos.x, world.lampHeads[i].z - player.pos.z) <= D.reach);
+  const [first, second] = near;
+  world.setLamp(first, false);
+  const out = s.bright(world.lampHeads[first]);
+  events.emit('campaign:tide', { index: 1, side: 'ahead', seconds, total: 9 });
+  assert.equal(omens.snapshot().lamps, near.length - 1, 'a lamp that is out is not among those that dip');
+  deep();
+  world.setLamp(second, false);
+  assert.equal(s.bright(world.lampHeads[second]), out, 'put out in the middle of a dip: dark at once');
+  for (let t = 0; t < seconds; t += 1 / 60) { omens.step(1 / 60); world.update(1 / 60); }
+  for (const i of [first, second]) {
+    assert.equal(world.lampHeads[i].lit, false, 'still out when the warning is over');
+    assert.equal(s.bright(world.lampHeads[i]), out);
+    assert.equal(world.lampHeads[i].level, 1);
+  }
+  assert.ok(!s.lights.some((l) => l.intensity > 0 && near.slice(0, 2).some((i) => world.lampHeads[i].x === l.x && world.lampHeads[i].z === l.z)), 'no pooled light on either');
+  // Lit again later, it burns at its full level.
+  world.setLamp(second, true);
+  assert.equal(`${world.lampHeads[second].lit} ${s.bright(world.lampHeads[second]).toFixed(4)}`, before.look[second].split(' ').filter((_, k) => k !== 1 && k !== 3).join(' '));
+  // A dead lamp, and a lamp the chapter does not have.
+  const dead = world.lampHeads.findIndex((h) => h.glow < 0);
+  if (dead >= 0) assert.equal(world.setLampLevel(dead, 0.5), false);
+  assert.equal(world.setLampLevel(999, 0.5), false);
+  omens.leave();
+});

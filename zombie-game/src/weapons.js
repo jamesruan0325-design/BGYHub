@@ -2305,6 +2305,7 @@ export function createWeapons(ctx) {
   let grenadeCooldown = 0;
   let throwT = -1;           // seconds into the throw animation, −1 when idle
   let throwReleased = true;
+  let putAway = 0;           // slot of the gun that was put away for the pistol when the player went down; 0: none
 
   // Scratch (never allocate while playing).
   const eye = new THREE.Vector3();
@@ -2334,6 +2335,7 @@ export function createWeapons(ctx) {
     adsAmount: 0,
     scoped: false,      // the gun's scope is up: the HUD draws the view through it, the model is away
     reset, update, getSpread, unlock, addAmmo, addGrenades, renderViewModel, getMuzzleWorldPosition, hasScope,
+    snapshot, restore,
     // The view-model's own scene and camera: main.js draws them once in its shader warm-up.
     viewScene: view.scene,
     viewCamera: view.camera,
@@ -2343,6 +2345,16 @@ export function createWeapons(ctx) {
   };
 
   function isReady() { return slots[shownIndex] === api.current && raise >= 1; }
+
+  /**
+   * Is the player down (player.downed, which a game mode sets)? Then the pistol is the only gun:
+   * whatever else was in hand is put away, no other comes out, and no grenade is thrown. The gun
+   * that was put away is in the hand again when the player stands (see update()).
+   */
+  function pistolOnly() {
+    const player = ctx.player;
+    return !!(player && player.downed);
+  }
 
   /**
    * Has the gun in `slot` (the one in hand when none is given) a scope, which aiming looks through
@@ -2364,6 +2376,7 @@ export function createWeapons(ctx) {
   function switchTo(index) {
     const slot = slots[index];
     if (!slot || !slot.unlocked || slot === api.current) return false;
+    if (index !== 0 && pistolOnly()) return false;
     cancelReload(api.current);
     api.current = slot;
     pressBuffer = 0;
@@ -2382,7 +2395,7 @@ export function createWeapons(ctx) {
   /** A slot asked for by its own key. Wheel and swap button go through cycle(), which passes locked slots over. */
   function selectSlot(index) {
     const slot = slots[index];
-    if (slot && !slot.unlocked) deny('slot', index);
+    if (slot && (!slot.unlocked || (index !== 0 && pistolOnly()))) deny('slot', index);
     else switchTo(index);
   }
 
@@ -2730,7 +2743,9 @@ export function createWeapons(ctx) {
 
   function updateThrow(st, dt) {
     if (grenadeCooldown > 0) grenadeCooldown -= dt;
-    if (st.grenadePressed) {
+    if (st.grenadePressed && pistolOnly()) {
+      deny('grenade', -1);
+    } else if (st.grenadePressed) {
       // None left is answered at once, also while the arm still finishes the throw of the last one
       // (the belt shows empty from the moment it has left the hand). A press with some left that
       // comes during a throw or its cooldown is simply early, and is not answered.
@@ -2774,6 +2789,15 @@ export function createWeapons(ctx) {
     const st = (ctx.input && ctx.input.state) || NEUTRAL_INPUT;
 
     if (step > 0) {
+      // Down, whatever was in hand is put away for the pistol; on standing it is in the hand again.
+      if (api.current !== slots[0] && pistolOnly()) {
+        putAway = slots.indexOf(api.current);
+        switchTo(0);
+      } else if (putAway > 0 && !pistolOnly()) {
+        const back = putAway;
+        putAway = 0;
+        switchTo(back);
+      }
       if (st.switchTo !== null && st.switchTo !== undefined) selectSlot(st.switchTo);
       else if (st.switchDelta) cycle(st.switchDelta > 0 ? 1 : -1);
       advanceSwitch(step);
@@ -2836,6 +2860,7 @@ export function createWeapons(ctx) {
     reloadQueued = false; reloadFromEmpty = false;
     sinceShot = 10;
     grenadeCooldown = 0; throwT = -1; throwReleased = true;
+    putAway = 0;
     grenades.reset();
     for (let i = 0; i < shellList.length; i++) shellList[i].reset();
     view.reset(0);
@@ -2879,6 +2904,54 @@ export function createWeapons(ctx) {
     return added;
   }
 
+  /**
+   * What a checkpoint keeps of the guns: which are unlocked, each one's magazine and reserve, the
+   * grenades and the gun in hand. Plain data that goes through JSON as it is: an endless reserve
+   * (the pistol's) is written as null, because JSON has no Infinity.
+   * @returns {{current: string, grenades: number, guns: Array<{id: string, mag: number, reserve: number|null}>}}
+   */
+  function snapshot() {
+    const guns = [];
+    for (let i = 0; i < slots.length; i++) {
+      const s = slots[i];
+      if (s.unlocked) guns.push({ id: s.id, mag: s.mag, reserve: Number.isFinite(s.reserve) ? s.reserve : null });
+    }
+    return { current: api.current.id, grenades: api.grenades, guns };
+  }
+
+  /**
+   * Put back what snapshot() gave: everything starts as reset() leaves it (timers, the model, what
+   * was in the air), then the guns, the grenades and the gun in hand are as the snapshot has them.
+   * The data may come from storage, so nothing in it is trusted: a gun this game does not have is
+   * passed over, a count is cut to what the gun can hold, a gun whose reserve is endless keeps it,
+   * and the pistol is always there. Without a usable snapshot it is a plain reset(), and false.
+   */
+  function restore(s) {
+    reset();
+    if (!s || typeof s !== 'object' || !Array.isArray(s.guns)) return false;
+    for (let i = 0; i < s.guns.length; i++) {
+      const g = s.guns[i];
+      const index = g && typeof g.id === 'string' ? config.weaponOrder.indexOf(g.id) : -1;
+      const slot = slots[index];
+      if (!slot) continue;
+      const def = slot.def;
+      slot.unlocked = true;
+      slot.mag = clamp(Math.floor(+g.mag) || 0, 0, def.magSize);
+      if (Number.isFinite(def.reserveMax)) slot.reserve = clamp(Math.floor(+g.reserve) || 0, 0, def.reserveMax);
+    }
+    api.grenades = clamp(Math.floor(+s.grenades) || 0, 0, grenadeCfg.max);
+    const index = typeof s.current === 'string' ? config.weaponOrder.indexOf(s.current) : -1;
+    if (index > 0 && slots[index].unlocked) {
+      // In hand and coming up, as the pistol is when a run opens.
+      api.current = slots[index];
+      shownIndex = index;
+      view.reset(index);
+      frame.index = index;
+      view.update(0, frame);
+    }
+    return true;
+  }
+
   // ---- presentation ----------------------------------------------------------------------------
   function renderViewModel(renderer) {
     renderer.clearDepth();
@@ -2901,10 +2974,12 @@ export function createWeapons(ctx) {
 
   events.on('resize', ({ width, height }) => { if (height > 0) view.setAspect(width / height); });
   // Nothing steps grenades or shells once the run has ended, so one still in the air would hang there.
-  events.on('game:over', () => {
+  const clearTheAir = () => {
     grenades.reset();
     for (let i = 0; i < shellList.length; i++) shellList[i].reset();
-  });
+  };
+  events.on('game:over', clearTheAir);
+  events.on('campaign:end', clearTheAir);         // a campaign run ends with an event of its own
 
   reset();
   return api;

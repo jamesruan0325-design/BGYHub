@@ -218,6 +218,7 @@ kbd {
 }
 [data-screen="pause"] .menu-scrim { background-color: var(--night-50); }
 [data-screen="gameover"] .menu-scrim { background-color: var(--night-38); }   /* light enough to show what is standing over the body */
+[data-screen="chapterend"] .menu-scrim { background-color: var(--night-38); }   /* the end of a chapter is read over the place it ended in, too */
 
 .menu-frame {
   display: grid; grid-template-columns: auto minmax(0, 30rem); justify-content: start; align-items: end; gap: 0 2rem;
@@ -238,7 +239,7 @@ kbd {
   text-shadow: .035em .045em 0 var(--blood), 0 .04em .35em rgb(0 0 0 / .7);
   filter: url(#worn);
 }
-[data-screen="gameover"] .spine-title { color: var(--blood-hot); text-shadow: .03em .04em 0 var(--night), 0 .04em .35em rgb(0 0 0 / .7); }
+:is([data-screen="gameover"], [data-screen="chapterend"][data-end="failed"]) .spine-title { color: var(--blood-hot); text-shadow: .03em .04em 0 var(--night), 0 .04em .35em rgb(0 0 0 / .7); }
 [data-screen="pause"] .spine-title, .menu[data-view="settings"] .spine-title { font-size: calc(var(--fs-hero) * .78); }
 .seal {
   box-sizing: content-box; width: 1em; padding: .44em .34em; word-break: break-all; text-align: center;
@@ -319,8 +320,35 @@ kbd {
 .btn--go { min-height: 3.9rem; padding-left: 1.4rem; font-size: var(--fs-title); }
 .btn--go::before { background: var(--blood); border-left-color: var(--bone); }
 .btn--go:hover::before { background: var(--blood-lit); }
+/* The second game's button on the title: the mode's name, a dot, and the part of it that is played. (The dot
+   belongs to the second part: what that part says and how it is set follows what storage holds, and nothing
+   else of the button does.) */
+.btn--road { gap: .55em; }
+#btn-campaign-line::before { content: "·"; margin-right: .55em; color: var(--ash); }
+/* With a checkpoint stored the second part says where the run goes on (src/hud.js marks it): a line of its own
+   under the mode's name on every screen, which may break before the place's name where the button is narrow. */
+.btn--road:has(.is-continue) { flex-direction: column; align-items: flex-start; justify-content: center; gap: .2rem; }
+#btn-campaign-line.is-continue { color: var(--ash); font-size: var(--fs-small); line-height: 1.25; letter-spacing: .08em; white-space: normal; }
+#btn-campaign-line.is-continue::before { content: none; }
+#btn-campaign-line.is-continue > span { white-space: nowrap; }
+/* On one line the name is wider than the column of a phone, of a tablet with the touch card beside it, and of
+   the half row it has on a low page: there it takes two lines, the part under the mode. */
+@media (max-height: 460px), (max-width: 1100px) {
+  .btn--road { flex-direction: column; align-items: flex-start; justify-content: center; gap: .2rem; }
+  #btn-campaign-line { color: var(--ash); font-size: var(--fs-small); }
+  #btn-campaign-line::before { content: none; }
+}
 .btn .icon { width: .8em; height: .8em; }
 .btn kbd { margin-left: auto; background: var(--night-45); }
+/* The small button under the second game's on the title, there only while a checkpoint is stored: it begins the
+   chapter again. Lesser than the plates around it, and not as wide. */
+.btn--small { align-self: flex-start; min-height: max(2.75rem, var(--tap, 0px)); padding: .35rem 1.1rem .35rem .9rem; font-size: var(--fs-small); letter-spacing: .16em; }
+.btn--small::before { background: var(--plate); clip-path: polygon(0 0, 100% 0, 100% calc(100% - .55rem), calc(100% - .55rem) 100%, 0 100%); }
+/* A button that waits for its second press says what that press costs. The sentence is longer than the button's
+   name: it is set small and may take two lines, in the width the buttons have without it (a width of nothing
+   that is then no less than the row's own keeps the sentence from widening the column). */
+.btn.is-sure { align-self: stretch; width: 0; min-width: 100%; padding-right: .9rem; color: var(--sodium); font-size: var(--fs-small); line-height: 1.25; letter-spacing: .08em; white-space: normal; }
+.btn.is-sure::before { border-left-color: var(--sodium); }
 .is-arming .actions { pointer-events: none; }   /* a moment of grace so a held trigger cannot skip the report */
 
 .best { margin: 0; color: var(--ash); font-size: var(--fs-small); letter-spacing: .14em; text-shadow: var(--shade); }
@@ -349,6 +377,12 @@ kbd {
 .stats dt { color: var(--ash); font-size: var(--fs-micro); font-weight: 700; letter-spacing: .2em; white-space: nowrap; }
 .stats dd { margin: 0; font-size: var(--fs-title); line-height: 1.1; white-space: nowrap; }
 .stats dd small { margin-left: .3em; color: var(--ash); font: 500 var(--fs-small)/1 var(--font-body); }
+/* A count with its word ("2 次"): the figure as the other figures, the word small beside it. */
+.stats .stat-count { color: var(--ash); font-size: var(--fs-small); }
+.stats .stat-count b { margin-right: .15em; color: var(--bone); font-size: var(--fs-title); font-weight: 400; }
+/* The end of a chapter: what comes next, or where the next try begins, under the figures. */
+.report > .sub { font-size: var(--fs-small); }
+#end-checkpoint { color: var(--bone); }
 .tally { margin: 0; color: var(--ash); font-size: var(--fs-small); line-height: 1.7; letter-spacing: .06em; }
 .tally span { display: inline-block; margin-right: .9em; white-space: nowrap; }
 .tally b { margin-left: .3em; color: var(--bone); font-size: var(--fs-body); }
@@ -482,6 +516,9 @@ input[type="checkbox"]:focus-visible { outline: 2px solid var(--sodium); outline
 .is-touch .keys dt { order: 0; min-width: 5.5em; color: var(--sodium); font-size: var(--fs-small); font-weight: 700; letter-spacing: .12em; }
 .is-touch .keys div { justify-content: flex-start; }
 .is-touch .keys dd { color: var(--bone); white-space: normal; }
+/* The second game's two controls are on the card of the title and of a campaign run's pause screen. The wave
+   game's pause screen keeps the card it was released with. */
+[data-screen="pause"][data-game="wave"] .keys-road { display: none; }
 /* Beside the menu (a phone on its side, a tablet) the touch card is no wider than this: it is as wide as its longest
    sentence asks, and the Chinese auto-fire line took the menu's column from it (at 800x450 the card lay over the
    settings button). Its sentences wrap instead. English keeps a narrower limit of its own (at the end). */
@@ -493,11 +530,14 @@ input[type="checkbox"]:focus-visible { outline: 2px solid var(--sodium); outline
 .hud, .fx { position: absolute; inset: 0; transition: opacity .3s ease, visibility 0s; }
 .hud { text-shadow: var(--shade); }
 .hud > *, .fx > * { position: absolute; }
-[data-screen="title"] .hud, [data-screen="title"] .fx, [data-screen="gameover"] .hud {
+[data-screen="title"] .hud, [data-screen="title"] .fx, [data-screen="gameover"] .hud, [data-screen="chapterend"] .hud {
   visibility: hidden; opacity: 0; transition: opacity .3s ease, visibility 0s .3s;
 }
 [data-screen="pause"] .hud { opacity: .3; }
-[data-screen="pause"] :is(.reticle, .tip, .coach, .announce, .toasts, .unlock, .vitals, .arsenal) { visibility: hidden; }   /* the menu owns the lower half */
+/* A campaign counts no waves and keeps no score: the plate, the score, the combo and the points that rise from a
+   kill are the wave game's (src/hud.js writes the game that is on into data-game). */
+[data-game="campaign"] :is(.wave:not(.cg-goal), .scorebox) { display: none; }
+[data-screen="pause"] :is(.reticle, .tip, .coach, .announce, .toasts, .unlock, .vitals, .arsenal, .cg-act, .cg-tide, .cg-mark) { visibility: hidden; }   /* the menu owns the lower half */
 
 .bar { position: relative; overflow: hidden; background: var(--well); outline: 1px solid var(--bone-30); }
 .bar i { position: absolute; inset: 0; transform-origin: 0 50%; }
@@ -781,6 +821,11 @@ input[type="checkbox"]:focus-visible { outline: 2px solid var(--sodium); outline
 .coach.is-on { opacity: 1; }
 .coach span { display: inline-flex; align-items: center; gap: .4rem; }
 .coach em { color: var(--sodium); font-style: normal; font-weight: 700; }
+/* A coach line of a campaign run stands in the hint's place (src/hud.js): one sentence where the hint has its
+   entries. It may take two lines; a Chinese one breaks after a dot. */
+.coach.is-line { display: block; max-width: 34rem; line-height: 1.4; text-align: center; text-wrap: balance; white-space: normal; }
+.coach.is-line span { display: inline; }
+.coach.is-line > span > span { white-space: nowrap; }
 /* The note on the free-cursor look is not built here (src/input.js shows it in #touch-root for some seconds when
    play goes on without the pointer lock: once a run, at its start, where the mouse cannot be locked, and otherwise
    each time a lock that was held is not given back; 36% down the left edge and two lines high, more in a low
@@ -804,8 +849,8 @@ input[type="checkbox"]:focus-visible { outline: 2px solid var(--sodium); outline
 .is-dying .reticle, .is-dying .tip { visibility: hidden; }
 /* The report is read over the scene: the death wash lifts and the vignette (an inline opacity, frozen at full
    strength because the HUD stops updating here) drops back to a frame. */
-[data-screen="gameover"] .fx-dying { opacity: 0; transition-duration: .8s; transition-timing-function: ease-out; }
-[data-screen="gameover"] .fx-vignette { opacity: .35 !important; }
+:is([data-screen="gameover"], [data-screen="chapterend"]) .fx-dying { opacity: 0; transition-duration: .8s; transition-timing-function: ease-out; }
+:is([data-screen="gameover"], [data-screen="chapterend"]) .fx-vignette { opacity: .35 !important; }
 .arc { --d: calc(min(var(--app-w), var(--app-h)) * .54); top: 50%; left: 50%; width: var(--d); height: var(--d); margin: calc(var(--d) / -2) 0 0 calc(var(--d) / -2); opacity: 0; }
 .arc svg { display: block; width: 100%; height: 100%; fill: var(--blood-hot); filter: drop-shadow(0 0 .4rem var(--blood)); }
 
@@ -913,6 +958,9 @@ input[type="checkbox"]:focus-visible { outline: 2px solid var(--sodium); outline
   .manual { width: 100%; }
   .keys { gap: .4rem 1rem; }
   .actions { min-width: 0; align-self: stretch; }
+  /* The failed chapter's first button is the longest that is set as a first button: beside the spine of an
+     upright phone it is set smaller, and on the narrowest its English takes two lines. */
+  #btn-retry { font-size: var(--fs-lead); letter-spacing: .1em; white-space: normal; text-wrap: balance; }
   .stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .field { grid-template-columns: 5.6rem minmax(0, 1fr) 2.8rem; gap: .6rem; }
   .field > legend { float: none; width: auto; line-height: 2; }
@@ -995,8 +1043,20 @@ input[type="checkbox"]:focus-visible { outline: 2px solid var(--sodium); outline
   .pitch { font-size: var(--fs-body); }
   .btn { min-height: 3.2rem; }
   .btn--go { min-height: 3.4rem; font-size: var(--fs-lead); }
-  .actions { display: grid; grid-template-columns: repeat(2, max-content); align-self: stretch; }
+  /* (The second column gives way where the column is narrower than its buttons: only the line that says where a
+     stored run goes on can break, and it then stands in two.) */
+  .actions { display: grid; grid-template-columns: max-content auto; justify-content: start; align-self: stretch; }
   .actions--row { margin-top: 0; }
+  /* The two games start side by side here: under each other the second would lie on the controls card. */
+  .btn--road { padding-block: .4rem; font-size: var(--fs-body); }
+  /* ... and the small button stays under the second game's: it comes after the settings, which take the place
+     under the first. */
+  .btn--small { order: 1; align-self: center; justify-self: start; }
+  /* A run's pause screen has five buttons when there is a checkpoint to go back to, and the longest of them
+     is wider than half the column that the controls card leaves: it takes a row of its own, and the one after
+     it the place beside the first. */
+  [data-screen="pause"][data-game="campaign"] .actions { grid-auto-flow: row dense; }
+  #btn-pause-retry { grid-column: 1 / -1; }
   .field { min-height: 2.9rem; padding: .1rem 0; }
   .settings .btn { margin-top: .6rem; }
   .stats { padding: .45rem 0; gap: .4rem 1.4rem; }
@@ -1306,7 +1366,7 @@ html:lang(en) .spine-title {
   width: auto; word-break: normal; white-space: nowrap; writing-mode: vertical-rl; text-align: start;
   font: 700 condensed calc(var(--fs-hero) * .9)/.78 var(--font-caps); text-transform: uppercase; letter-spacing: .02em;
 }
-html:lang(en) :is([data-screen="pause"], [data-screen="gameover"]) .spine-title,
+html:lang(en) :is([data-screen="pause"], [data-screen="gameover"], [data-screen="chapterend"]) .spine-title,
 html:lang(en) .menu[data-view="settings"] .spine-title { font-size: calc(var(--fs-hero) * .8); }
 html:lang(en) .spine-lead, html:lang(en) .spine-last { display: block; }
 html:lang(en) .spine-lead { font-size: .26em; line-height: 1.25; letter-spacing: .3em; }
@@ -1325,6 +1385,17 @@ html:lang(en) .name-alt { font: 400 var(--fs-title)/1.15 var(--font-display); fo
 }
 @media (max-width: 344px) and (min-height: 461px) and (max-height: 640px) {
   html:lang(en) .menu-main { gap: .9rem; }   /* a lower window sets the column closer than this in both languages */
+}
+/* A taller one has room for all of it, until a stored run adds the small button under the second game's: then
+   it is set as the lower one is, and the line that says where the run goes on is set closer so that it stays
+   one line. */
+@media (max-width: 344px) and (min-height: 641px) {
+  html:lang(en) [data-screen="title"] .menu-main:has(#btn-fresh:not([hidden])) { gap: .7rem; }
+  html:lang(en) [data-screen="title"] .menu-main:has(#btn-fresh:not([hidden])) .pitch { line-height: 1.4; }
+  html:lang(en) [data-screen="title"] .menu-main:has(#btn-fresh:not([hidden])) .name-alt { display: none; }
+}
+@media (max-width: 344px) {
+  html:lang(en) #btn-campaign-line.is-continue { letter-spacing: .02em; }
 }
 
 /* On touch the card says where and what in sentences. Beside the menu it is kept narrower than the Chinese card,
@@ -1420,6 +1491,201 @@ html:lang(en) .is-touch .combo-count { letter-spacing: .02em; }
 /* The message shown in place of the game (src/main.js builds it and styles it inline) is a sentence or two in the
    system face: its lines are evened out, so that the last is not a single word. */
 html:lang(en) #fatal { text-wrap: balance; }
+
+/* ---------- the play HUD of a campaign run ---------- */
+/* src/hud.js puts these nodes on the page when a campaign run needs them and takes them out when the run is left:
+   a page that plays the wave game holds none of them. They are set in the wave HUD's own plates, type and two
+   colours (bone for what is so, amber for what asks for something).
+
+   The objective takes the place the wave plate has in every layout: it is a .wave with a .wave-plate, and the
+   rules above that place the plate place it. With no score beside it, it may reach farther right. It is one
+   line where the room allows; on an upright phone it breaks after a dot. */
+.cg-goal { align-items: center; max-width: calc(100% - (var(--pad) + var(--radar) + 1rem) * 2); opacity: 0; transition: opacity .2s ease; }
+.cg-goal.is-on { opacity: 1; }
+.cg-goal-plate { align-items: center; gap: .55rem; max-width: 100%; white-space: normal; }
+.cg-goal.is-hold .cg-goal-plate { border-top-color: var(--sodium); color: var(--sodium); }
+.cg-arrow { flex: none; width: 1.05rem; height: 1.05rem; }
+.cg-arrow.is-off { display: none; }
+.cg-arrow svg { display: block; width: 100%; height: 100%; fill: var(--sodium); filter: drop-shadow(0 1px 2px rgb(0 0 0 / .9)); }
+.cg-goal-text { min-width: 0; font-size: var(--fs-small); font-weight: 700; letter-spacing: .14em; line-height: 1.25; text-align: center; }
+.cg-goal-text span { white-space: nowrap; }
+@media (max-width: 640px) {
+  .cg-goal { right: var(--pad); max-width: none; }
+}
+.is-touch .cg-goal { max-width: none; }
+@media (orientation: landscape) and (max-width: 780px), (orientation: landscape) and (max-aspect-ratio: 6/5) {
+  /* between the thumbs: no farther out than the two parts of the screen the controls have */
+  .is-touch .wave.cg-goal { left: max(var(--dock-l), 30% + .4rem); right: max(var(--dock-r), 28% + .4rem); }
+}
+@media (orientation: portrait) {
+  .is-touch .wave.cg-goal { right: calc(var(--pad) + var(--corner) + .3rem); }
+  .is-touch .cg-goal-plate { flex-direction: row; gap: .4rem; padding: .3rem .5rem .28rem; }
+  .is-touch .cg-goal-text { letter-spacing: .06em; }
+}
+
+/* What the hand is doing, under the tip that hangs under the crosshair: the prompt of the thing in reach with its
+   ring, the ring of the medicine box, a refusal's word, or the view of a player who is down. One at a time
+   (src/hud.js names it in data-show). On a touch page the block keeps between the stick's part of the screen and
+   the buttons'. */
+.cg-act { top: calc(50% + 5.3rem); left: 50%; width: max-content; max-width: min(26rem, calc(var(--app-w) * .46)); transform: translateX(-50%); }
+.cg-act > * { display: none; }
+.cg-act[data-show="use"] > .cg-use, .cg-act[data-show="heal"] > .cg-heal { display: flex; }
+.cg-act[data-show="word"] > .cg-word, .cg-act[data-show="down"] > .cg-down { display: block; }
+.is-touch .cg-act { left: 51%; max-width: calc(var(--app-w) * .42 - .6rem); }
+/* A low window with a mouse has the weapons under the crosshair: there the block stands over it. */
+@media (max-height: 560px) {
+  #hud-root:not(.is-touch) .cg-act { top: auto; bottom: calc(50% + 2.8rem); }
+}
+.cg-use, .cg-heal { align-items: center; gap: .55rem; padding: .25rem .8rem .28rem .45rem; background: var(--plate); }
+.cg-ring { flex: none; width: 1.75rem; height: 1.75rem; }
+.cg-ring-track { fill: none; stroke: var(--bone-30); stroke-width: 4; }
+.cg-ring-fill { fill: none; stroke: var(--sodium); stroke-width: 4; stroke-dasharray: 0 100; }
+.cg-words { display: flex; flex-direction: column; min-width: 0; }
+.cg-verb { font-size: var(--fs-small); font-weight: 700; letter-spacing: .18em; line-height: 1.25; }
+.cg-how { color: var(--ash); font-size: var(--fs-micro); letter-spacing: .08em; line-height: 1.25; }
+.cg-use.is-refused .cg-how { color: var(--sodium); }
+/* A ring that broke empties where it can be seen: it turns red and runs back. */
+.cg-use.is-breaking .cg-ring-fill { stroke: var(--blood-hot); transition: stroke-dasharray .3s ease-out; }
+.cg-word { padding: .22rem .75rem .26rem; background: var(--plate); color: var(--sodium); font-size: var(--fs-small); font-weight: 700; letter-spacing: .18em; }
+
+/* Down: a title, the seconds left as a bar and a number, and the way out. */
+.cg-down { min-width: 11.5rem; padding: .3rem .7rem .34rem; background: var(--plate-strong); border-top: 2px solid var(--blood-hot); }
+.cg-down-head { display: flex; align-items: center; gap: .55rem; }
+.cg-down-title { color: var(--blood-hot); font-size: var(--fs-lead); font-weight: 700; letter-spacing: .12em; line-height: 1.1; white-space: nowrap; }
+.cg-down-bar { flex: 1; min-width: 3rem; height: .62rem; }
+.cg-down.is-last .cg-down-bar .bar-fill { background: var(--blood-hot); }
+.cg-down-bar .cg-notch { display: none; background: var(--blood-hot); transform: none; }
+.cg-down-bar .cg-notch.is-on { display: block; animation: blink .15s steps(2, jump-none) 4; }
+.cg-down-secs { color: var(--ash); font-size: var(--fs-small); white-space: nowrap; }
+.cg-down-secs b { margin-right: .18em; color: var(--bone); font-size: var(--fs-lead); font-weight: 700; line-height: 1; }
+.cg-down-lines { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 0 .6rem; margin-top: .22rem; font-size: var(--fs-micro); letter-spacing: .08em; line-height: 1.3; text-align: center; }
+.cg-down-lines .cg-ring { display: none; width: 1.1rem; height: 1.1rem; }
+.cg-down.is-healing .cg-down-lines .cg-ring { display: block; }
+.cg-down-way { color: var(--sodium); font-weight: 700; }
+.cg-down-note { color: var(--ash); }
+
+/* The medicine boxes carried, beside the health number (with their key where there is a keyboard), and on the
+   health bar the mark that health comes back to by itself. */
+.cg-med { display: inline-flex; align-items: center; gap: .25rem; margin: 0 0 .25rem .3rem; }
+.cg-med .icon { width: 1.05rem; height: 1.05rem; filter: drop-shadow(0 1px 2px rgb(0 0 0 / .9)); }
+.cg-med b { font-size: var(--fs-lead); font-weight: 700; line-height: 1; }
+.cg-med.is-none { color: var(--ash); }
+.cg-med.is-using { color: var(--sodium); }
+.cg-key { min-width: 1.35em; margin-left: .2rem; padding: 0; border: 1px solid currentColor; background: none; color: var(--ash); font: inherit; font-size: var(--fs-micro); line-height: 1.3; text-align: center; }
+.is-touch .cg-med { margin: 0 0 .1rem .1rem; gap: .18rem; }
+.is-touch .cg-med .icon { width: .85rem; height: .85rem; }
+.is-touch .cg-med b { font-size: var(--fs-body); }
+.hp-bar .cg-cap { display: none; inset: 0 auto 0 0; z-index: 1; width: 2px; margin-left: -1px; background: var(--sodium); transform: none; }
+.hp-bar .cg-cap.is-on { display: block; }
+
+/* A tide's warning: an amber band on the ring the damage arcs lie on, turned to where the tide comes from. It is
+   no wider than the room between the thumbs' parts of the screen. */
+.cg-tide {
+  --d: min(calc(min(var(--app-w), var(--app-h)) * .6), calc(var(--app-w) * .37));
+  top: 50%; left: 50%; width: var(--d); height: var(--d); margin: calc(var(--d) / -2) 0 0 calc(var(--d) / -2); opacity: 0;
+}
+.cg-tide.is-on { opacity: 1; animation: throb .7s ease-in-out infinite; }
+.cg-tide svg { display: block; width: 100%; height: 100%; fill: var(--sodium); filter: drop-shadow(0 0 .3rem rgb(0 0 0 / .85)); }
+
+/* The loudspeaker's bracket: four corners around the point on the screen where it hangs (--s across). */
+.cg-mark { --s: 24px; top: 0; left: 0; display: none; width: 0; height: 0; }
+.cg-mark.is-on { display: block; }
+.cg-mark i { position: absolute; width: calc(var(--s) * .3); height: calc(var(--s) * .3); border: 2px solid var(--sodium); filter: drop-shadow(0 0 2px rgb(0 0 0 / .9)); }
+.cg-mark i:nth-child(1) { top: calc(var(--s) / -2); left: calc(var(--s) / -2); border-right: 0; border-bottom: 0; }
+.cg-mark i:nth-child(2) { top: calc(var(--s) / -2); right: calc(var(--s) / -2); border-left: 0; border-bottom: 0; }
+.cg-mark i:nth-child(3) { bottom: calc(var(--s) / -2); left: calc(var(--s) / -2); border-right: 0; border-top: 0; }
+.cg-mark i:nth-child(4) { bottom: calc(var(--s) / -2); right: calc(var(--s) / -2); border-left: 0; border-top: 0; }
+
+/* The screens that end a run keep the full-screen layer (the wash over a dying view is on it): the run's own marks
+   on that layer go with the HUD. This rule stands after the marks' own: a bracket that was up when the run ended
+   has `is-on`, and of two rules of one weight the later one holds. */
+:is([data-screen="gameover"], [data-screen="chapterend"]) :is(.cg-tide, .cg-mark) { display: none; }
+
+/* The toasts and the new-weapon plate of a campaign run. They are the wave game's own, in the places it gives
+   them, except where such a place is one of the two parts of a touch screen that are kept for the thumbs (the
+   stick: the left 30%, the lower half; the buttons: the right 28%, from 35% of the height down), or where a
+   campaign's longer lines would not fit it. The wave game's own HUD is not touched: every rule here needs
+   data-game="campaign", which src/hud.js sets on a campaign run alone. */
+/* Touch, on its side: the stack under the radar ends at half the height, where the stick's part begins, and
+   begins clear of the weapons' row; the plate stands left of the buttons' part, over the crosshair's height. */
+.is-touch[data-game="campaign"] .toasts { top: calc(var(--pad) + var(--radar) + .85rem); }
+.is-touch[data-game="campaign"] .toast { --room: calc(var(--app-h) * .5 - var(--pad) - var(--radar) - 1rem); max-height: var(--fit); overflow: hidden; }
+.is-touch[data-game="campaign"] .unlock { top: calc(var(--pad) + 7.4rem); right: calc(28% + .4rem); }
+@media (orientation: portrait) {
+  /* Upright: the stack lies under the weapons' row, as wide as the screen, and ends at 35% of the height; the
+     plate stands under it at the left, beside the buttons' part and over the stick's. */
+  .is-touch[data-game="campaign"] .toasts { top: 13.6rem; }
+  .is-touch[data-game="campaign"] .toast { --room: calc(var(--app-h) * .35 - 13.7rem); }
+  .is-touch[data-game="campaign"] .unlock { top: 36%; bottom: auto; left: var(--pad); right: auto; margin: 0; max-width: calc(72% - var(--pad) - .3rem); }
+  .is-touch[data-game="campaign"] .tip { left: 51%; letter-spacing: .06em; }
+  .is-touch .cg-act { top: calc(50% + 5.4rem); }
+  .is-touch .cg-use, .is-touch .cg-heal { gap: .4rem; padding: .25rem .5rem .28rem .35rem; }
+  .is-touch .cg-verb { letter-spacing: .08em; }
+  .is-touch .cg-how { letter-spacing: .02em; }
+  .is-touch .cg-down { min-width: 0; padding: .3rem .5rem .34rem; }
+  .is-touch .cg-down-head { gap: .4rem; }
+  .is-touch .cg-down-lines { letter-spacing: .02em; }
+}
+/* Where the two cannot both stand, the hint at the foot of the screen gives way to what the hand is doing, as it
+   does to the tip on a short upright phone: under a prompt, the medicine's ring or word, or the view of a player
+   who is down on the narrowest upright phone (with the scope button up the hint is narrower there, takes three
+   lines and reaches the ring), and under that view on a phone on its side, where the hint lies close under the
+   crosshair. */
+@media (orientation: portrait) and (max-width: 360px) {
+  .is-touch .cg-act:is([data-show="use"], [data-show="heal"], [data-show="word"], [data-show="down"]) ~ .coach { opacity: 0; }
+  html:lang(en) .is-touch[data-game="campaign"] .tip { letter-spacing: .02em; }
+}
+@media (orientation: landscape) and (max-width: 780px) {
+  .is-touch .cg-act[data-show="down"] ~ .coach { opacity: 0; }
+}
+/* The hint at the foot of a touch screen, and the coach line of a campaign run that stands in its place
+   (src/campaign/coach.js), keep to what the thumbs' two parts leave between them in a campaign run: the middle
+   of the foot on a phone on its side, and on an upright one a narrow block over the row of the buttons, where a
+   sentence takes four or five lines. Where that block cannot stand beside what the hand is doing it gives way,
+   as the hint does above; a sentence also gives way to the view of a player who is down, on every screen.
+   (The wave game's own hint is not touched: every rule here needs data-game="campaign".) */
+.is-touch[data-game="campaign"] .coach { left: max(var(--dock-l), 30% + .4rem); right: max(var(--dock-r), 28% + .4rem); }
+.is-touch[data-game="campaign"] .cg-act[data-show="down"] ~ .coach.is-line { opacity: 0; }
+@media (orientation: landscape) and (max-width: 780px) {
+  .is-touch[data-game="campaign"] .cg-act:is([data-show="use"], [data-show="heal"], [data-show="word"]) ~ .coach { opacity: 0; }
+}
+@media (orientation: portrait) {
+  .is-touch[data-game="campaign"] .coach,
+  #app:has(> #touch-root > .tc-layer:not([hidden]) > .tc-scope:not([hidden])) .is-touch[data-game="campaign"] .coach {
+    left: calc(30% + .3rem); right: calc(28% + .3rem); max-width: none; padding-inline: .5rem;
+  }
+  .is-touch[data-game="campaign"] .cg-act[data-show="down"] ~ .coach { opacity: 0; }   /* the view of a player who is down ends where the block begins */
+}
+@media (orientation: portrait) and (max-width: 360px) {
+  /* ... and on the narrowest a Chinese phrase is wider than the block: it breaks where it must. */
+  .is-touch[data-game="campaign"] .coach.is-line > span > span { white-space: normal; }
+}
+/* A low window with a mouse (360px): the weapons' row lies close under the crosshair and the health under the
+   stack's old place. The stack goes under the objective, one row of it at a time; the tip keeps over the
+   weapons' row; and what the hand is doing stands a little lower over the crosshair, under the stack. */
+@media (max-height: 400px) {
+  #hud-root[data-game="campaign"]:not(.is-touch) .toasts {
+    top: calc(var(--pad) + 2.9rem); left: 50%; width: calc(100% - (var(--pad) + var(--radar) + .6rem) * 2); transform: translate(-50%, 0);
+  }
+  #hud-root[data-game="campaign"]:not(.is-touch) .toast { justify-content: center; --room: 3.3rem; max-height: var(--fit); overflow: hidden; }
+  #hud-root[data-game="campaign"]:not(.is-touch) .tip { top: calc(50% + 1.85rem); }
+  #hud-root[data-game="campaign"]:not(.is-touch) .cg-act { bottom: calc(50% + 2.4rem); }
+}
+
+/* A notice of the loudspeaker is a sentence or two in a toast: set closer, on two lines at the most. */
+.toast.is-notice .toast-body { align-items: flex-start; }
+.toast.is-notice .toast-icon { margin-top: .1rem; }
+.toast.is-notice .toast-text { font-size: var(--fs-micro); letter-spacing: .04em; line-height: 1.3; }
+
+@media (prefers-reduced-motion: reduce) {
+  .cg-tide.is-on, .cg-down-bar .cg-notch.is-on { animation: none; }
+  .cg-use.is-breaking .cg-ring-fill { transition-duration: .01s; }
+}
+html:lang(en) :is(.cg-verb, .cg-word, .cg-down-title) { font-family: var(--font-caps); font-stretch: 75%; text-transform: uppercase; letter-spacing: .08em; }
+html:lang(en) .cg-goal-text { letter-spacing: .05em; text-transform: none; }
+html:lang(en) :is(.cg-how, .cg-down-lines) { letter-spacing: .01em; }
+html:lang(en) .toast.is-notice .toast-text { letter-spacing: 0; }
+html:lang(en) .coach.is-line { font-family: var(--font-body); font-stretch: normal; letter-spacing: .01em; text-transform: none; }
 </style>
 </head>
 <body>

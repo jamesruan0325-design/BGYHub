@@ -40,6 +40,14 @@ const GROUP_ZOMBIE = 1;
 const GROUP_MUSIC = 2;
 
 const BUS_LEVEL = { sfx: 0.85, voices: 0.8, ambient: 0.5, music: 0.55, ui: 0.7 };
+// The second game's two buses (made when a campaign run begins, gone when it is left): its cues
+// that belong to the player's own body and hands, and its bed.
+const ROAD_LEVEL = { cues: 0.8, bed: 0.15 };
+/** The level of every bus, for a tool that measures a sound at the level it reaches the master chain with. */
+export const MIX_LEVELS = { ...BUS_LEVEL, road: ROAD_LEVEL.cues, roadBed: ROAD_LEVEL.bed };
+const ROAD_CUE_VOICES = 4;       // one-shot voices the mode's cues may hold at once, unless CONFIG.campaign.sound.cueVoices says otherwise
+const ROAD_FOLLOW = 0.05;        // time constant with which a followed cue moves to where it is heard from now
+const ROAD_CLOSE = 0.12;         // seconds a bed that was left is given to fade before its nodes are freed
 const REVERB_RETURN = 1;
 const REVERB_SECONDS = 2.4;
 
@@ -1277,6 +1285,479 @@ function buildStab(ac, dest, t0, p) {
   return 0.75;
 }
 
+// ---- The Road by Night (src/campaign/): the cues of the second game -----------------------
+// None of these sounds in the wave game: src/campaign/sound.js asks for them through audio.road,
+// which exists only while a campaign run is on. They are builders like every other, so
+// tools/sound-render.mjs renders each one offline and draws what it sounds like.
+
+/** Band-passed noise let through in short spikes, as many a second as `from` at the start and `to` at the end. */
+function links(ac, dest, t0, seconds, peak, freq, q, from, to) {
+  const src = mkNoise(ac, 'white', t0, t0 + seconds + 0.02);
+  const filter = mkFilter(ac, 'bandpass', freq, q);
+  const env = mkGain(ac, 0);
+  const n = Math.max(8, Math.round(seconds * 120));
+  const curve = new Float32Array(n);
+  for (let i = 1; i < n - 1; i++) {
+    const rate = from + (to - from) * (i / n);
+    if (Math.random() < rate / 120) curve[i] = peak * (0.35 + 0.65 * Math.random());
+  }
+  env.gain.setValueCurveAtTime(curve, t0, seconds);
+  src.connect(filter);
+  filter.connect(env);
+  env.connect(dest);
+}
+
+const TIDE_ROOT = 92.5;          // an octave over the bed's drone
+const TIDE_LEVEL = 1.8;          // at its top
+// [times the root, detune in cents, level] for each of the five voices.
+const TIDE_VOICES = [1, -17, 0.34, 1, 6, 0.34, 1, 19, 0.3, 2, -11, 0.2, 2, 14, 0.2];
+
+/**
+ * A tide's warning: five voices, none in tune with another, that rise a fifth over p.seconds and
+ * stop when the tide is there. Their mouths open as they climb (two vowel formants that travel
+ * from a closed sound to an open one), so it is a crowd drawing breath, not a horn and not a siren.
+ * p.from (0 to 1): how much of the rise is already behind it, for a warning taken up again after
+ * a pause; p.seconds is then what is left of it.
+ */
+function buildTideWarning(ac, dest, t0, p) {
+  const dur = clamp(p.seconds || 3, 0.2, 8);
+  const from = clamp01(p.from || 0);
+  const at = (a, b) => a * Math.pow(b / a, from);      // where a glide from a to b stands at `from`
+  const top = t0 + dur;
+  const end = top + 0.9;
+  const env = mkGain(ac, 0);
+  env.gain.setValueAtTime(0, t0);
+  if (from < 0.2) env.gain.linearRampToValueAtTime(0.16 * TIDE_LEVEL, t0 + dur * (0.2 - from) / (1 - from));
+  else env.gain.linearRampToValueAtTime(0.16 * TIDE_LEVEL * Math.pow(6.25, (from - 0.2) / 0.8), t0 + Math.min(0.06, dur / 2));
+  env.gain.exponentialRampToValueAtTime(TIDE_LEVEL, top);
+  env.gain.setTargetAtTime(0, top, 0.14);
+  env.connect(dest);
+  const mix = mkGain(ac, 1);
+  for (let i = 0; i < TIDE_VOICES.length; i += 3) {
+    const f = TIDE_ROOT * TIDE_VOICES[i];
+    const osc = mkOsc(ac, 'sawtooth', f, t0, end);
+    osc.detune.value = TIDE_VOICES[i + 1];
+    glide(osc.frequency, t0, at(f, f * 1.5), f * 1.5, dur);
+    const level = mkGain(ac, TIDE_VOICES[i + 2]);
+    osc.connect(level);
+    level.connect(mix);
+  }
+  const low = mkFilter(ac, 'bandpass', 380, 4);
+  glide(low.frequency, t0, at(380, 730), 730, dur);
+  const high = mkFilter(ac, 'bandpass', 860, 5);
+  glide(high.frequency, t0, at(860, 1240), 1240, dur);
+  const highLevel = mkGain(ac, 0.8);
+  const chest = mkFilter(ac, 'lowpass', 300, 0.7);
+  const chestLevel = mkGain(ac, 0.35);
+  mix.connect(low);
+  mix.connect(high);
+  mix.connect(chest);
+  low.connect(env);
+  high.connect(highLevel);
+  highLevel.connect(env);
+  chest.connect(chestLevel);
+  chestLevel.connect(env);
+  return dur + 0.9;
+}
+
+/**
+ * A roller shutter worked by its hand chain for p.seconds: the links run over the sprocket,
+ * faster as the sheet gets going, and the sheet rumbles in its guides, slat after slat.
+ */
+function buildShutterWork(ac, dest, t0, p) {
+  const dur = clamp(p.seconds || 3, 0.5, 8);
+  const end = t0 + dur + 0.08;
+  const env = mkGain(ac, 0);
+  env.gain.setValueAtTime(0, t0);
+  env.gain.linearRampToValueAtTime(1, t0 + 0.12);
+  env.gain.setValueAtTime(1, t0 + dur);
+  env.gain.linearRampToValueAtTime(0, t0 + dur + 0.06);
+  env.connect(dest);
+  links(ac, env, t0, dur, 0.5, 2900, 9, 8, 15);
+  links(ac, env, t0, dur, 0.34, 4300, 12, 6, 12);
+  const sheet = mkNoise(ac, 'brown', t0, end);
+  const body = mkFilter(ac, 'bandpass', 110, 1.1);
+  glide(body.frequency, t0, 110, 180, dur);
+  const slats = mkGain(ac, 1.1);
+  const lfo = mkOsc(ac, 'sine', 5, t0, end);
+  glide(lfo.frequency, t0, 5, 11, dur);
+  const depth = mkGain(ac, 0.7);
+  lfo.connect(depth);
+  depth.connect(slats.gain);
+  sheet.connect(body);
+  body.connect(slats);
+  slats.connect(env);
+  // The slats' own clatter: the same beat, higher up, where a small speaker can still find it.
+  const clatter = mkFilter(ac, 'bandpass', 620, 2);
+  const clatterLevel = mkGain(ac, 0.5);
+  depth.connect(clatterLevel.gain);
+  sheet.connect(clatter);
+  clatter.connect(clatterLevel);
+  clatterLevel.connect(env);
+  return dur + 0.08;
+}
+
+/** The shutter is up: the roll runs against its stop and the sheet shivers once. */
+function buildShutterStop(ac, dest, t0) {
+  toneHit(ac, dest, t0, 0.55, 0.002, 0.16, 'triangle', 150, 72, 0.08);
+  noiseHit(ac, dest, t0, 0.45, 0.001, 0.07, 'bandpass', 760, 0, 1.2, 'white');
+  rattle(ac, dest, t0 + 0.02, 0.26, 0.32, 1900, 2, 0.5);
+  return 0.4;
+}
+
+/** The last shutter comes down on the floor: the heaviest thing the mode has, and nothing after it. */
+function buildShutterClose(ac, dest, t0) {
+  toneHit(ac, dest, t0, 0.8, 0.004, 0.85, 'sine', 66, 30, 0.4);
+  toneHit(ac, dest, t0, 0.45, 0.003, 0.4, 'triangle', 190, 58, 0.2);
+  noiseHit(ac, dest, t0, 0.6, 0.002, 0.3, 'lowpass', 1900, 220, 0.6, 'white');
+  rattle(ac, dest, t0 + 0.05, 0.3, 0.6, 1500, 1.5, 0.45);
+  click(ac, dest, t0 + 0.34, 0.22, 2900, 0.03);              // the chain swings against the wall, twice
+  click(ac, dest, t0 + 0.62, 0.12, 2700, 0.03);
+  return 1.05;
+}
+
+/** The control box's switch: a contactor pulls in, a relay answers, the mains begin to hum. */
+function buildGateSwitch(ac, dest, t0) {
+  click(ac, dest, t0, 0.6, 1500, 0.03);
+  toneHit(ac, dest, t0, 0.5, 0.001, 0.07, 'triangle', 185, 92, 0.05);
+  click(ac, dest, t0 + 0.075, 0.3, 2300, 0.02);
+  const hum = mkOsc(ac, 'sawtooth', 100, t0 + 0.05, t0 + 0.5);
+  const tone = mkFilter(ac, 'lowpass', 520, 0.7);
+  const env = mkGain(ac, 0);
+  swell(env.gain, t0 + 0.05, 0.16, 0.08, 0.1, 0.22);
+  hum.connect(tone);
+  tone.connect(env);
+  env.connect(dest);
+  return 0.5;
+}
+
+const BEEP_EVERY = 0.5;
+const BEEP_HZ = 2350;
+
+/** The piezo beeper of a sliding gate: `count` beeps from t0, each `length` seconds long. */
+function beeps(ac, dest, t0, count, length, level) {
+  const end = t0 + (count - 1) * BEEP_EVERY + length + 0.03;
+  const osc = mkOsc(ac, 'square', BEEP_HZ, t0, end);
+  const horn = mkFilter(ac, 'bandpass', BEEP_HZ, 5);
+  const env = mkGain(ac, 0);
+  env.gain.setValueAtTime(0, t0);
+  for (let i = 0; i < count; i++) {
+    const t = t0 + i * BEEP_EVERY;
+    env.gain.setValueAtTime(0, t);
+    env.gain.linearRampToValueAtTime(level, t + 0.006);
+    env.gain.setValueAtTime(level, t + length);
+    env.gain.linearRampToValueAtTime(0, t + length + 0.012);
+  }
+  osc.connect(horn);
+  horn.connect(env);
+  env.connect(dest);
+}
+
+/**
+ * The gate's leaves slide for p.seconds: a geared motor, small wheels on a rail, and the beeper.
+ * p.from above 0: taken up again after a pause, the motor already at speed.
+ */
+function buildGateMotor(ac, dest, t0, p) {
+  const dur = clamp(p.seconds || 1.5, 0.2, 6);
+  const end = t0 + dur + 0.1;
+  const env = mkGain(ac, 0);
+  env.gain.setValueAtTime(0, t0);
+  env.gain.linearRampToValueAtTime(1, t0 + 0.07);
+  env.gain.setValueAtTime(1, t0 + dur);
+  env.gain.linearRampToValueAtTime(0, t0 + dur + 0.07);
+  env.connect(dest);
+  const spin = p.from > 0 ? 0.03 : Math.min(0.35, dur * 0.4);
+  const motor = mkOsc(ac, 'sawtooth', 48, t0, end);
+  glide(motor.frequency, t0, 48, 78, spin);
+  const body = mkFilter(ac, 'bandpass', 260, 1.4);
+  const rough = mkGain(ac, 0.9);
+  const lfo = mkOsc(ac, 'sawtooth', 39, t0, end);
+  const depth = mkGain(ac, 0.25);
+  lfo.connect(depth);
+  depth.connect(rough.gain);
+  motor.connect(body);
+  body.connect(rough);
+  rough.connect(env);
+  const whine = mkOsc(ac, 'triangle', 330, t0, end);
+  glide(whine.frequency, t0, 330, 536, spin);
+  const whineLevel = mkGain(ac, 0.06);
+  whine.connect(whineLevel);
+  whineLevel.connect(env);
+  links(ac, env, t0, dur, 0.22, 950, 2.5, 18, 26);          // the wheels find every joint of the rail
+  beeps(ac, env, t0 + 0.04, Math.max(1, Math.floor((dur - 0.1) / BEEP_EVERY) + 1), 0.13, 0.2);
+  return dur + 0.1;
+}
+
+/** The leaves reach the end of a step: they knock against the stop, the bars ring, the motor runs down. */
+function buildGateStop(ac, dest, t0) {
+  toneHit(ac, dest, t0, 0.6, 0.002, 0.13, 'triangle', 125, 62, 0.07);
+  noiseHit(ac, dest, t0, 0.4, 0.001, 0.08, 'bandpass', 520, 0, 1, 'white');
+  rattle(ac, dest, t0 + 0.01, 0.28, 0.36, 1350, 3, 0.5);
+  const motor = mkOsc(ac, 'sawtooth', 78, t0, t0 + 0.36);
+  glide(motor.frequency, t0, 78, 26, 0.3);
+  const body = mkFilter(ac, 'bandpass', 260, 1.4);
+  const env = mkGain(ac, 0);
+  perc(env.gain, t0, 0.5, 0.004, 0.3);
+  motor.connect(body);
+  body.connect(env);
+  env.connect(dest);
+  return 0.42;
+}
+
+/** The gate stands open: the stop, the latch falling in, and one long beep. */
+function buildGateOpen(ac, dest, t0) {
+  buildGateStop(ac, dest, t0);
+  click(ac, dest, t0 + 0.2, 0.5, 1250, 0.035);
+  toneHit(ac, dest, t0 + 0.2, 0.3, 0.001, 0.06, 'triangle', 210, 130, 0.04);
+  beeps(ac, dest, t0 + 0.3, 1, 0.5, 0.15);
+  return 0.86;
+}
+
+const NOTICE_LEAD = 1.15;        // seconds of chime before the voice, unless the cue says otherwise (p.lead)
+// Vowel shapes the voice moves between: the three formants of each, in Hz.
+const NOTICE_VOWELS = [[750, 1250, 2550], [420, 2050, 2750], [330, 880, 2450], [540, 1750, 2500], [600, 1000, 2650], [300, 2250, 3000]];
+
+/**
+ * A notice from the checkpoint's loudspeaker: two chime notes, 660 Hz and then 528 Hz, and then
+ * p.seconds of a voice that says nothing. The voice is one buzzing source cut into syllables,
+ * its three formants jumping from vowel to vowel in no order a language has, a hiss where a
+ * consonant would be, phrases that start high and sink, and a breath between them. All of it
+ * comes through a horn, which passes little below 500 Hz and rings near 1.6 kHz.
+ * p.lead: seconds from the first chime note to the voice. p.chime false: the voice alone, for a
+ * notice taken up again after a pause; p.seconds is then what is left of it.
+ */
+function buildNotice(ac, dest, t0, p) {
+  const speak = clamp(p.seconds || 6, 0.3, 12);
+  const chime = p.chime !== false;
+  const lead = chime ? clamp(p.lead || NOTICE_LEAD, 0.9, 3) : 0.04;
+  const horn = mkFilter(ac, 'highpass', 480, 0.8);
+  const ring = mkFilter(ac, 'peaking', 1650, 1.4);
+  ring.gain.value = 8;
+  const top = mkFilter(ac, 'lowpass', 3900, 0.7);
+  horn.connect(ring);
+  ring.connect(top);
+  top.connect(dest);
+
+  for (let i = 0; chime && i < 2; i++) {
+    const t = t0 + i * 0.44;
+    const f = i === 0 ? 660 : 528;
+    toneHit(ac, horn, t, 0.5, 0.004, 0.95, 'sine', f, 0, 0);
+    toneHit(ac, horn, t, 0.1, 0.004, 0.5, 'sine', f * 2, 0, 0);
+    toneHit(ac, horn, t, 0.04, 0.004, 0.3, 'sine', f * 3.01, 0, 0);
+  }
+
+  const v0 = t0 + lead;
+  const end = v0 + speak;
+  const throat = mkOsc(ac, 'sawtooth', 205, v0, end + 0.1);
+  const gate = mkGain(ac, 0);
+  gate.gain.setValueAtTime(0, v0);
+  gate.connect(horn);
+  const formants = [];
+  for (let i = 0; i < 3; i++) {
+    const f = mkFilter(ac, 'bandpass', NOTICE_VOWELS[0][i], 6 + i);
+    const level = mkGain(ac, FORMANT_LEVELS[i] * 2.2);
+    throat.connect(f);
+    f.connect(level);
+    level.connect(gate);
+    formants.push(f);
+  }
+  const air = mkNoise(ac, 'white', v0, end + 0.1);
+  const hiss = mkFilter(ac, 'bandpass', 3100, 1.6);
+  const hissGate = mkGain(ac, 0);
+  hissGate.gain.setValueAtTime(0, v0);
+  air.connect(hiss);
+  hiss.connect(hissGate);
+  hissGate.connect(horn);
+
+  let t = v0 + 0.04;
+  while (t < end - 0.25) {
+    let pitch = 228 * spreadBy(0.07);                        // a phrase starts high …
+    const count = 3 + Math.floor(Math.random() * 5);
+    for (let i = 0; i < count && t < end - 0.2; i++) {
+      const last = i === count - 1;
+      const len = (last ? 0.2 : 0.085) + Math.random() * 0.12;
+      const vowel = NOTICE_VOWELS[Math.floor(Math.random() * NOTICE_VOWELS.length)];
+      if (Math.random() < 0.45) {                            // where a consonant would be
+        hissGate.gain.setTargetAtTime(0.35 + 0.3 * Math.random(), t, 0.006);
+        hissGate.gain.setTargetAtTime(0, t + 0.035, 0.01);
+        t += 0.05;
+      }
+      for (let k = 0; k < 3; k++) formants[k].frequency.setTargetAtTime(vowel[k], t, 0.02);
+      throat.frequency.setTargetAtTime(pitch * (1 + (Math.random() - 0.5) * 0.1), t, 0.03);
+      gate.gain.setTargetAtTime(0.55 + 0.45 * Math.random(), t, 0.012);
+      gate.gain.setTargetAtTime(0, t + len, 0.022);
+      t += len + 0.03 + Math.random() * 0.05;
+      pitch *= last ? 0.9 : 0.965;                           // … and sinks to its end
+    }
+    t += 0.28 + Math.random() * 0.3;                         // a breath
+  }
+  gate.gain.setTargetAtTime(0, end, 0.02);
+  hissGate.gain.setTargetAtTime(0, end, 0.02);
+  return lead + speak + 0.12;
+}
+
+/** A bullet through the loudspeaker's horn: the cone tears and spits. */
+function buildSpeakerHit(ac, dest, t0) {
+  const tin = mkFilter(ac, 'bandpass', 2100, 0.9);
+  tin.connect(dest);
+  noiseHit(ac, tin, t0, 0.9, 0.0005, 0.03, 'highpass', 1200, 0, 0.7, 'white');
+  rattle(ac, tin, t0 + 0.01, 0.8, 0.24, 2600, 1.2, 0.6);
+  toneHit(ac, dest, t0, 0.25, 0.001, 0.09, 'sine', 1480, 0, 0);     // the horn's own ring
+  return 0.28;
+}
+
+/** The loudspeaker dies: a pop, a howl that falls away, the last sparks. */
+function buildSpeakerDie(ac, dest, t0) {
+  noiseHit(ac, dest, t0, 0.8, 0.001, 0.09, 'lowpass', 2600, 300, 0.7, 'white');
+  toneHit(ac, dest, t0, 0.32, 0.004, 0.4, 'sawtooth', 1750, 120, 0.36);
+  rattle(ac, dest, t0 + 0.04, 0.45, 0.5, 2400, 1.2, 0.5);
+  toneHit(ac, dest, t0 + 0.02, 0.4, 0.002, 0.14, 'sine', 140, 60, 0.1);
+  return 0.6;
+}
+
+/**
+ * A medicine box in use for p.seconds: the lid, the wrapper, and then gauze wound round and
+ * round, one pass after another, until the hands are done or let go.
+ */
+function buildHealWork(ac, dest, t0, p) {
+  const dur = clamp(p.seconds || 3, 0.5, 8);
+  const end = t0 + dur + 0.06;
+  click(ac, dest, t0, 0.28, 1900, 0.02);
+  rattle(ac, dest, t0 + 0.03, 0.22, 0.3, 5200, 1.5, 0.5);
+  const src = mkNoise(ac, 'pink', t0, end);
+  const band = mkFilter(ac, 'bandpass', 900, 1.6);
+  const env = mkGain(ac, 0);
+  env.gain.setValueAtTime(0, t0);
+  band.frequency.setValueAtTime(900, t0);
+  const every = 0.43;
+  for (let t = t0 + 0.3; t < t0 + dur - 0.15; t += every) {
+    band.frequency.setValueAtTime(820 + 300 * Math.random(), t);
+    band.frequency.exponentialRampToValueAtTime(2300 + 600 * Math.random(), t + 0.3);
+    env.gain.setValueAtTime(0, t);
+    env.gain.linearRampToValueAtTime(0.75, t + 0.13);
+    env.gain.linearRampToValueAtTime(0, t + 0.34);
+  }
+  src.connect(band);
+  band.connect(env);
+  env.connect(dest);
+  return dur + 0.06;
+}
+
+/** The dressing is on: the tape torn off, the box snapped shut. */
+function buildHealDone(ac, dest, t0) {
+  noiseHit(ac, dest, t0, 0.4, 0.004, 0.06, 'bandpass', 3100, 1500, 1.4, 'white');
+  click(ac, dest, t0 + 0.1, 0.4, 1700, 0.03);
+  toneHit(ac, dest, t0 + 0.1, 0.3, 0.001, 0.05, 'triangle', 240, 160, 0.04);
+  return 0.2;
+}
+
+/** One dull tick: nothing to use it on, or no room for it. */
+function buildDullTick(ac, dest, t0) {
+  toneHit(ac, dest, t0, 0.6, 0.002, 0.07, 'sine', 180, 115, 0.05);
+  noiseHit(ac, dest, t0, 0.3, 0.001, 0.03, 'lowpass', 600, 0, 0.7, 'pink');
+  return 0.1;
+}
+
+/** Going down: the knees, then the rest of the body and what it carries. */
+function buildFall(ac, dest, t0) {
+  toneHit(ac, dest, t0, 0.6, 0.004, 0.2, 'sine', 120, 52, 0.1);
+  noiseHit(ac, dest, t0, 0.35, 0.002, 0.1, 'lowpass', 900, 300, 0.7, 'pink');
+  const t1 = t0 + 0.17;
+  toneHit(ac, dest, t1, 0.85, 0.004, 0.36, 'sine', 92, 38, 0.18);
+  noiseHit(ac, dest, t1, 0.5, 0.002, 0.18, 'lowpass', 1100, 220, 0.7, 'pink');
+  rattle(ac, dest, t1 + 0.02, 0.24, 0.3, 2100, 1.5, 0.4);
+  return 0.62;
+}
+
+/** On the feet again: cloth, a breath drawn in, one boot and then the other. */
+function buildStandUp(ac, dest, t0) {
+  noiseHit(ac, dest, t0, 0.4, 0.16, 0.22, 'bandpass', 480, 1700, 1, 'white');
+  noiseHit(ac, dest, t0 + 0.1, 0.16, 0.2, 0.12, 'bandpass', 1500, 2700, 2, 'white');
+  for (let i = 0; i < 2; i++) {
+    const t = t0 + 0.34 + i * 0.2;
+    toneHit(ac, dest, t, 0.4, 0.003, 0.06, 'sine', 115, 60, 0.04);
+    noiseHit(ac, dest, t, 0.5, 0.002, 0.06, 'lowpass', 1200, 400, 0.7, 'pink');
+  }
+  return 0.68;
+}
+
+/** The bar has run out: two beats, the second late and weak, and one long breath that does not come back. */
+function buildBarOut(ac, dest, t0) {
+  toneHit(ac, dest, t0, 0.5, 0.008, 0.14, 'triangle', 96, 50, 0.08);
+  toneHit(ac, dest, t0, 0.3, 0.004, 0.06, 'triangle', 540, 270, 0.045);
+  toneHit(ac, dest, t0 + 0.62, 0.28, 0.008, 0.16, 'triangle', 88, 44, 0.09);
+  toneHit(ac, dest, t0 + 0.62, 0.16, 0.004, 0.06, 'triangle', 500, 250, 0.045);
+  const end = t0 + 1.75;
+  const src = mkNoise(ac, 'pink', t0 + 0.2, end);
+  const band = mkFilter(ac, 'bandpass', 1150, 1.2);
+  glide(band.frequency, t0 + 0.2, 1150, 260, 1.4);
+  const env = mkGain(ac, 0);
+  swell(env.gain, t0 + 0.2, 0.5, 0.18, 0.2, 1.1);
+  src.connect(band);
+  band.connect(env);
+  env.connect(dest);
+  return 1.75;
+}
+
+/** A checkpoint is stored: two soft notes, low, the second a fifth over the first. */
+function buildCheckpoint(ac, dest, t0) {
+  for (let i = 0; i < 2; i++) {
+    const t = t0 + i * 0.3;
+    const f = i === 0 ? 220 : 329.63;
+    toneHit(ac, dest, t, 0.4, 0.03, 0.8, 'sine', f, 0, 0);
+    toneHit(ac, dest, t, 0.1, 0.03, 0.5, 'triangle', f * 2, 0, 0);
+  }
+  return 1.15;
+}
+
+/** Something taken from the road, by what it is. p.kind: 'box' | 'ammo' | 'grenade'. */
+function buildTake(ac, dest, t0, p) {
+  if (p.kind === 'box') {                                    // a plastic case, pills inside
+    toneHit(ac, dest, t0, 0.5, 0.002, 0.06, 'triangle', 330, 210, 0.04);
+    click(ac, dest, t0, 0.3, 1250, 0.03);
+    rattle(ac, dest, t0 + 0.04, 0.4, 0.2, 3500, 3, 0.6);
+    return 0.26;
+  }
+  if (p.kind === 'grenade') {                                // one heavy iron body
+    toneHit(ac, dest, t0, 0.28, 0.001, 0.1, 'sine', 1850, 0, 0);
+    toneHit(ac, dest, t0, 0.5, 0.002, 0.08, 'triangle', 300, 170, 0.05);
+    click(ac, dest, t0, 0.3, 900, 0.035);
+    noiseHit(ac, dest, t0 + 0.03, 0.2, 0.03, 0.09, 'bandpass', 700, 1400, 1, 'white');
+    return 0.24;
+  }
+  click(ac, dest, t0, 0.7, 2900, 0.03);                      // brass into a pouch
+  click(ac, dest, t0 + 0.05, 0.6, 3500, 0.028);
+  click(ac, dest, t0 + 0.115, 0.65, 2500, 0.03);
+  toneHit(ac, dest, t0 + 0.115, 0.3, 0.001, 0.05, 'triangle', 420, 300, 0.03);
+  noiseHit(ac, dest, t0 + 0.02, 0.35, 0.04, 0.1, 'bandpass', 650, 1500, 1, 'white');
+  return 0.24;
+}
+
+const wakeVoices = {};           // zombie type → the voice of its start out of sleep
+
+/** How a sleeper of that type starts awake: its own groan, a fifth up, cut short and bent upward. */
+function wakeVoice(type) {
+  const base = (VOICES[type] || VOICES.walker).groan;
+  return wakeVoices[type] || (wakeVoices[type] = {
+    ...base, f0: base.f0 * 1.5, dur: 0.44, bend: [0.72, 1.3, 1.12], attack: 0.035, release: 0.15,
+  });
+}
+
+/** A sleeper wakes: air dragged in through a dry throat, then its voice breaking upward. p.type: a zombie type. */
+function buildWakeStart(ac, dest, t0, p) {
+  const src = mkNoise(ac, 'white', t0, t0 + 0.3);
+  const band = mkFilter(ac, 'bandpass', 650, 2.2);
+  glide(band.frequency, t0, 650, 2700, 0.24);
+  const env = mkGain(ac, 0);
+  env.gain.setValueAtTime(0, t0);
+  env.gain.linearRampToValueAtTime(0.6, t0 + 0.2);
+  env.gain.linearRampToValueAtTime(0, t0 + 0.26);
+  src.connect(band);
+  band.connect(env);
+  env.connect(dest);
+  return 0.2 + vocal(ac, dest, t0 + 0.2, wakeVoice(p.type), p.pitch || 1, 1);
+}
+
 // =========================================================================================
 // Catalogue
 // =========================================================================================
@@ -1382,6 +1863,31 @@ export const SOUNDS = {
   pluck:         sound(buildPluck, 'music', 0.27, 5, { group: GROUP_MUSIC, demos: [{ f: 73.42, level: 1 }] }),
   bell:          sound(buildBell, 'music', 0.14, 5, { reverb: 0.5, group: GROUP_MUSIC, demos: [{ f: 587.33, level: 1 }] }),
   stab:          sound(buildStab, 'music', 0.4, 5, { reverb: 0.25, group: GROUP_MUSIC, demos: [{ f: 146.83 }] }),
+  // The Road by Night: played only through audio.road (below), never by the wave game. Bus 'road' is
+  // the mode's own bus for what the player's own body and hands sound like; it exists while a run is on.
+  // No priority reaches a gun's 9: a cue can never take a shot's voice. follow: a long cue that is
+  // placed again every frame, so that it stays where it is while the listener turns.
+  tideWarning:   sound(buildTideWarning, 'road', 0.8, 8, { near: 60, far: 200, follow: true, demos: [{ seconds: 3 }] }),
+  roadCreak:     sound(buildCreak, 'ambient', 0.4, 1, { gap: 2, reverb: 0.7, demos: [{ pitch: 0.7 }] }),
+  shutterWork:   sound(buildShutterWork, 'sfx', 0.7, 6, { near: 4, far: 45, floor: 0.3, demos: [{ seconds: 3 }] }),
+  shutterStop:   sound(buildShutterStop, 'sfx', 0.7, 6, { reverb: 0.3, near: 4, far: 50, floor: 0.3 }),
+  shutterClose:  sound(buildShutterClose, 'sfx', 0.75, 7, { reverb: 0.5, near: 5, far: 60, floor: 0.5 }),
+  gateSwitch:    sound(buildGateSwitch, 'sfx', 0.7, 6, { near: 3, far: 40, floor: 0.4 }),
+  gateMotor:     sound(buildGateMotor, 'sfx', 0.6, 6, { reverb: 0.15, near: 6, far: 70, floor: 0.2, follow: true, demos: [{ seconds: 1.5 }] }),
+  gateStop:      sound(buildGateStop, 'sfx', 0.7, 5, { reverb: 0.3, near: 6, far: 70, floor: 0.2 }),
+  gateOpen:      sound(buildGateOpen, 'sfx', 0.7, 6, { reverb: 0.3, near: 6, far: 80, floor: 0.3 }),
+  notice:        sound(buildNotice, 'sfx', 0.45, 7, { reverb: 0.5, near: 12, far: 110, floor: 0.2, follow: true, demos: [{ seconds: 6 }] }),
+  speakerHit:    sound(buildSpeakerHit, 'sfx', 0.6, 4, { gap: 0.08, near: 12, far: 110, floor: 0.2 }),
+  speakerDie:    sound(buildSpeakerDie, 'sfx', 0.8, 7, { reverb: 0.4, near: 12, far: 110, floor: 0.3 }),
+  healWork:      sound(buildHealWork, 'road', 0.7, 4, { demos: [{ seconds: 3 }] }),
+  healDone:      sound(buildHealDone, 'road', 0.7, 4),
+  dullTick:      sound(buildDullTick, 'road', 0.55, 3, { gap: 0.15 }),
+  fall:          sound(buildFall, 'road', 0.8, 7),
+  standUp:       sound(buildStandUp, 'road', 0.7, 5),
+  barOut:        sound(buildBarOut, 'road', 0.6, 6),
+  checkpoint:    sound(buildCheckpoint, 'road', 0.4, 5),
+  take:          sound(buildTake, 'road', 0.8, 5, { gap: 0.05, demos: [{ kind: 'box' }, { kind: 'ammo' }, { kind: 'grenade' }] }),
+  wakeStart:     sound(buildWakeStart, 'voices', 0.6, 5, { gap: 0.25, reverb: 0.1, near: 3, far: 50, floor: 0.2, demos: [{ type: 'walker' }, { type: 'runner' }] }),
 };
 
 const SOUND_COUNT = (() => {
@@ -1521,6 +2027,8 @@ const TIERS = {
   wave: { beat: 60 / 76 / 2,  drone: 0.52, cutoff: 320, open: 500, pad: 0.26, cluster: 0.75, bells: [5, 11] },
   boss: { beat: 60 / 132 / 2, drone: 0.68, cutoff: 750, open: 300, pad: 0,    cluster: 0.75, bells: [0, 0] },
   over: { beat: 0.5,          drone: 0.52, cutoff: 180, open: 0,   pad: 0.19, cluster: 0,    bells: [9, 17] },
+  // A campaign run has a bed of its own (createRoadBed): the music holds its breath until the run is over or left.
+  road: { beat: 0.5,          drone: 0,    cutoff: 180, open: 0,   pad: 0,    cluster: 0,    bells: [0, 0] },
 };
 
 /**
@@ -1681,6 +2189,120 @@ export function createMusicBed(ac, dest, playNote) {
 }
 
 // =========================================================================================
+// The road's bed: what a campaign run sounds like between its cues (design 7.5)
+// =========================================================================================
+
+/**
+ * The beds of the second game, by the director's state. Two voices make all of them:
+ *   hum    what a light sounds like: a buzz at 100 Hz, twice the mains, behind a low-pass. `cut`
+ *          is that low-pass: low for a street lamp heard from the road, high for the tube over
+ *          one's head in the room before the first shutter
+ *   drone  46 Hz and its octave behind a low-pass that `open` sets; `pulse` is how deep a slow
+ *          swell goes into it (the hold)
+ * `wind` is no voice of the bed: it is how much of the night's own ambience (the wave game's
+ * wind, which sounds in every game) is let through. None in the room, none once the last shutter
+ * is down; between the houses of the road less than on the open ground of the arena, and less
+ * again when the drone is there: the wind drops as the dread comes.
+ * The levels are set by measurement (tools/sound-render.mjs): no bed, the wind in it, comes
+ * nearer than 12 dB to a pistol shot, and the Dread bed stays 6 dB and more under a tide's warning.
+ */
+export const ROAD_BEDS = {
+  none:  { hum: 0,    cut: 300,  drone: 0,    open: 110, pulse: 0,    wind: 1 },
+  shut:  { hum: 0,    cut: 300,  drone: 0,    open: 110, pulse: 0,    wind: 0 },
+  room:  { hum: 0.32, cut: 1700, drone: 0,    open: 110, pulse: 0,    wind: 0 },
+  quiet: { hum: 0.34, cut: 300,  drone: 0,    open: 110, pulse: 0,    wind: 0.55 },
+  dread: { hum: 0.2,  cut: 300,  drone: 0.38, open: 150, pulse: 0,    wind: 0.35 },
+  tide:  { hum: 0.1,  cut: 300,  drone: 0.44, open: 640, pulse: 0,    wind: 0.35 },
+  lull:  { hum: 0.3,  cut: 300,  drone: 0,    open: 110, pulse: 0,    wind: 0.55 },
+  hold:  { hum: 0.1,  cut: 300,  drone: 0.3,  open: 330, pulse: 0.55, wind: 0.35 },
+};
+const ROAD_DRONE = 46;           // Hz
+const ROAD_PULSE = 0.42;         // Hz: the hold's swell
+
+/**
+ * Starts the two voices of the road's bed into `dest`, both silent until set() names a bed.
+ * Like the ambient bed it needs no attention between changes: a change is a handful of
+ * parameters gliding to their new values.
+ * @returns {{ set(name: string, seconds?: number): boolean, stop(): void, nodes: AudioNode[] }}
+ *   set: cross over to that bed of ROAD_BEDS in about `seconds` (2 when left out; 0 at once);
+ *   false for a name the table does not have. nodes: every node of the bed, for an owner that
+ *   frees them itself.
+ */
+export function createRoadBed(ac, dest) {
+  const nodes = [];
+  const t = ac.currentTime;
+  let humTone = null;
+  let humGain = null;
+  let droneTone = null;
+  let droneGain = null;
+  let pulseDepth = null;
+
+  const outer = sink;
+  sink = nodes;
+  try {
+    // voice 1, the hum: a saw holds every harmonic of 100 Hz; the low-pass decides how many are heard
+    humTone = mkFilter(ac, 'lowpass', 300, 1.1);
+    humGain = mkGain(ac, 0);
+    const buzz = mkOsc(ac, 'sawtooth', 100, t, 0);
+    const flutter = mkGain(ac, 0.6);
+    const waver = mkOsc(ac, 'sine', 0.37, t, 0);
+    const waverDepth = mkGain(ac, 0.085);
+    waver.connect(waverDepth);
+    waverDepth.connect(flutter.gain);
+    buzz.connect(humTone);
+    humTone.connect(flutter);
+    flutter.connect(humGain);
+    humGain.connect(dest);
+
+    // voice 2, the drone: two saws a third of a hertz apart, one half as strong as the other so that
+    // they shimmer against each other and never cancel, and a triangle on the octave
+    droneTone = mkFilter(ac, 'lowpass', 110, 0.9);
+    const swellGain = mkGain(ac, 1);
+    droneGain = mkGain(ac, 0);
+    const voice = (type, freq, level) => {
+      const gain = mkGain(ac, level);
+      mkOsc(ac, type, freq, t, 0).connect(gain);
+      gain.connect(droneTone);
+    };
+    voice('sawtooth', ROAD_DRONE, 0.32);
+    voice('sawtooth', ROAD_DRONE + 0.33, 0.14);
+    voice('triangle', ROAD_DRONE * 2 + 0.2, 0.2);
+    pulseDepth = mkGain(ac, 0);
+    mkOsc(ac, 'sine', ROAD_PULSE, t, 0).connect(pulseDepth);
+    pulseDepth.connect(swellGain.gain);
+    droneTone.connect(swellGain);
+    swellGain.connect(droneGain);
+    droneGain.connect(dest);
+  } finally {
+    sink = outer;
+  }
+
+  function glideTo(param, value, tau) {
+    const now = ac.currentTime;
+    if (tau > 0) param.setTargetAtTime(value, now, tau);
+    else param.setValueAtTime(value, now);
+  }
+
+  return {
+    nodes,
+    set(name, seconds) {
+      const B = ROAD_BEDS[name];
+      if (!B) return false;
+      const tau = (seconds === undefined ? 2 : seconds) / 3;     // 95 % of the way after `seconds`
+      glideTo(humGain.gain, B.hum, tau);
+      glideTo(humTone.frequency, B.cut, tau);
+      glideTo(droneGain.gain, B.drone, tau);
+      glideTo(droneTone.frequency, B.open, tau);
+      glideTo(pulseDepth.gain, B.pulse, tau);
+      return true;
+    },
+    stop() {
+      stopNodes(nodes);
+    },
+  };
+}
+
+// =========================================================================================
 // Master chain
 // =========================================================================================
 
@@ -1800,6 +2422,8 @@ export function createAudio(ctx) {
   let reloadIndex = 0;
   let reloadTime = 0;
   let reloadDur = 0;
+  let roadOn = false;            // a campaign run has opened its sound (audio.road): the music is silent under its bed
+  let heartHeld = false;         // … and beats the heart itself (the player is down: the bar sets the pace)
   const beatParams = { level: 1, tight: 0 };            // scratch params for timer-driven sounds
   const cueParams = { pitch: 1 };
   const creakParams = { pitch: 1, pan: 0 };
@@ -2176,6 +2800,303 @@ export function createAudio(ctx) {
     if (canPlay()) launch(def, params, null, t0);
   }
 
+  // ---- the second game (src/campaign/sound.js) --------------------------------------------
+  // A campaign run has cues and a bed of its own, and asks for them here. Nothing of them exists
+  // before a run opens them, and nothing is left when it closes them:
+  //   two buses    `road` (cues of the player's own body and hands → master) and the bed's (→ muffle),
+  //                both faded with the others when the game is paused;
+  //   the bed      two voices that sound for as long as the run is open (createRoadBed). They are
+  //                nodes of their own, never voices of the pool, so no cue and no shot can take them;
+  //   cues         catalogue sounds like any other, through the same pool of one-shot voices, but at
+  //                most `roadCap` of them at once: a fifth takes the place of the least important
+  //                cue, or is left out when all four matter more than it does. A cue's priority is
+  //                below a shot's, so it never takes a gun's voice.
+  // While a run is open the music bed is silent (tier 'road') and the night's own ambience is let
+  // through as far as the bed says (ROAD_BEDS.wind). close() gives both back.
+
+  const roadCues = [];                                  // handles of the cue voices that sound now
+  const roadStats = { open: false, cues: 0, peakCues: 0, played: 0, dropped: 0, stolen: 0, bed: '' };
+  let roadBus = null;
+  let roadBedBus = null;
+  let roadBed = null;
+  let roadCap = ROAD_CUE_VOICES;
+  let windFader = null;                                 // the ambient bus's fader while a run sets its level
+
+  /** A handle stays good for as long as the voice it was given still plays that cue. */
+  function cueAlive(h) {
+    const v = h.voice;
+    return v.busy && !v.dying && v.out === h.out;
+  }
+
+  /** Forget the cues that are over. Returns how many still sound. */
+  function countCues(now) {
+    sweep(now);
+    let n = 0;
+    for (let i = 0; i < roadCues.length; i++) if (cueAlive(roadCues[i])) roadCues[n++] = roadCues[i];
+    roadCues.length = n;
+    roadStats.cues = n;
+    return n;
+  }
+
+  /**
+   * Room for a cue of that priority among the mode's own: the least important one goes, unless it
+   * matters more than the newcomer. Among equals the newer event is the one to hear, and the cue
+   * that gives way is the one nearest its end.
+   */
+  function stealCue(prio, now) {
+    let victim = null;
+    for (let i = 0; i < roadCues.length; i++) {
+      const h = roadCues[i];
+      if (victim === null || h.def.prio < victim.def.prio || (h.def.prio === victim.def.prio && h.voice.end < victim.voice.end)) victim = h;
+    }
+    if (victim === null || victim.def.prio > prio) return false;
+    silence(victim.voice, now);
+    roadStats.stolen++;
+    countCues(now);
+    return true;
+  }
+
+  /**
+   * Hand nodes that are fading out to the pool: a free voice record holds them as it holds a
+   * stolen voice, and the sweep after `end` stops and frees them. With no record free they stop now.
+   */
+  function retire(nodes, end) {
+    for (let i = 0; i < POOL_SIZE; i++) {
+      const v = voices[i];
+      if (v.busy) continue;
+      v.busy = true;
+      v.dying = true;
+      v.prio = 0;
+      v.group = GROUP_SHOT;
+      v.keep = false;
+      v.out = null;
+      v.end = end;
+      for (let k = 0; k < nodes.length; k++) v.nodes.push(nodes[k]);
+      nodes.length = 0;
+      stats.voices++;
+      stats.nodes += v.nodes.length;
+      return;
+    }
+    stopNodes(nodes);
+  }
+
+  /** A campaign run begins: its buses and its bed are made. False without sound. Safe to call again. */
+  function openRoad() {
+    if (failed || ac === null) return false;
+    if (roadOn) return true;
+    try {
+      const t = ac.currentTime;
+      const sound = ctx.config && ctx.config.campaign ? ctx.config.campaign.sound : null;
+      roadCap = sound && sound.cueVoices > 0 ? sound.cueVoices : ROAD_CUE_VOICES;
+      roadBus = ac.createGain();
+      roadBus.gain.value = 0;
+      roadBus.connect(master);
+      roadBedBus = ac.createGain();
+      roadBedBus.gain.value = 0;
+      roadBedBus.connect(muffle);
+      roadBed = createRoadBed(ac, roadBedBus);
+      faders.push({ node: roadBus, level: ROAD_LEVEL.cues, rise: 0.03 }, { node: roadBedBus, level: ROAD_LEVEL.bed, rise: 0.15 });
+      if (!paused) {
+        roadBus.gain.setTargetAtTime(ROAD_LEVEL.cues, t, 0.03);
+        roadBedBus.gain.setTargetAtTime(ROAD_LEVEL.bed, t, 0.15);
+      }
+      windFader = null;
+      for (let i = 0; i < faders.length; i++) if (faders[i].node === buses.ambient) windFader = faders[i];
+      roadOn = true;
+      roadStats.open = true;
+      roadStats.bed = '';
+      return true;
+    } catch (err) {
+      report(err);
+      return false;
+    }
+  }
+
+  /**
+   * The run is left: every cue stops, the bed fades and is freed, the two buses go, and the
+   * music, the night's ambience and the heartbeat are the wave game's again. Safe at any moment.
+   */
+  function closeRoad() {
+    if (!roadOn) return;
+    roadOn = false;
+    heartHeld = false;
+    roadStats.open = false;
+    roadStats.bed = '';
+    roadStats.cues = 0;
+    const bed = roadBed;
+    const bus = roadBus;
+    const bedBus = roadBedBus;
+    roadBed = null;
+    roadBus = null;
+    roadBedBus = null;
+    for (let i = faders.length - 1; i >= 0; i--) if (faders[i].node === bus || faders[i].node === bedBus) faders.splice(i, 1);
+    const wind = windFader;
+    windFader = null;
+    if (wind) wind.level = BUS_LEVEL.ambient;
+    if (failed || ac === null) { roadCues.length = 0; return; }      // the context is gone, and its nodes with it
+    try {
+      const now = ac.currentTime;
+      for (let i = 0; i < roadCues.length; i++) if (cueAlive(roadCues[i])) silence(roadCues[i].voice, now);
+      roadCues.length = 0;
+      if (wind && !paused) wind.node.gain.setTargetAtTime(wind.level, now, 0.15);
+      bus.gain.setTargetAtTime(0, now, 0.02);
+      bedBus.gain.setTargetAtTime(0, now, 0.02);
+      const nodes = bed.nodes;
+      nodes.push(bedBus, bus);
+      retire(nodes, now + ROAD_CLOSE);
+    } catch (err) {
+      report(err);
+    }
+  }
+
+  /**
+   * Start a cue of the mode at audio-clock time t0, as launch() starts any sound, with two
+   * differences: it counts against the mode's own cap, and a sound that has a place always gets
+   * a panner and a low-pass, so that follow() can move it while it plays.
+   * @returns the cue's handle, or null when it was not played
+   */
+  function launchCue(def, params, pos, t0) {
+    const now = ac.currentTime;
+    if (now - lastAt[def.index] < def.gap) return null;
+    const p = params || def.demos[0];
+    const placed = def.far > 0 && pos !== null;
+    let level = def.gain;
+    let pan = p.pan || 0;
+    let cutoff = 0;
+    let send = def.reverb;
+    let prio = def.prio;
+    if (placed) {
+      if (!locate(pos, def)) return null;
+      level *= place.gain;
+      pan = clamp(pan + place.pan, -1, 1);
+      cutoff = place.cutoff;
+      send += place.wet * 0.15;
+      prio += place.gain * 0.5;                        // nearer cues win a contested voice; none reaches a gun's 9
+    }
+    if (countCues(now) >= roadCap && !stealCue(def.prio, now)) { roadStats.dropped++; return null; }
+    const v = claim(def, prio, now);
+    if (v === null) { roadStats.dropped++; stats.dropped++; return null; }
+    lastAt[def.index] = now;
+    stats.played++;
+    roadStats.played++;
+
+    const handle = { voice: v, out: null, def, pos: placed ? pos : null, panner: null, lowpass: null, offset: p.pan || 0 };
+    sink = v.nodes;
+    try {
+      const out = mkGain(ac, level);
+      v.out = out;
+      handle.out = out;
+      v.end = t0 + 1;                                  // provisional, in case the builder throws
+      let tail = out;
+      if ((placed || pan !== 0) && hasPanner) {
+        tail = keep(ac.createStereoPanner());
+        tail.pan.value = pan;
+        out.connect(tail);
+        handle.panner = tail;
+      }
+      tail.connect(def.bus === 'road' ? roadBus : buses[def.bus]);
+      if (send > 0.01) {
+        const sendGain = mkGain(ac, send);
+        out.connect(sendGain);
+        sendGain.connect(reverbIn);
+      }
+      let head = out;
+      if (placed) {
+        head = mkFilter(ac, 'lowpass', cutoff > 0 ? cutoff : 20000, 0.5);
+        head.connect(out);
+        handle.lowpass = head;
+      }
+      v.end = t0 + def.build(ac, head, t0, p) + RELEASE_PAD;
+    } finally {
+      sink = null;
+      stats.nodes += v.nodes.length;
+    }
+    roadCues.push(handle);
+    roadStats.cues = roadCues.length;
+    if (roadCues.length > roadStats.peakCues) roadStats.peakCues = roadCues.length;
+    return handle;
+  }
+
+  /**
+   * Play a cue of the catalogue by its id. pos: where in the world it sounds, for a sound that
+   * has a place. Returns a handle for stop(), or null when nothing was played (no sound, the
+   * run not open, the cue's own rate limit, no voice to be had).
+   */
+  function roadCue(id, params, pos, delay) {
+    if (!roadOn || failed || !canPlay()) return null;
+    const def = S[id];
+    if (!def) return null;
+    try {
+      return launchCue(def, params || null, pos || null, ac.currentTime + START_DELAY + (delay || 0));
+    } catch (err) {
+      report(err);
+      return null;
+    }
+  }
+
+  /** Cut a cue short: at once, or over `fade` seconds (a time constant). A handle whose cue is over does nothing. */
+  function stopCue(handle, fade) {
+    if (!handle || failed || ac === null || !cueAlive(handle)) return;
+    const now = ac.currentTime;
+    const v = handle.voice;
+    if (!(fade > 0.012)) { silence(v, now); return; }
+    v.dying = true;
+    live[v.group]--;
+    v.out.gain.setTargetAtTime(0, now, fade);
+    if (v.end > now + fade * 6) v.end = now + fade * 6;
+  }
+
+  /** Once a frame of a run: the long cues that have a place are heard from where the listener is now. */
+  function followCues() {
+    if (!roadOn || failed || ac === null || roadCues.length === 0) return;
+    try {
+      const now = ac.currentTime;
+      for (let i = 0; i < roadCues.length; i++) {
+        const h = roadCues[i];
+        if (!h.def.follow || h.pos === null || !cueAlive(h)) continue;
+        const heard = locate(h.pos, h.def);
+        h.out.gain.setTargetAtTime(heard ? h.def.gain * place.gain : 0, now, ROAD_FOLLOW);
+        if (h.panner !== null) h.panner.pan.setTargetAtTime(clamp(h.offset + place.pan, -1, 1), now, ROAD_FOLLOW);
+        if (h.lowpass !== null) h.lowpass.frequency.setTargetAtTime(place.cutoff > 0 ? place.cutoff : 20000, now, ROAD_FOLLOW);
+      }
+    } catch (err) {
+      report(err);
+    }
+  }
+
+  /** Cross over to a bed of ROAD_BEDS in about `seconds`; the night's own wind follows what that bed lets through. */
+  function setRoadBed(name, seconds) {
+    if (!roadOn || failed || ac === null || !ROAD_BEDS[name]) return false;
+    try {
+      const time = seconds === undefined ? 2 : seconds;
+      roadBed.set(name, time);
+      if (windFader !== null) {
+        windFader.level = BUS_LEVEL.ambient * ROAD_BEDS[name].wind;
+        if (!paused) windFader.node.gain.setTargetAtTime(windFader.level, ac.currentTime, Math.max(0.03, time / 3));
+      }
+      roadStats.bed = name;
+      return true;
+    } catch (err) {
+      report(err);
+      return false;
+    }
+  }
+
+  const road = {
+    open: openRoad,
+    close: closeRoad,
+    cue: roadCue,
+    stop: stopCue,
+    follow: followCues,
+    bed: setRoadBed,
+    /** true: the run beats the heart itself (cue 'heartbeat'), and the wave game's rule by health is silent. */
+    holdHeart(flag) { heartHeld = roadOn && !!flag; },
+    /** How many of the mode's cues sound at this moment (those that have ended are forgotten first). */
+    count() { return failed || ac === null ? 0 : countCues(ac.currentTime); },
+    /** open; cues sounding at the last count, and the most there ever were; cues played, left out, taken by a more important one; the bed. */
+    stats: roadStats,
+  };
+
   // ---- mix state --------------------------------------------------------------------------
 
   function setPaused(flag) {
@@ -2212,6 +3133,7 @@ export function createAudio(ctx) {
 
   function currentTier(bossAlive) {
     if (over) return 'over';
+    if (roadOn) return 'road';
     if (!waveActive) return 'calm';
     return bossAlive ? 'boss' : 'wave';
   }
@@ -2271,7 +3193,7 @@ export function createAudio(ctx) {
       const frac = player.health / player.maxHealth;
       if (frac < LOW_HEALTH) danger = clamp01(1 - frac / LOW_HEALTH);
     }
-    if (danger > 0) {
+    if (danger > 0 && !heartHeld) {
       beatTimer -= dt;
       if (beatTimer <= 0) {
         beatTimer = lerp(0.9, 0.42, danger);
@@ -2386,6 +3308,14 @@ export function createAudio(ctx) {
   on('game:over', () => {
     over = true;
     cancelReload();
+    play(S.gameOver, null, null, 0);
+  });
+  // A campaign run that failed ends as a wave run does. One that was finished only stops what the
+  // hands were doing: the music stays as it was, there is nothing to mourn.
+  on('campaign:end', (p) => {
+    cancelReload();
+    if (!p || !p.failed) return;
+    over = true;
     play(S.gameOver, null, null, 0);
   });
   on('settings:change', (p) => {
@@ -2528,6 +3458,12 @@ export function createAudio(ctx) {
     reset,
     /** The AudioContext once unlocked, else null (tests, debugging). */
     get context() { return ac; },
+    /**
+     * The sound of a campaign run, for src/campaign/sound.js: open(), close(), cue(id, params, pos, delay),
+     * stop(handle, fade), follow(), bed(name, seconds), holdHeart(flag), count(), stats. Every call is
+     * safe without sound, and all but open() do nothing while no run is open.
+     */
+    road,
     /**
      * Live counters: `voices` / `nodes` in use (voices fading out after a steal included), `live` =
      * sounding voices per group [one-shots, zombie voices, music notes], totals played / dropped / stolen.

@@ -1,0 +1,302 @@
+// The campaign's save (src/campaign/save.js), against a stand-in for window.localStorage, through
+// the real src/storage.js. What it pins: a checkpoint written and read back is equal, magazines
+// and reserves included; damaged or foreign input reads as "no save" and throws nothing; the
+// version field decides; and only the key zombie-night:campaign is ever touched. Run: npm test
+import test from 'node:test';
+import assert from 'node:assert/strict';
+
+/** A stand-in for localStorage that records every key it was asked about. */
+function standIn(initial = {}) {
+  const data = new Map(Object.entries(initial));
+  const touched = new Set();
+  return {
+    data, touched,
+    getItem(k) { touched.add(k); return data.has(k) ? data.get(k) : null; },
+    setItem(k, v) { touched.add(k); data.set(k, String(v)); },
+    removeItem(k) { touched.add(k); data.delete(k); },
+  };
+}
+const hadWindow = 'window' in globalThis;
+const realWindow = globalThis.window;
+function withStorage(storage, run) {
+  globalThis.window = { localStorage: storage };
+  try { return run(); } finally { if (hadWindow) globalThis.window = realWindow; else delete globalThis.window; }
+}
+
+const save = await import('../src/campaign/save.js');
+const { saveJSON } = await import('../src/storage.js');
+
+const KEY = 'zombie-night:campaign';
+const BEST = '{"score":4936,"wave":7}';
+const SETTINGS = '{"lang":"zh","quality":"low"}';
+
+/** A checkpoint as the game writes one at the market's north door. */
+function checkpoint() {
+  return {
+    chapter: 'c1-oldstreet', id: 'market', time: 187.25,
+    draws: { guns: ['smg', 'rifle', 'sniper'], standers: ['walker', null, 'runner', null, 'walker'], items: ['box', 'ammo', null, 'grenade', 'box'] },
+    survivors: [{ id: 'human', health: 61, downs: 2, boxes: 1, dead: false }],
+    weapons: {
+      current: 'smg', grenades: 3,
+      guns: [{ id: 'pistol', mag: 7, reserve: null }, { id: 'smg', mag: 23, reserve: 148 }, { id: 'rifle', mag: 0, reserve: 60 }],
+    },
+    taken: [0, 1, 4],
+    doors: { shutterA: 1, gate: 0 },
+    tally: { downs: 3, retries: 1 },
+  };
+}
+
+test('the key is the prefix of src/storage.js and the name "campaign"', () => {
+  const storage = standIn();
+  withStorage(storage, () => saveJSON(save.SAVE_NAME, 1));
+  assert.deepEqual([...storage.data.keys()], [save.SAVE_KEY]);
+  assert.equal(save.SAVE_KEY, KEY);
+});
+
+test('a checkpoint written and read back is equal, magazines and reserves included', () => {
+  const storage = standIn();
+  withStorage(storage, () => {
+    const written = save.writeCheckpoint(checkpoint());
+    assert.ok(written, 'the checkpoint was written');
+    const back = save.readCheckpoint();
+    assert.deepEqual(back, checkpoint());
+    assert.equal(back.weapons.guns[1].mag, 23);
+    assert.equal(back.weapons.guns[1].reserve, 148);
+    assert.equal(back.weapons.guns[0].reserve, null, 'the pistol keeps its endless reserve as null');
+    assert.equal(back.weapons.grenades, 3);
+    assert.deepEqual(save.readSave(), { v: 1, chapters: {}, checkpoint: checkpoint(), taught: [] });
+  });
+  // What lies in storage is one JSON value, under 4 kB (design section 9).
+  const raw = storage.data.get(KEY);
+  assert.deepEqual(JSON.parse(raw).checkpoint, checkpoint());
+  assert.ok(raw.length < 4096, `${raw.length} bytes`);
+});
+
+test('a checkpoint of the whole first chapter (47 Standers, 14 items, 4 survivors, 6 guns) stays under 4 kB', async () => {
+  const { CONFIG } = await import('../src/config.js');
+  const c = checkpoint();
+  c.draws.standers = Array.from({ length: 47 }, (_, i) => (i % 3 ? 'walker' : 'runner'));
+  c.draws.items = Array.from({ length: 14 }, () => 'grenade');
+  c.survivors = ['human', 'laozhou', 'xiaoman', 'shitou'].map((id) => ({ id, health: 100, downs: 2, boxes: 2, dead: false }));
+  c.weapons.guns = CONFIG.weaponOrder.map((id) => ({ id, mag: 100, reserve: 999 }));
+  c.taken = Array.from({ length: 14 }, (_, i) => i);
+  const storage = standIn();
+  withStorage(storage, () => {
+    assert.ok(save.writeCheckpoint(c));
+    for (const id of ['chain', 'box', 'down', 'lift', 'gate']) save.markTaught(id);
+    save.finishChapter('c0', { lamps: 4, time: 300.5 });
+    assert.deepEqual(save.readCheckpoint(), c);
+  });
+  assert.ok(storage.data.get(KEY).length < 4096, `${storage.data.get(KEY).length} bytes`);
+});
+
+test('damaged or foreign input reads as "no save" and never throws', () => {
+  const good = JSON.stringify({ v: 1, chapters: {}, checkpoint: checkpoint(), taught: [] });
+  const cases = {
+    'nothing stored': undefined,
+    'an empty string': '',
+    'not JSON': '{"v":1,"chapters":',
+    'a write cut short': good.slice(0, good.length - 9),
+    'the word null': 'null',
+    'a number': '42',
+    'a string': '"campaign"',
+    'a list': '[1,2,3]',
+    'another game\'s object': '{"score":4936,"wave":0}',
+    'no version': '{"chapters":{},"checkpoint":null,"taught":[]}',
+    'a version as text': '{"v":"1","chapters":{},"checkpoint":null,"taught":[]}',
+  };
+  for (const [name, raw] of Object.entries(cases)) {
+    const storage = standIn(raw === undefined ? {} : { [KEY]: raw });
+    withStorage(storage, () => {
+      assert.equal(save.readSave(), null, name);
+      assert.equal(save.readCheckpoint(), null, name);
+      assert.equal(save.wasTaught('chain'), false, name);
+    });
+  }
+});
+
+test('a checkpoint is all or nothing: one damaged part drops it and keeps the rest of the save', () => {
+  const broken = {
+    'health is not a number': (c) => { c.survivors[0].health = 'full'; },
+    'health is missing': (c) => { delete c.survivors[0].health; },
+    'health is negative': (c) => { c.survivors[0].health = -5; },
+    'no survivors': (c) => { c.survivors = []; },
+    'survivors is not a list': (c) => { c.survivors = { 0: {} }; },
+    'dead is not a flag': (c) => { c.survivors[0].dead = 'no'; },
+    'a magazine is a fraction': (c) => { c.weapons.guns[1].mag = 2.5; },
+    'a magazine is negative': (c) => { c.weapons.guns[1].mag = -1; },
+    'a reserve is text': (c) => { c.weapons.guns[1].reserve = 'many'; },
+    'a gun has no id': (c) => { delete c.weapons.guns[2].id; },
+    'guns is not a list': (c) => { c.weapons.guns = 'pistol'; },
+    'no weapons': (c) => { delete c.weapons; },
+    'grenades missing': (c) => { delete c.weapons.grenades; },
+    'no draws': (c) => { c.draws = null; },
+    'a Stander draw is a number': (c) => { c.draws.standers[0] = 7; },
+    'the time is negative': (c) => { c.time = -1; },
+    'the time is not finite': (c) => { c.time = 1e999; },
+    'no chapter': (c) => { c.chapter = ''; },
+    'the checkpoint id is a number': (c) => { c.id = 3; },
+    'taken holds a negative index': (c) => { c.taken = [0, -1]; },
+    'doors is a list': (c) => { c.doors = ['gate']; },
+    'a door step is text': (c) => { c.doors.gate = 'open'; },
+    'the tally is a number': (c) => { c.tally = 4; },
+    'a count of the tally is negative': (c) => { c.tally.retries = -1; },
+    'a count of the tally is missing': (c) => { delete c.tally.downs; },
+    'a list with a hundred thousand entries': (c) => { c.taken = Array.from({ length: 100000 }, (_, i) => i % 9); },
+  };
+  for (const [name, damage] of Object.entries(broken)) {
+    const c = checkpoint();
+    damage(c);
+    assert.equal(save.validateCheckpoint(c), null, name);
+    const storage = standIn({ [KEY]: JSON.stringify({ v: 1, chapters: { 'c1-oldstreet': { done: true, lamps: 3, time: 281 } }, checkpoint: c, taught: ['chain'] }) });
+    withStorage(storage, () => {
+      assert.equal(save.readCheckpoint(), null, name);
+      assert.deepEqual(save.readSave(), { v: 1, chapters: { 'c1-oldstreet': { done: true, lamps: 3, time: 281 } }, checkpoint: null, taught: ['chain'] }, name);
+      assert.equal(save.writeCheckpoint(c), null, `${name}: a damaged checkpoint is not written either`);
+    });
+  }
+});
+
+test('fields this build does not know are not carried along', () => {
+  const c = { ...checkpoint(), cheat: 'yes' };
+  c.survivors[0].godMode = true;
+  c.weapons.guns[0].damage = 9999;
+  assert.deepEqual(save.validateCheckpoint(c), checkpoint());
+  assert.deepEqual(save.validateSave({ v: 1, chapters: {}, checkpoint: null, taught: [], extra: 1 }), { v: 1, chapters: {}, checkpoint: null, taught: [] });
+});
+
+test('the version field: only this build\'s version is read', () => {
+  assert.equal(save.SAVE_VERSION, 1);
+  assert.equal(save.emptySave().v, 1);
+  for (const v of [0, 2, 1.5, -1, '1', null, true]) {
+    const storage = standIn({ [KEY]: JSON.stringify({ v, chapters: {}, checkpoint: checkpoint(), taught: ['chain'] }) });
+    withStorage(storage, () => assert.equal(save.readSave(), null, `v = ${JSON.stringify(v)}`));
+  }
+  const storage = standIn();
+  withStorage(storage, () => {
+    save.writeCheckpoint(checkpoint());
+    assert.equal(JSON.parse(storage.data.get(KEY)).v, 1);
+    assert.equal(save.writeSave({ v: 2, chapters: {}, checkpoint: null, taught: [] }), false, 'a save of another version is not written');
+    assert.equal(JSON.parse(storage.data.get(KEY)).v, 1);
+  });
+});
+
+test('it never touches another key: best and settings stay byte for byte', () => {
+  const storage = standIn({ 'zombie-night:best': BEST, 'zombie-night:settings': SETTINGS, 'other-site': 'x' });
+  withStorage(storage, () => {
+    save.readSave();
+    save.writeCheckpoint(checkpoint());
+    save.readCheckpoint();
+    save.markTaught('chain');
+    save.wasTaught('chain');
+    save.finishChapter('c1-oldstreet', { lamps: 4, time: 250 });
+    save.clearCheckpoint();
+    save.writeSave(save.emptySave());
+    save.clearSave();
+    save.readSave();
+  });
+  assert.deepEqual([...storage.touched], [KEY]);
+  assert.equal(storage.data.get('zombie-night:best'), BEST);
+  assert.equal(storage.data.get('zombie-night:settings'), SETTINGS);
+  assert.equal(storage.data.get('other-site'), 'x');
+});
+
+test('clear removes the key itself, so that storage is as it was before the campaign', () => {
+  const storage = standIn({ 'zombie-night:best': BEST });
+  withStorage(storage, () => {
+    save.writeCheckpoint(checkpoint());
+    assert.ok(storage.data.has(KEY));
+    assert.equal(save.clearSave(), true);
+    assert.equal(save.readSave(), null);
+  });
+  assert.deepEqual([...storage.data.keys()], ['zombie-night:best']);
+});
+
+test('a checkpoint written before the result was counted reads with a tally of nothing', () => {
+  const c = checkpoint();
+  delete c.tally;
+  assert.deepEqual(save.validateCheckpoint(c).tally, { downs: 0, retries: 0 });
+});
+
+test('a failed run adds one retry to the stored checkpoint and changes nothing else', () => {
+  const storage = standIn();
+  withStorage(storage, () => {
+    assert.equal(save.countRetry('c1-oldstreet'), null, 'nothing stored, nothing counted');
+    save.writeCheckpoint(checkpoint());
+    assert.equal(save.countRetry('c2'), null, 'another chapter');
+    assert.deepEqual(save.readCheckpoint(), checkpoint());
+    assert.ok(save.countRetry('c1-oldstreet'));
+    assert.ok(save.countRetry('c1-oldstreet'));
+    assert.deepEqual(save.readCheckpoint(), { ...checkpoint(), tally: { downs: 3, retries: 3 } });
+  });
+});
+
+test('clearing the checkpoint keeps the chapters and the coach lines', () => {
+  const storage = standIn();
+  withStorage(storage, () => {
+    save.finishChapter('c0', { lamps: 2, time: 400 });
+    save.markTaught('chain');
+    save.writeCheckpoint(checkpoint());
+    assert.equal(save.clearCheckpoint(), true);
+    assert.deepEqual(save.readSave(), { v: 1, chapters: { c0: { done: true, lamps: 2, time: 400 } }, checkpoint: null, taught: ['chain'] });
+    assert.equal(save.clearCheckpoint(), true, 'clearing nothing is no error');
+  });
+});
+
+test('a coach line is new once per save', () => {
+  const storage = standIn();
+  withStorage(storage, () => {
+    assert.equal(save.wasTaught('chain'), false);
+    assert.equal(save.markTaught('chain'), true);
+    assert.equal(save.markTaught('chain'), false);
+    assert.equal(save.markTaught('box'), true);
+    assert.equal(save.wasTaught('chain'), true);
+    assert.deepEqual(save.readSave().taught, ['chain', 'box']);
+    assert.equal(save.markTaught(''), false);
+    save.clearSave();
+    assert.equal(save.markTaught('chain'), true, 'after the save is cleared the line is new again');
+  });
+});
+
+test('finishing a chapter keeps the better result and forgets that chapter\'s checkpoint', () => {
+  const storage = standIn();
+  withStorage(storage, () => {
+    save.writeCheckpoint(checkpoint());
+    save.finishChapter('c1-oldstreet', { lamps: 2, time: 300 });
+    assert.equal(save.readCheckpoint(), null);
+    assert.deepEqual(save.readSave().chapters['c1-oldstreet'], { done: true, lamps: 2, time: 300 });
+    save.finishChapter('c1-oldstreet', { lamps: 1, time: 100 });
+    assert.deepEqual(save.readSave().chapters['c1-oldstreet'], { done: true, lamps: 2, time: 300 }, 'fewer lamps do not replace more');
+    save.finishChapter('c1-oldstreet', { lamps: 2, time: 280 });
+    assert.deepEqual(save.readSave().chapters['c1-oldstreet'], { done: true, lamps: 2, time: 280 }, 'the same lamps in less time do');
+    save.finishChapter('c1-oldstreet', { lamps: 4, time: 500 });
+    assert.deepEqual(save.readSave().chapters['c1-oldstreet'], { done: true, lamps: 4, time: 500 });
+    const other = { ...checkpoint(), chapter: 'c2' };
+    save.writeCheckpoint(other);
+    save.finishChapter('c1-oldstreet', { lamps: 4, time: 500 });
+    assert.deepEqual(save.readCheckpoint(), other, 'another chapter\'s checkpoint stays');
+  });
+});
+
+test('storage that is missing, or that refuses, is "no save" and false, never an error', () => {
+  // No window at all (Node, or a frame without storage).
+  const had = 'window' in globalThis;
+  const real = globalThis.window;
+  delete globalThis.window;
+  try {
+    assert.equal(save.readSave(), null);
+    assert.equal(save.writeCheckpoint(checkpoint()), null);
+    assert.equal(save.writeSave(save.emptySave()), false);
+    assert.equal(save.markTaught('chain'), true);
+    assert.equal(save.clearCheckpoint(), true);
+    assert.equal(save.clearSave(), false);
+  } finally { if (had) globalThis.window = real; }
+  // A storage that throws on every call (blocked, or full).
+  const angry = { getItem() { throw new Error('blocked'); }, setItem() { throw new Error('quota'); }, removeItem() { throw new Error('blocked'); } };
+  withStorage(angry, () => {
+    assert.equal(save.readSave(), null);
+    assert.equal(save.writeCheckpoint(checkpoint()), null);
+    assert.equal(save.finishChapter('c1', { lamps: 1, time: 1 }), null);
+    assert.equal(save.clearSave(), false);
+  });
+});

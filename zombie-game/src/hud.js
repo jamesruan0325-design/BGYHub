@@ -43,6 +43,7 @@ const COMBO_SHOWN_FROM = 2;
 const COMBO_TIERS = [5, 10, 20];          // kill-chain lengths that escalate the combo counter
 const COMBO_END_SHOWN_FROM = 5;           // a broken chain this long gets a closing line
 const GAMEOVER_ARM_MS = 650;              // grace before the game-over buttons accept input
+const SURE_MS = 3000;                     // how long a two-step button waits for its second press
 const COUNT_HOLD_MS = 1100;               // a countdown numeral keeps the toasts out of the way this long
 const BOSS_WARN_MS = 1500;                // a boss warning's time on screen …
 const BOSS_WARN_FADE_AT = 0.8;            // … the part of it after which the warning fades out …
@@ -384,6 +385,11 @@ const TOUCH_MANUAL = [
   ['hud.touch.fire', 'hud.touch.fireDoes'],
   ['hud.touch.auto', 'hud.touch.autoDoes'],
 ];
+// The two controls the second game adds, as the card's last entries (class keys-road): the title shows them,
+// and so does the pause screen of a campaign run; the wave game's pause screen keeps the card it was released
+// with (the style sheet leaves them out there).
+const KEYBOARD_MANUAL_ROAD = [['campaign.card.use', ['E']], ['campaign.card.med', ['F']]];
+const TOUCH_MANUAL_ROAD = [['campaign.card.touch', 'campaign.card.touchDoes']];
 // An entry marked 'more' is one the smallest windows leave out: they have room for the first steps only.
 const KEYBOARD_COACH = [
   ['WASD', 'hud.action.move'], ['Shift', 'hud.action.sprint', 'more'], ['hud.key.mouse', 'hud.action.look'], ['hud.key.lmb', 'hud.action.fire'],
@@ -407,12 +413,14 @@ const isTableKey = (cap) => cap.startsWith('hud.');
 /** The card's markup names its entries; localize() fills them in. */
 function manualMarkup(isTouch) {
   if (isTouch) {
-    return TOUCH_MANUAL.map(([where, what]) => `<div><dt data-i18n="${where}"></dt><dd data-i18n="${what}"></dd></div>`).join('');
+    return TOUCH_MANUAL.map(([where, what]) => `<div><dt data-i18n="${where}"></dt><dd data-i18n="${what}"></dd></div>`).join('') +
+      TOUCH_MANUAL_ROAD.map(([where, what]) => `<div class="keys-road"><dt data-i18n="${where}"></dt><dd data-i18n="${what}"></dd></div>`).join('');
   }
   const cap = (k) => (isTableKey(k) ? `<kbd data-i18n="${k}"></kbd>` : `<kbd>${k}</kbd>`);
   return KEYBOARD_MANUAL.map(([what, keys], i) =>
     `<div><dt>${keys.map(cap).join('')}</dt><dd data-i18n="${what}"></dd>${
-      i === MANUAL_LOOK_ENTRY ? `<dd class="keys-note" id="manual-look" hidden data-i18n="${FREE_LOOK_NOTE}"></dd>` : ''}</div>`).join('');
+      i === MANUAL_LOOK_ENTRY ? `<dd class="keys-note" id="manual-look" hidden data-i18n="${FREE_LOOK_NOTE}"></dd>` : ''}</div>`).join('') +
+    KEYBOARD_MANUAL_ROAD.map(([what, keys]) => `<div class="keys-road"><dt>${keys.map(cap).join('')}</dt><dd data-i18n="${what}"></dd></div>`).join('');
 }
 
 /** The hint is rebuilt whole, in the language in use, whenever its entries or that language change. */
@@ -540,6 +548,91 @@ function hudMarkup(config, isTouch) {
 </div>`;
 }
 
+// ---------------------------------------------------------------------------------------------------
+// The play HUD of a campaign run: markup. It is not part of hudMarkup(): a page that never starts a
+// campaign run never holds these nodes, and one that has left such a run holds them no longer
+// (createHud builds them when a run needs them and freshPlay() takes them out again), so the wave
+// game's HUD is, element for element, the one that was released.
+// ---------------------------------------------------------------------------------------------------
+
+const CG_RING_STEPS = 100;                // a ring is drawn again when its fill has moved by a hundredth of a turn
+const CG_ARROW_STEP = 3;                  // degrees between two positions of the objective's arrow
+const CG_ARC_STEP = 2;                    // ... and of the tide's arc
+const CG_BREAK_TIME = 0.35;               // seconds a ring that broke stays up while it empties
+const CG_STICK = { right: 0.3, top: 0.5 };      // the touch stick's part of the screen: the left 30%, the lower half
+const CG_BUTTONS = { left: 0.72, top: 0.35 };   // the touch buttons' part: the right 28%, from 35% of the height down
+
+// A coach line of a run (src/campaign/coach.js names the line; these are its words). The touch page names its
+// own button where the sentence names a key.
+const CG_COACH = {
+  box: ['campaign.coach.box', 'campaign.coach.touchBox'],
+  cap: ['campaign.coach.cap'],
+  sleeper: ['campaign.coach.sleeper'],
+  'box-at-gate': ['campaign.coach.gate'],
+  speaker: ['campaign.coach.speaker'],
+};
+
+const CG_ICON = {
+  // A case with a cross cut out of it: the medicine box.
+  box: svg('0 0 20 20', '<path fill-rule="evenodd" d="M7 2h6v3h5v13H2V5h5zm1.6 3h2.8V3.6H8.6zM8.8 8v2.3H6.5v2.4h2.3V15h2.4v-2.3h2.3v-2.4h-2.3V8z"/>'),
+  // A horn and two bars of sound: the loudspeaker.
+  horn: svg('0 0 20 20', '<path d="M2 7.5h3.5L11 3v14l-5.5-4.5H2zM13 6.5h1.8v7H13zM16.2 4.5H18v11h-1.8z"/>'),
+};
+const CG_ARROW = '<svg viewBox="0 0 20 20" aria-hidden="true" focusable="false"><path d="M10 1.5l6.5 9h-4.1v8H7.6v-8H3.5z"/></svg>';
+
+/**
+ * The tide's arc, drawn at the top of a square that is turned towards where the tide comes from: a band
+ * of a quarter turn with three wedges under it that point at the player. (The damage arcs are a crescent
+ * in blood red; this one is a band in amber, and it comes before anything has struck.)
+ */
+function tideArcPath() {
+  const at = (r, deg) => {
+    const a = deg * Math.PI / 180;
+    return `${(100 + r * Math.sin(a)).toFixed(1)} ${(100 - r * Math.cos(a)).toFixed(1)}`;
+  };
+  let d = `M${at(97, -44)}A97 97 0 0 1 ${at(97, 44)}L${at(92, 44)}A92 92 0 0 0 ${at(92, -44)}z`;
+  for (const deg of [-22, 0, 22]) d += `M${at(88, deg - 6)}L${at(88, deg + 6)}L${at(78, deg)}z`;
+  return d;
+}
+
+function ringMarkup(id) {
+  return '<svg class="cg-ring" viewBox="0 0 36 36" aria-hidden="true" focusable="false"><circle class="cg-ring-track" cx="18" cy="18" r="15"/>' +
+    `<circle class="cg-ring-fill" id="${id}" cx="18" cy="18" r="15" pathLength="100" transform="rotate(-90 18 18)"/></svg>`;
+}
+
+/**
+ * The pieces, each for its own place: `fx` among the full-screen feedback (the tide's arc, the loudspeaker's
+ * bracket), `goal` where the wave plate is (it takes the plate's place and its look), `act` under the tip (what
+ * the hand is doing: the prompt and its ring, the medicine's ring, a refusal's word, the view of a player who
+ * is down; one of them at a time), `med` beside the health number, `cap` on the health bar.
+ */
+function campaignMarkup(isTouch) {
+  return {
+    fx: `<div class="cg-tide" id="cg-tide"><svg viewBox="0 0 200 200" aria-hidden="true" focusable="false"><path d="${tideArcPath()}"/></svg></div>` +
+      '<div class="cg-mark" id="cg-mark"><i></i><i></i><i></i><i></i></div>',
+    goal: '<div class="wave cg-goal" id="cg-goal"><div class="wave-plate cg-goal-plate">' +
+      `<i class="cg-arrow" id="cg-arrow">${CG_ARROW}</i><span class="cg-goal-text" id="cg-goal-text"></span></div></div>`,
+    act: '<div class="cg-act" id="cg-act">' +
+      `<div class="cg-use" id="cg-use">${ringMarkup('cg-use-ring')}<span class="cg-words"><b class="cg-verb" id="cg-verb"></b><span class="cg-how" id="cg-how"></span></span></div>` +
+      `<div class="cg-heal" id="cg-heal">${ringMarkup('cg-heal-ring')}<span class="cg-words"><b class="cg-verb" data-i18n="campaign.med.using"></b></span></div>` +
+      '<div class="cg-word" id="cg-word"><span id="cg-word-text"></span></div>' +
+      '<div class="cg-down" id="cg-down"><div class="cg-down-head"><b class="cg-down-title" data-i18n="campaign.down.title"></b>' +
+      '<div class="bar cg-down-bar"><i class="bar-fill" id="cg-down-fill"></i><i class="cg-notch" id="cg-down-notch"></i></div>' +
+      '<span class="cg-down-secs"><b class="num" id="cg-down-secs">0</b><span data-i18n="hud.wave.seconds"></span></span></div>' +
+      `<div class="cg-down-lines">${ringMarkup('cg-down-ring')}<span class="cg-down-way" id="cg-down-way"></span><span class="cg-down-note" data-i18n="campaign.down.pistol"></span></div></div>` +
+      '</div>',
+    med: `<span class="cg-med" id="cg-med">${CG_ICON.box}<b class="num" id="cg-med-n">0</b>${isTouch ? '' : '<kbd class="cg-key">F</kbd>'}</span>`,
+    cap: '<i class="cg-cap" id="cg-cap"></i>',
+  };
+}
+
+/** 44 → "0:44" */
+function formatClock(seconds) {
+  const total = seconds > 0 ? Math.ceil(seconds) : 0;
+  const s = total % 60;
+  return `${Math.floor(total / 60)}:${s < 10 ? '0' : ''}${s}`;
+}
+
 function menuMarkup(isTouch) {
   // Auto-fire belongs to the touch pad. Without one its row is not shown, but it stays in the markup:
   // the settings code binds every control.
@@ -574,13 +667,29 @@ function menuMarkup(isTouch) {
           </dl>
           <p class="tally" id="over-tally"></p>
         </section>
+        <section class="report" data-for="chapterend" data-i18n-label="campaign.end.label">
+          <p class="sub" id="end-chapter"></p>
+          <dl class="stats">
+            <div><dt data-i18n="campaign.end.time"></dt><dd class="num" id="end-time">00:00</dd></div>
+            <div id="end-downs-row"><dt data-i18n="campaign.end.downs"></dt><dd class="stat-count" id="end-downs"><b class="num" id="end-downs-n">0</b></dd></div>
+            <div id="end-retries-row"><dt data-i18n="campaign.end.retries"></dt><dd class="stat-count" id="end-retries"><b class="num" id="end-retries-n">0</b></dd></div>
+          </dl>
+          <p class="sub" id="end-checkpoint"></p>
+          <p class="sub" id="end-next" data-i18n="campaign.end.next"></p>
+        </section>
         <div class="actions" id="menu-actions">
           <button type="button" class="btn btn--go" id="btn-start" data-for="title">${ICON.play}<span data-i18n="hud.menu.start"></span>${isTouch ? '' : '<kbd>Enter</kbd>'}</button>
+          <button type="button" class="btn btn--road" id="btn-campaign" data-for="title"><span data-i18n="campaign.mode"></span><span id="btn-campaign-line"></span></button>
+          <button type="button" class="btn btn--small" id="btn-fresh" hidden></button>
           <button type="button" class="btn btn--go" id="btn-resume" data-for="pause">${ICON.play}<span data-i18n="hud.menu.resume"></span></button>
           <button type="button" class="btn btn--go" id="btn-again" data-for="gameover">${ICON.play}<span data-i18n="hud.menu.again"></span></button>
+          <button type="button" class="btn btn--go" id="btn-retry" hidden>${ICON.play}<span id="btn-retry-text"></span></button>
+          <button type="button" class="btn" id="btn-walk" hidden data-i18n="campaign.end.walk"></button>
+          <button type="button" class="btn" id="btn-pause-retry" hidden data-i18n="campaign.menu.retry"></button>
+          <button type="button" class="btn" id="btn-chapter" hidden></button>
           <button type="button" class="btn" id="btn-restart" data-for="pause" data-i18n="hud.menu.restart"></button>
           <button type="button" class="btn" id="btn-settings" data-for="title pause" data-i18n="hud.settings.title"></button>
-          <button type="button" class="btn" id="btn-quit" data-for="pause gameover" data-i18n="hud.menu.quit"></button>
+          <button type="button" class="btn" id="btn-quit" data-for="pause gameover chapterend" data-i18n="hud.menu.quit"></button>
         </div>
         <p class="best" data-for="title" id="title-best"></p>
       </div>
@@ -794,6 +903,7 @@ export function createHud(ctx) {
         node, body: node.firstElementChild, parts: node.firstElementChild.children,
         active: false, fresh: false, stale: false, order: 0, slot: -1, height: 0, above: 0, anim: null,
         word: null, kind: '', count: 0,     // what the row's line is worded from (see toast and pop)
+        ms: motion.ms,                      // how long the row stays this time (a notice of the campaign stays longer)
       };
       row.anim = oneShot(row.body, motion, calm);
       if (row.anim) row.anim.onfinish = () => release(row);
@@ -858,6 +968,7 @@ export function createHud(ctx) {
   let view = 'main';              // 'main' | 'settings' inside an open menu
   let armTimer = 0;
   let viewHalfH = (window.innerHeight || 720) / 2;
+  let viewHalfW = (window.innerWidth || 1280) / 2;
 
   let shownScore = 0;
   let lastCombo = 0;
@@ -888,6 +999,8 @@ export function createHud(ctx) {
 
   let coachSeen = false;
   let coachLeft = 0;
+  let coachLine = null;           // a campaign run's coach line that is up in the hint's element (its id), or null
+  let coachArgs = null;           // ... and what its sentence is filled with
   let freeLook = false;           // the card and the hint describe the free-cursor look (input mode 'fallback')
   let announceUntil = 0;          // performance.now() time until which a banner or countdown is on screen
   let warnLeft = 0;               // seconds of play a charge warning is still kept up for at the most (0: none is)
@@ -896,11 +1009,19 @@ export function createHud(ctx) {
 
   // ---- feedback helpers -------------------------------------------------------------------------
   /** `word` returns the line again in the language in use; a notice from another system has none. */
-  function toast(message, tone, iconMarkup, word) {
+  function toast(message, tone, iconMarkup, word, notice) {
     if (!message) return;
     const row = toasts.push();
     row.word = word || null;
     row.node.dataset.tone = tone === 'warn' || tone === 'info' ? tone : 'good';
+    // A notice of the campaign's loudspeaker is a sentence or two: it is set closer and stays longer. A row
+    // that held one goes back to the plain toast when it is claimed for anything else.
+    const ms = notice ? CH.notice * 1000 : MOTION.toast.ms;
+    if (row.ms !== ms) {
+      row.ms = ms;
+      if (row.anim) row.anim.effect.updateTiming({ duration: ms });
+      row.node.classList.toggle('is-notice', !!notice);
+    }
     row.parts[0].innerHTML = iconMarkup || '';
     setPhrases(row.parts[1], String(message));
     toasts.measure();
@@ -1051,12 +1172,14 @@ export function createHud(ctx) {
     popKills = 0;
     popHeads = 0;
     coachLeft = 0;
+    coachLine = null;             // a line that is still up in the run comes up again with the next frame
     announceUntil = 0;
     warnLeft = 0;
     warnHeld = false;
     setFlag(flags.coach, false);
     setFlag(flags.announcing, false);
     radar.dirty = true;
+    calmCampaign();
   }
 
   // ---- events → feedback ------------------------------------------------------------------------
@@ -1068,6 +1191,32 @@ export function createHud(ctx) {
     setFlag(flags.dying, false);
     setFlag(flags.critical, false);
     if (vignetteQ !== 0) { vignetteQ = 0; vignetteEl.style.opacity = 0; }
+  }
+
+  /**
+   * The parts of the play HUD that keep their last content while opacity hides them (the colour of the hit
+   * marker, the words and the tone of the tip, the low-health layer, the bearings of the damage arcs) go back
+   * to what a page that has seen no run has. A campaign run calls this when it is left
+   * (src/campaign/tidy.js): the wave game after a visit must find the HUD of a fresh page. The wave game
+   * never calls it; between its own runs these parts keep their last content, as released.
+   */
+  function freshPlay() {
+    calmVitalsFx();
+    vignetteEl.removeAttribute('style');
+    setFlag(flags.hitKill, false);
+    lastTip = TIP_NONE;
+    setFlag(flags.tipOn, false);
+    setKey(words.tip, '');
+    tipEl.removeAttribute('data-tone');
+    for (let i = 0; i < arcs.length; i++) { arcs[i].deg = NaN; arcs[i].node.removeAttribute('style'); }
+    // A gun found on the road was announced on the new-weapon plate, which keeps its last words.
+    unlockIcon.innerHTML = '';
+    setKey(words.unlock, '');
+    // A coach line of the run stood where the first-run hint stands: the hint's own words are back.
+    dropCoachLine();
+    // Everything the run's own HUD put on the page: its nodes, and with them every word, style and flag on them.
+    dropCampaign();
+    if (root.classList.length === 0) root.removeAttribute('class');      // a flag that came and went leaves the attribute behind
   }
 
   /** The first-run hint gives way: it shares its place with the new-weapon plate and, on small screens, the chips. */
@@ -1083,7 +1232,45 @@ export function createHud(ctx) {
     if (free === freeLook) return;
     freeLook = free;
     if (manualLook) manualLook.hidden = !free;
-    if (!isTouch) coachEl.innerHTML = coachMarkup(false, free);
+    if (!isTouch && !coachEl.classList.contains('is-line')) coachEl.innerHTML = coachMarkup(false, free);
+  }
+
+  // ---- the coach lines of a campaign run ----------------------------------------------------------
+  // A run's coach line is shown where the wave game's first-run hint is shown (#hud-coach), one sentence in the
+  // place of the hint's entries. The hint, if it is still up, gives way: whoever has come to a line's occasion has
+  // found the keys. When the run is left the element holds the hint's own words again (freshPlay).
+
+  function wordCoachLine() {
+    const keys = CG_COACH[coachLine];
+    const span = document.createElement('span');
+    setPhrases(span, t(keys[isTouch && keys.length > 1 ? 1 : 0], coachArgs));
+    coachEl.textContent = '';
+    coachEl.appendChild(span);
+  }
+
+  /** `line`: the id of the line that is up (the run's snapshot names it), or null. */
+  function showCoachLine(line, args) {
+    if (line === coachLine || (line && !CG_COACH[line])) return;
+    if (!line) {
+      // The sentence stays in the element while it fades; the next line, or freshPlay, replaces it.
+      if (coachLeft <= 0) setFlag(flags.coach, false);
+      coachLine = null;
+      return;
+    }
+    coachLeft = 0;                // the first-run hint is over
+    coachLine = line;
+    coachArgs = args || null;
+    coachEl.classList.add('is-line');
+    wordCoachLine();
+    setFlag(flags.coach, true);
+  }
+
+  function dropCoachLine() {
+    coachLine = null;
+    coachArgs = null;
+    if (!coachEl.classList.contains('is-line')) return;      // no line was up in this run: the hint is as it was
+    coachEl.classList.remove('is-line');
+    coachEl.innerHTML = coachMarkup(isTouch, freeLook);
   }
 
   events.on('game:start', () => {
@@ -1193,6 +1380,7 @@ export function createHud(ctx) {
   events.on('resize', (e) => {
     if (!e || !(e.height > 0)) return;
     viewHalfH = e.height / 2;
+    if (e.width > 0) viewHalfW = e.width / 2;
     const rootStyle = document.documentElement.style;
     rootStyle.setProperty('--app-w', `${e.width}px`);
     rootStyle.setProperty('--app-h', `${e.height}px`);
@@ -1643,6 +1831,8 @@ export function createHud(ctx) {
       for (let i = 0; i < list.length; i++) {
         const z = list[i];
         if (!z || z === boss || z.alive === false || !z.pos) continue;
+        // One that sleeps is not on the radar until it wakes (a campaign's Standers; nothing sleeps in the wave game).
+        if (z.dormant === true) continue;
         const style = BLIPS[z.type] || BLIPS.walker;
         plot(z.pos.x, z.pos.z);
         g.globalAlpha = radar.clamped ? 0.55 : 1;
@@ -1685,10 +1875,407 @@ export function createHud(ctx) {
     drawRadar(player, ctx.zombies, ctx.pickups);
   }
 
+  // ---- the play HUD of a campaign run -------------------------------------------------------------
+  // What a run of the second game shows of its own: the objective and its arrow, the prompt of the thing in
+  // reach with its ring, the medicine box, the view of a player who is down, a tide's warning, the gate's
+  // counter and the loudspeaker's notices and bracket, and the toasts of a checkpoint and of things taken.
+  //
+  // Where it comes from: one campaign.snapshot() a frame (updateCampaign) for everything that lasts, and the
+  // run's events for everything that happens once. Like the rest of this file it writes to a node only when
+  // what the node shows has changed.
+  //
+  // Its nodes are not in the page until a campaign run needs them, and freshPlay() takes them out again:
+  // after a visit the wave game finds the HUD of a fresh page (the rig compares the two, element by element).
+  const CH = config.campaign ? config.campaign.hud : null;
+  const HOW_KEYS = isTouch ? ['campaign.prompt.touchHold', 'campaign.prompt.touchStill'] : ['campaign.prompt.hold', 'campaign.prompt.still'];
+  const DOWN_BOX_KEY = isTouch ? 'campaign.down.touchBox' : 'campaign.down.box';
+  let cg = null;                  // the nodes and cells while a campaign run has them on the page; null otherwise
+  // What those nodes show now, as the numbers and keys it was made from.
+  const cgNow = {
+    goalKey: '', goalPlace: '', goalZh: '', goalEn: '', goalN: -1, goalStep: -1, goalSteps: 0, goalSecs: -1, arrowDeg: NaN,
+    act: '', breakLeft: 0, wordKey: '', wordLeft: 0,
+    tideSide: '', tideLeft: 0, tideDeg: NaN,
+    notchLeft: 0, barMax: 0, capQ: -1,
+    markOn: false, markX: NaN, markY: NaN, markS: NaN, speakerOf: null, speaker: null,
+    unlocked: false,              // a gun taken in this step was a new one: its plate says so, and no toast
+  };
+  const cgLater = [];             // toasts of the moment a run is entered, which the start of the run would clear: shown after it
+  const goalParams = { place: '', n: 0, step: 0, steps: 0, time: '' };      // scratch parameters of the objective's line
+
+  function ringCell(node) { return { el: node, v: -1 }; }
+  function setRing(cell, fraction) {
+    const f = fraction > 0 ? (fraction < 1 ? fraction : 1) : 0;
+    const q = Math.round(f * CG_RING_STEPS);
+    if (cell.v !== q) { cell.v = q; cell.el.style.strokeDasharray = `${q} ${CG_RING_STEPS}`; }
+  }
+
+  function buildCampaign() {
+    const parts = campaignMarkup(isTouch);
+    root.querySelector('.fx').insertAdjacentHTML('beforeend', parts.fx);
+    $('hud-wave').insertAdjacentHTML('afterend', parts.goal);
+    // Before the tip, not after it: the style sheet has rules for the hint that follows the tip directly.
+    $('hud-tip').insertAdjacentHTML('beforebegin', parts.act);
+    $('hud-hp').insertAdjacentHTML('afterend', parts.med);
+    $('hud-hp-heal').insertAdjacentHTML('afterend', parts.cap);
+    const nodes = [$('cg-tide'), $('cg-mark'), $('cg-goal'), $('cg-act'), $('cg-med'), $('cg-cap')];
+    for (let i = 0; i < nodes.length; i++) localize(nodes[i]);
+    cg = {
+      nodes,
+      goalOn: flagCell($('cg-goal'), 'is-on'), goalHold: flagCell($('cg-goal'), 'is-hold'), arrowOff: flagCell($('cg-arrow'), 'is-off'),
+      goalText: $('cg-goal-text'), arrow: $('cg-arrow'),
+      act: $('cg-act'),
+      verb: keyCell($('cg-verb')), how: keyCell($('cg-how')), refused: flagCell($('cg-use'), 'is-refused'), breaking: flagCell($('cg-use'), 'is-breaking'),
+      useRing: ringCell($('cg-use-ring')), healRing: ringCell($('cg-heal-ring')), downRing: ringCell($('cg-down-ring')),
+      word: keyCell($('cg-word-text')),
+      downFill: scaleCell($('cg-down-fill')), downSecs: textCell($('cg-down-secs')), downWay: keyCell($('cg-down-way')),
+      downHealing: flagCell($('cg-down'), 'is-healing'), downLast: flagCell($('cg-down'), 'is-last'),
+      notch: $('cg-down-notch'), notchOn: flagCell($('cg-down-notch'), 'is-on'),
+      medN: textCell($('cg-med-n')), medNone: flagCell($('cg-med'), 'is-none'), medUsing: flagCell($('cg-med'), 'is-using'),
+      medShake: oneShot($('cg-med'), MOTION.dry, calm),
+      cap: $('cg-cap'),
+      tide: $('cg-tide'), tideOn: flagCell($('cg-tide'), 'is-on'),
+      mark: $('cg-mark'), markOn: flagCell($('cg-mark'), 'is-on'),
+    };
+  }
+
+  /** The run's own HUD leaves the page, and nothing of what it showed is remembered. */
+  function dropCampaign() {
+    if (cg) {
+      halt(cg.medShake);
+      for (let i = 0; i < cg.nodes.length; i++) cg.nodes[i].remove();
+      cg = null;
+    }
+    calmCampaign();
+    cgNow.goalKey = ''; cgNow.goalPlace = ''; cgNow.goalZh = ''; cgNow.goalEn = '';
+    cgNow.goalN = -1; cgNow.goalStep = -1; cgNow.goalSteps = 0; cgNow.goalSecs = -1; cgNow.arrowDeg = NaN;
+    cgNow.act = ''; cgNow.barMax = 0; cgNow.capQ = -1;
+    cgNow.markOn = false; cgNow.markX = NaN; cgNow.markY = NaN; cgNow.markS = NaN; cgNow.speakerOf = null; cgNow.speaker = null;
+    cgLater.length = 0;
+  }
+
+  /** Whatever of it is on a clock ends: a run begins (reset() calls this; in a wave run there is nothing to end). */
+  function calmCampaign() {
+    cgNow.breakLeft = 0;
+    cgNow.wordKey = '';
+    cgNow.wordLeft = 0;
+    cgNow.tideSide = '';
+    cgNow.tideLeft = 0;
+    cgNow.tideDeg = NaN;
+    cgNow.notchLeft = 0;
+    cgNow.unlocked = false;
+    if (!cg) return;
+    setFlag(cg.breaking, false);
+    setFlag(cg.notchOn, false);
+    setFlag(cg.tideOn, false);
+  }
+
+  function wordGoal() {
+    if (!cg || !cgNow.goalKey) return;
+    goalParams.place = getLanguage() === 'zh' ? cgNow.goalZh : cgNow.goalEn;
+    goalParams.n = cgNow.goalN;
+    goalParams.step = cgNow.goalStep;
+    goalParams.steps = cgNow.goalSteps;
+    goalParams.time = formatClock(cgNow.goalSecs);
+    setPhrases(cg.goalText, t(cgNow.goalKey, goalParams));
+  }
+
+  /** The objective: one line, and an arrow turned to where the way goes as the view sees it. */
+  function showGoal(guide, yaw) {
+    const key = guide && guide.key ? guide.key : '';
+    setFlag(cg.goalOn, key !== '');
+    if (!key) return;
+    const a = guide.args || goalParams;
+    const place = guide.place ? guide.place.id : '';
+    const n = a.n >= 0 ? a.n : -1;
+    const step = a.step >= 0 ? a.step : -1;
+    const secs = a.seconds >= 0 ? a.seconds : -1;
+    if (key !== cgNow.goalKey || place !== cgNow.goalPlace || n !== cgNow.goalN || step !== cgNow.goalStep || secs !== cgNow.goalSecs) {
+      cgNow.goalKey = key;
+      cgNow.goalPlace = place;
+      cgNow.goalZh = guide.place ? guide.place.zh : '';
+      cgNow.goalEn = guide.place ? guide.place.en : '';
+      cgNow.goalN = n;
+      cgNow.goalStep = step;
+      cgNow.goalSteps = a.steps > 0 ? a.steps : 0;
+      cgNow.goalSecs = secs;
+      wordGoal();
+    }
+    // While the gate is held the line is its counter: the plate says so by its colour.
+    setFlag(cg.goalHold, guide.id === 'hold' || guide.id === 'pass');
+    const still = !(typeof guide.bearing === 'number');
+    setFlag(cg.arrowOff, still);
+    if (still) return;
+    // The bearing is a yaw (positive turns left); the arrow is turned the way a hand of a clock is.
+    let deg = Math.round((yaw - guide.bearing) * RAD2DEG / CG_ARROW_STEP) * CG_ARROW_STEP % 360;
+    if (deg < 0) deg += 360;
+    if (deg !== cgNow.arrowDeg) { cgNow.arrowDeg = deg; cg.arrow.style.transform = `rotate(${deg}deg)`; }
+  }
+
+  /**
+   * What the hand is doing, under the crosshair. One thing at a time, the most pressing first: the view of a
+   * player who is down; the medicine box being used; the thing in reach, with its ring (a ring that broke is
+   * kept up for the moment it takes to empty); a refusal's word alone.
+   */
+  function showAct(use, survivor, dt) {
+    const down = !!survivor && survivor.down === true && !survivor.dead;
+    const healing = !!survivor && survivor.healing === true;
+    if (cgNow.wordLeft > 0) { cgNow.wordLeft -= dt; if (cgNow.wordLeft <= 0) cgNow.wordKey = ''; }
+    if (cgNow.breakLeft > 0) { cgNow.breakLeft -= dt; if (cgNow.breakLeft <= 0) setFlag(cg.breaking, false); }
+    const thing = use && use.id ? use : null;
+    const act = down ? 'down' : healing ? 'heal' : thing || cgNow.breakLeft > 0 ? 'use' : cgNow.wordKey ? 'word' : '';
+    if (act !== cgNow.act) { cgNow.act = act; cg.act.dataset.show = act; }
+
+    if (thing) {
+      setKey(cg.verb, thing.verb || '');
+      // How it is worked; or why it refuses; or, for a moment, why the medicine box did.
+      const why = thing.blocked || cgNow.wordKey;
+      setKey(cg.how, why || HOW_KEYS[thing.still ? 1 : 0]);
+      setFlag(cg.refused, !!why);
+    }
+    setRing(cg.useRing, thing ? use.progress : 0);
+    setRing(cg.healRing, healing && !down ? survivor.heal : 0);
+    if (act === 'word') setKey(cg.word, cgNow.wordKey);
+
+    if (cgNow.notchLeft > 0) { cgNow.notchLeft -= dt; if (cgNow.notchLeft <= 0) setFlag(cg.notchOn, false); }
+    if (!down) return;
+    cgNow.barMax = survivor.barMax > 0 ? survivor.barMax : 0;
+    setScale(cg.downFill, cgNow.barMax > 0 ? survivor.bar / cgNow.barMax : 0);
+    setText(cg.downSecs, Math.ceil(survivor.bar > 0 ? survivor.bar : 0));
+    setFlag(cg.downLast, survivor.bar <= cgNow.barMax * LOW_HEALTH);
+    setFlag(cg.downHealing, healing);
+    setRing(cg.downRing, healing ? survivor.heal : 0);
+    setKey(cg.downWay, healing ? 'campaign.med.using' : survivor.boxes > 0 ? DOWN_BOX_KEY : 'campaign.down.none');
+  }
+
+  /** The boxes carried, beside the health number; and on the health bar the mark health comes back to by itself. */
+  function showMedicine(survivor, player) {
+    if (!survivor) return;
+    const boxes = survivor.boxes > 0 ? survivor.boxes : 0;
+    setText(cg.medN, boxes);
+    setFlag(cg.medNone, boxes === 0);
+    setFlag(cg.medUsing, survivor.healing === true);
+    const max = player.maxHealth > 0 ? player.maxHealth : config.player.maxHealth;
+    const q = survivor.regenCap > 0 && survivor.regenCap < max ? Math.round(survivor.regenCap / max * 1000) : 0;
+    if (q !== cgNow.capQ) {
+      cgNow.capQ = q;
+      cg.cap.style.left = `${q / 10}%`;
+      cg.cap.classList.toggle('is-on', q > 0);
+    }
+  }
+
+  /** A tide's warning: the arc stands on the side the tide comes from, ahead or behind along the way, as the view sees it. */
+  function showTide(guide, yaw, dt) {
+    if (cgNow.tideLeft <= 0) return;
+    cgNow.tideLeft -= dt;
+    if (cgNow.tideLeft <= 0) { setFlag(cg.tideOn, false); return; }
+    const way = guide && typeof guide.way === 'number' ? guide.way : null;
+    if (way !== null) {
+      let deg = Math.round(((yaw - way) * RAD2DEG + (cgNow.tideSide === 'behind' ? 180 : 0)) / CG_ARC_STEP) * CG_ARC_STEP % 360;
+      if (deg < 0) deg += 360;
+      if (deg !== cgNow.tideDeg) { cgNow.tideDeg = deg; cg.tide.style.transform = `rotate(${deg}deg)`; }
+    }
+    setFlag(cg.tideOn, true);
+  }
+
+  /** Where the gate's loudspeaker hangs, from the level: looked up once for a gate. */
+  function speakerOf(campaign, id) {
+    if (cgNow.speakerOf === id) return cgNow.speaker;
+    cgNow.speakerOf = id;
+    cgNow.speaker = null;
+    const level = campaign.chapter ? campaign.chapter.level : null;
+    const list = level ? level.events : null;
+    if (list) {
+      for (let i = 0; i < list.length; i++) {
+        const e = list[i];
+        if (e.id === id && e.speaker && e.speaker.at) cgNow.speaker = { x: e.speaker.at[0], y: e.speaker.height || 0, z: e.speaker.at[1] };
+      }
+    }
+    return cgNow.speaker;
+  }
+
+  /**
+   * While the gate is held and its loudspeaker is whole, a bracket stands on the screen where the loudspeaker
+   * is. Not when it is behind the view, off the screen or far away; and on a touch page not where the thumbs are.
+   */
+  function showMark(campaign, gate, player) {
+    let on = false;
+    let x = 0;
+    let y = 0;
+    let size = 0;
+    const camera = ctx.camera;
+    if (gate && gate.hold === true && gate.speaker && gate.speaker.alive === true && camera && player.pos) {
+      const at = speakerOf(campaign, gate.id);
+      const dx = at ? at.x - player.pos.x : 0;
+      const dz = at ? at.z - player.pos.z : 0;
+      if (at && dx * dx + dz * dz <= CH.bracketWithin * CH.bracketWithin) {
+        // The camera's own matrices, as the last frame was drawn with them; worked out by hand, nothing is made.
+        const v = camera.matrixWorldInverse.elements;
+        const p = camera.projectionMatrix.elements;
+        const vx = v[0] * at.x + v[4] * at.y + v[8] * at.z + v[12];
+        const vy = v[1] * at.x + v[5] * at.y + v[9] * at.z + v[13];
+        const vz = v[2] * at.x + v[6] * at.y + v[10] * at.z + v[14];
+        if (vz < -0.5) {
+          x = Math.round(viewHalfW * (1 + (p[0] * vx + p[8] * vz) / -vz));
+          y = Math.round(viewHalfH * (1 - (p[5] * vy + p[9] * vz) / -vz));
+          const px = CH.bracketSize / -vz * p[5] * viewHalfH;
+          size = Math.round(Math.min(CH.bracketMax, Math.max(CH.bracketMin, px)) / 2) * 2;
+          const half = size / 2 + 4;
+          const w = viewHalfW * 2;
+          const h = viewHalfH * 2;
+          on = x >= half && x <= w - half && y >= half && y <= h - half;
+          if (on && isTouch) {
+            if (x - half < w * CG_STICK.right && y + half > h * CG_STICK.top) on = false;
+            if (x + half > w * CG_BUTTONS.left && y + half > h * CG_BUTTONS.top) on = false;
+          }
+        }
+      }
+    }
+    if (on && (x !== cgNow.markX || y !== cgNow.markY)) {
+      cgNow.markX = x;
+      cgNow.markY = y;
+      cg.mark.style.transform = `translate(${x}px, ${y}px)`;
+    }
+    if (on && size !== cgNow.markS) { cgNow.markS = size; cg.mark.style.setProperty('--s', `${size}px`); }
+    if (on !== cgNow.markOn) { cgNow.markOn = on; setFlag(cg.markOn, on); }
+  }
+
+  /**
+   * A frame of a campaign run. `debug.hudStage`, when a tool has put a snapshot there (tools/hudfit.mjs), is
+   * shown in the place of the run's own, and nothing of the HUD runs out while it is: a state can be measured.
+   */
+  function updateCampaign(campaign, player, dt) {
+    const staged = ctx.debug && ctx.debug.hudStage ? ctx.debug.hudStage : null;
+    const snap = staged || campaign.snapshot();
+    if (!cg) buildCampaign();
+    const step = staged ? 0 : dt;
+    const yaw = player.yaw || 0;
+    showGoal(snap.guide, yaw);
+    showAct(snap.use, snap.survivor, step);
+    showMedicine(snap.survivor, player);
+    showTide(snap.guide, yaw, step);
+    showMark(campaign, snap.gate, player);
+    showCoachLine(snap.coach ? snap.coach.line : null, snap.coach ? snap.coach.args : null);
+    // A gun's plate and its take come in one step of the game: by now both have been heard.
+    cgNow.unlocked = false;
+  }
+
+  // ---- a campaign run's events ---------------------------------------------------------------------
+  const inCampaign = () => ctx.game === 'campaign';
+  /** Keep a toast for the start of the run: no more of them than the stack has rows. */
+  function later(show) {
+    if (cgLater.length < TOAST_SLOTS) cgLater.push(show);
+  }
+  /** A toast of the mode: `key` of the string table with `params`, worded again when the language changes. */
+  function say(key, tone, icon, params, notice) {
+    const word = () => t(key, params);
+    // Said while the run is being entered, the start of the run would clear it at once: it waits for that.
+    if (ctx.state && ctx.state.mode !== 'playing') { later(() => toast(word(), tone, icon, word, notice)); return; }
+    toast(word(), tone, icon, word, notice);
+  }
+  /** The same for a line with a place's name in it, which the level holds in both languages. */
+  function sayNamed(key, tone, zh, en) {
+    const word = () => t(key, { name: getLanguage() === 'zh' ? zh : en });
+    if (ctx.state && ctx.state.mode !== 'playing') { later(() => toast(word(), tone, '', word)); return; }
+    toast(word(), tone, '', word);
+  }
+
+  // After the listener above, which clears every toast: the run's own HUD is ready before its first frame,
+  // and what was said while the run was entered (a start at a checkpoint) is shown now.
+  events.on('game:start', () => {
+    if (!inCampaign()) return;
+    if (!cg) buildCampaign();
+    for (let i = 0; i < cgLater.length; i++) cgLater[i]();
+    cgLater.length = 0;
+  });
+
+  // What was kept for the start of a run that never began is not said at the start of the next.
+  events.on('campaign:end', () => { cgLater.length = 0; });
+
+  events.on('campaign:ring', (e) => {
+    if (!cg || !e || !inCampaign()) return;
+    if (e.state === 'break' && e.progress > 0) { cgNow.breakLeft = CG_BREAK_TIME; setFlag(cg.breaking, true); }
+    else { cgNow.breakLeft = 0; setFlag(cg.breaking, false); }
+  });
+
+  events.on('campaign:heal', (e) => {
+    if (!cg || !e || !inCampaign() || e.phase !== 'refused') return;
+    cgNow.wordKey = e.why === 'full' ? 'campaign.med.full' : 'campaign.med.none';
+    cgNow.wordLeft = CH.refusal;
+    replay(cg.medShake);
+  });
+
+  events.on('campaign:downhit', (e) => {
+    if (!cg || !e || !inCampaign() || !(cgNow.barMax > 0)) return;
+    // The piece the blow took: from where the bar stands now to where it stood.
+    const left = Math.max(0, e.bar) / cgNow.barMax;
+    const width = Math.min(1 - left, e.cost / cgNow.barMax);
+    cg.notch.style.left = `${(left * 100).toFixed(1)}%`;
+    cg.notch.style.width = `${(width * 100).toFixed(1)}%`;
+    cgNow.notchLeft = CH.notch;
+    setFlag(cg.notchOn, true);
+  });
+
+  events.on('campaign:tide', (e) => {
+    if (!e || !inCampaign()) return;
+    const side = e.side === 'behind' ? 'behind' : 'ahead';
+    say(`campaign.tide.${side}`, 'warn', '');
+    cgNow.tideSide = side;
+    cgNow.tideLeft = (e.seconds > 0 ? e.seconds : 0) + CH.tideAfter;
+    cgNow.tideDeg = NaN;
+  });
+
+  events.on('campaign:gate', (e) => {
+    if (!e || !inCampaign()) return;
+    if (e.state === 'start') say('campaign.gate.started', 'warn', '', { n: Math.round(e.remaining) });
+    else if (e.state === 'step' && e.step === config.campaign.events.gate.passFrom) say('campaign.gate.passable', 'good', '');
+    else if (e.state === 'open') say('campaign.gate.open', 'good', '');
+  });
+
+  events.on('campaign:notice', (e) => {
+    if (!e || !inCampaign() || !(e.n > 0)) return;
+    // Four lines; a fifth notice begins again with the first.
+    say(`campaign.notice.${(e.n - 1) % 4 + 1}`, 'info', CG_ICON.horn, null, true);
+  });
+
+  events.on('campaign:speaker', (e) => {
+    if (e && inCampaign() && e.state === 'out') say('campaign.gate.silenced', 'good', CG_ICON.horn, { n: Math.round(e.saved) });
+  });
+
+  events.on('campaign:checkpoint', (e) => {
+    if (!e || !inCampaign()) return;
+    if (e.how === 'refused') say('campaign.toast.refused', 'warn', '');
+    else if (e.how === 'passed') sayNamed('campaign.toast.saved', 'good', e.zh, e.en);
+    else if (e.how === 'resume') sayNamed('campaign.toast.resumed', 'info', e.zh, e.en);
+    // A start from the chapter's beginning stores it too; nothing was reached, and nothing is said.
+  });
+
+  // A gun that is new goes up on the new-weapon plate (weapon:unlock, above), which the road's guns share with
+  // the wave game's. One that was carried already has given ammunition, and is said as that.
+  events.on('weapon:unlock', () => { if (inCampaign()) cgNow.unlocked = true; });
+  events.on('campaign:take', (e) => {
+    if (!e || !inCampaign()) return;
+    const fresh = cgNow.unlocked;
+    cgNow.unlocked = false;
+    if (e.kind === 'gun' && fresh) {
+      // The smallest touch layouts leave the plate out (index.html): there the new gun is said as a toast, by its
+      // name. The style is read once, when a gun is found, not on a frame.
+      const def = config.weapons[e.gun];
+      if (def && getComputedStyle($('hud-unlock')).display === 'none') say(`common.weapon.${def.id}`, 'good', ICON[def.id] || '');
+      return;
+    }
+    const kind = e.kind === 'gun' ? 'ammo' : e.kind;
+    if (kind !== 'box' && kind !== 'ammo' && kind !== 'grenade') return;
+    say(`campaign.take.${kind}`, 'good', kind === 'box' ? CG_ICON.box : kind === 'ammo' ? ICON.ammo : ICON.grenade);
+  });
+
+  events.on('campaign:full', (e) => {
+    if (e && inCampaign()) say('campaign.toast.full', 'info', e.kind === 'box' ? CG_ICON.box : e.kind === 'grenade' ? ICON.grenade : ICON.ammo);
+  });
+
   // ---- per-frame entry point --------------------------------------------------------------------
   function update(dt) {
     // Title and game over hide the HUD entirely; their menus animate in CSS.
-    if (screen === 'title' || screen === 'gameover') return;
+    if (screen === 'title' || screen === 'gameover' || screen === 'chapterend') return;
     const step = dt > 0 ? dt : 0;
     const state = ctx.state || {};
     const player = ctx.player;
@@ -1698,8 +2285,11 @@ export function createHud(ctx) {
       updateArsenal(weapons, ctx.pickups, player, state);
       updateReticle(weapons);
     }
-    if (ctx.director) updateWave(ctx.director);
-    if (ctx.score) updateScore(ctx.score, state, step);
+    // A campaign counts no waves and keeps no score: the plate and the score are not drawn (index.html) and
+    // not written either. Its own readouts take their place.
+    const campaign = ctx.game === 'campaign' && ctx.campaign ? ctx.campaign : null;
+    if (ctx.director && !campaign) updateWave(ctx.director);
+    if (ctx.score && !campaign) updateScore(ctx.score, state, step);
     if (ctx.pickups) updatePowerups(ctx.pickups);
     const now = performance.now();
     updateBoss(ctx.zombies ? ctx.zombies.boss : null, step, now);
@@ -1709,12 +2299,14 @@ export function createHud(ctx) {
     syncLookMode();
     updateCoach(step, state);
     if (player) updateRadar(step, player);
+    if (campaign && player) updateCampaign(campaign, player, step);
   }
 
   // ---- menus ------------------------------------------------------------------------------------
   const focusOpts = { preventScroll: true };
-  const primaryButton = { title: $('btn-start'), pause: $('btn-resume'), gameover: $('btn-again') };
-  const screenTitles = { title: 'common.title', pause: 'hud.title.pause', gameover: 'hud.title.gameover' };
+  const primaryButton = { title: $('btn-start'), pause: $('btn-resume'), gameover: $('btn-again'), chapterend: $('btn-quit') };
+  const btnRestart = $('btn-restart');
+  const screenTitles = { title: 'common.title', pause: 'hud.title.pause', gameover: 'hud.title.gameover', chapterend: 'campaign.end.done' };
 
   // A document the user has not acted on yet may not move the focus by script: a sandboxed frame refuses
   // it, with an error on the console each time. Until then a request is only remembered, and the first key
@@ -1871,8 +2463,12 @@ export function createHud(ctx) {
    * as a lead-in and its last word, each in an element of its own: the style sheet makes a lockup of the two.
    */
   function showMenuTitle() {
-    const named = view !== 'settings' && screen !== 'pause' && screen !== 'gameover';
-    const title = t(view === 'settings' ? 'hud.settings.title' : (screenTitles[screen] || screenTitles.title));
+    // The game's own name stands on the title and, while the menu fades out over a run that has just begun,
+    // over the fight (no screen): only a screen with a name of its own takes the lockup away.
+    const named = view !== 'settings' && screen !== 'pause' && screen !== 'gameover' && screen !== 'chapterend';
+    // A chapter that was not finished ends under the words a lost wave run ends under.
+    const lost = screen === 'chapterend' && shownEnd && shownEnd.failed;
+    const title = t(view === 'settings' ? 'hud.settings.title' : lost ? screenTitles.gameover : (screenTitles[screen] || screenTitles.title));
     const cut = named ? title.lastIndexOf(' ') : -1;
     if (cut < 0) {
       menuTitle.textContent = title;
@@ -1909,6 +2505,7 @@ export function createHud(ctx) {
 
   function openSettings() {
     if (!screen) return;
+    unsure();
     // The entrance belongs to arriving on a screen: coming back from the settings must not replay it.
     menu.classList.remove('is-intro');
     setView('settings');
@@ -1929,6 +2526,95 @@ export function createHud(ctx) {
   let shownBest = null;           // title: the record
   let shownPause = null;          // pause: { wave, points }
   let shownStats = null;          // game over: the run's statistics
+  let shownEnd = null;            // end of a chapter: { chapter, done, failed, time, downs, retries }
+
+  // ---- the screens of the second game ------------------------------------------------------------
+  // What storage holds of a run decides what several screens say and offer: the title's button and the small
+  // one under it, the pause screen's way back to the checkpoint, the failed screen's line and first button. It
+  // is read when such a screen comes up, and again at the press of a button that depends on it: the page may
+  // have been open for hours, and another tab may have played on. ctx.campaign.stored() reads storage and
+  // builds nothing. `beyond` is true for a checkpoint that lies past the chapter's start.
+  const roadLine = $('btn-campaign-line');
+  const btnFresh = $('btn-fresh');
+  const btnRetry = $('btn-retry');
+  const btnWalk = $('btn-walk');
+  const btnPauseRetry = $('btn-pause-retry');
+  const btnChapter = $('btn-chapter');
+  let shownStored = null;         // what stored() gave when the screen that is up was shown
+
+  function readStored() {
+    return (ctx.campaign && typeof ctx.campaign.stored === 'function' && ctx.campaign.stored()) || null;
+  }
+  const beyondStart = (kept) => !!kept && kept.beyond === true;
+  /** The place a checkpoint is named after, in the language in use (the level holds both). */
+  const placeName = (kept) => (getLanguage() === 'zh' ? kept.zh : kept.en) || kept.id;
+
+  // A button that throws a stored checkpoint away asks once (owner's decision B-23): the first press changes
+  // its label for SURE_MS, a second press within that time does it. There is no dialog. Where nothing would
+  // be lost (no checkpoint past the start is stored at the moment of the press), one press does it.
+  const twoStep = {
+    fresh: { button: btnFresh, key: 'campaign.title.fresh' },
+    chapter: { button: btnChapter, key: 'campaign.pause.restart' },
+  };
+  let sure = null;                // the entry of twoStep that waits for its second press
+  let sureTimer = 0;
+
+  function wordTwoStep() {
+    for (const name in twoStep) {
+      const entry = twoStep[name];
+      entry.button.textContent = t(entry === sure ? 'campaign.menu.sure' : entry.key);
+      entry.button.classList.toggle('is-sure', entry === sure);
+    }
+  }
+
+  /** Whatever waited for a second press waits no longer. */
+  function unsure() {
+    clearTimeout(sureTimer);
+    if (!sure) return;
+    sure = null;
+    wordTwoStep();
+  }
+
+  function pressTwoStep(entry, act) {
+    const second = sure === entry;
+    unsure();
+    if (second || !beyondStart(readStored())) { act(); return; }
+    sure = entry;
+    wordTwoStep();
+    sureTimer = setTimeout(unsure, SURE_MS);
+    events.emit('ui:click', {});
+  }
+
+  /** The second line of the title's button: the part that is played, or where a stored run goes on. */
+  // Everything on the title that depends on what storage holds is said by this line and by the small button
+  // under it, and by nothing else: no class, attribute or display of another element follows it.
+  function wordRoadButton() {
+    const goesOn = beyondStart(shownStored);
+    if (goesOn) {
+      // The place keeps to one line: where the button is narrow the line breaks before it.
+      const place = document.createElement('span');
+      place.textContent = placeName(shownStored);
+      setFramed(roadLine, t('campaign.title.continue'), { name: place });
+    } else roadLine.textContent = t('campaign.prologue');
+    roadLine.classList.toggle('is-continue', goesOn);
+  }
+
+  /**
+   * The parts of the screen that is up which belong to one game or depend on what is stored. They carry no
+   * data-for: the loop over the screens' parts leaves them alone, and this decides each of them.
+   */
+  function showRoadParts() {
+    const road = ctx.game === 'campaign';
+    const beyond = beyondStart(shownStored);
+    const ended = screen === 'chapterend';
+    const failed = ended && !!(shownEnd && shownEnd.failed);
+    btnFresh.hidden = !(screen === 'title' && beyond);
+    btnRestart.hidden = !(screen === 'pause' && !road);
+    btnChapter.hidden = !(screen === 'pause' && road);
+    btnPauseRetry.hidden = !(screen === 'pause' && road && beyond);
+    btnRetry.hidden = !failed;
+    btnWalk.hidden = !(ended && !failed);
+  }
 
   function wordTitle() {
     const best = shownBest;
@@ -1938,6 +2624,7 @@ export function createHud(ctx) {
     } else {
       line.textContent = t('hud.menu.noBest');
     }
+    wordRoadButton();
   }
 
   function fillTitle(data) {
@@ -1947,7 +2634,11 @@ export function createHud(ctx) {
 
   function wordPause() {
     const line = $('pause-sub');
-    if (shownPause.wave > 0) {
+    if (shownPause.chapter) {
+      // A campaign has no wave and no score to report: the line says where the player is, and the chapter's
+      // clock, which the play screen does not show (owner's decision B-18).
+      setFramed(line, `${chapterLine(shownPause.chapter)}${PHRASE_JOIN}${t('campaign.pause.time')}`, { time: numberNode(formatTime(shownPause.clock)) });
+    } else if (shownPause.wave > 0) {
       setFramed(line, t('hud.menu.paused'), { wave: numberNode(shownPause.wave), score: numberNode(formatInt(shownPause.points)) });
     } else {
       line.textContent = t('hud.menu.pausedPrep');
@@ -1955,8 +2646,54 @@ export function createHud(ctx) {
   }
 
   function fillPause() {
-    shownPause = { wave: ctx.director ? ctx.director.wave | 0 : 0, points: ctx.score ? ctx.score.score : 0 };
+    const run = runShown();
+    shownPause = { wave: ctx.director ? ctx.director.wave | 0 : 0, points: ctx.score ? ctx.score.score : 0, chapter: run ? run.chapter : null, clock: run ? run.clock : 0 };
     wordPause();
+  }
+
+  /** The campaign run that is on, as its snapshot gives it, or null in the wave game. */
+  function runShown() {
+    if (ctx.game !== 'campaign' || !ctx.campaign) return null;
+    return ctx.campaign.snapshot();
+  }
+
+  /** A chapter by name: the campaign's name and the chapter's, "末班车 · 老街". */
+  const chapterLine = (chapter) => `${t('campaign.name')} · ${t(`campaign.chapter.${chapter}`)}`;
+
+  /**
+   * The end of a chapter, in its two forms. Finished: the time, the times down and the retries of the line
+   * of play that arrived, and what comes next. Failed: the time and, when a checkpoint past the start is
+   * stored, its name; the first button then goes back to it, and otherwise tries the chapter again.
+   */
+  function wordChapterEnd() {
+    const end = shownEnd;
+    const failed = !!end.failed;
+    const beyond = failed && beyondStart(shownStored);
+    $('end-chapter').textContent = end.chapter ? chapterLine(end.chapter) : '';
+    $('end-downs-row').hidden = failed;
+    $('end-retries-row').hidden = failed;
+    $('end-next').hidden = failed;
+    // The two figures are elements of the page from the start and are only moved and filled: a chapter that
+    // has ended leaves the screen's tree as a page that has seen none has it.
+    const downs = $('end-downs-n');
+    const again = $('end-retries-n');
+    downs.textContent = String(end.downs | 0);
+    again.textContent = String(end.retries | 0);
+    setFramed($('end-downs'), t('campaign.end.count'), { n: downs });
+    setFramed($('end-retries'), t('campaign.end.count'), { n: again });
+    $('end-checkpoint').hidden = !beyond;
+    $('end-checkpoint').textContent = beyond ? t('campaign.end.checkpoint', { name: placeName(shownStored) }) : '';
+    $('btn-retry-text').textContent = t(beyond ? 'campaign.menu.retry' : 'campaign.end.again');
+  }
+
+  function fillChapterEnd(result) {
+    shownEnd = { chapter: null, done: false, failed: false, time: 0, downs: 0, retries: 0, ...(result || {}) };
+    root.dataset.end = shownEnd.failed ? 'failed' : 'done';
+    $('end-time').textContent = formatTime(shownEnd.time);
+    // Enter does the first thing a player wants there: back to the checkpoint after a failure; after an
+    // arrival, the title (walking the chapter again is the other button, a choice and not a reflex).
+    primaryButton.chapterend = shownEnd.failed ? btnRetry : $('btn-quit');
+    wordChapterEnd();
   }
 
   /** Kills by zombie type, in the order of CONFIG.zombies; names come from the string table, counts are numbers. */
@@ -1998,13 +2735,23 @@ export function createHud(ctx) {
   }
 
   function showScreen(name, data) {
-    screen = name === 'title' || name === 'pause' || name === 'gameover' ? name : null;
+    screen = name === 'title' || name === 'pause' || name === 'gameover' || name === 'chapterend' ? name : null;
     root.dataset.screen = screen || 'play';
+    // The parts of the play HUD that belong to one game only are told apart by this in the style sheet.
+    root.dataset.game = ctx.game === 'campaign' && screen !== 'title' ? 'campaign' : 'wave';
+    // How a chapter ended belongs to its end screen alone (fillChapterEnd sets it below).
+    if (screen !== 'chapterend') delete root.dataset.end;
+    if (screen === 'chapterend') shownEnd = { failed: !!(data && data.failed) };      // the spine's title is worded below, from this
     focusWanted = null;             // a request left over from the screen before belongs to that screen
+    unsure();                       // ... and so does a first press that waited for its second
+    // Storage is read for the title, every time it comes up, and for a campaign run's own screens: never
+    // on a screen of the wave game.
+    if (screen === 'title' || (screen && ctx.game === 'campaign')) shownStored = readStored();
     setView('main');
     for (let i = 0; i < screenParts.length; i++) {
       screenParts[i].node.hidden = !screen || screenParts[i].screens.indexOf(screen) < 0;
     }
+    showRoadParts();
     $('menu-actions').classList.toggle('actions--row', screen === 'gameover');
     menuCol.scrollTop = 0;
     syncLookMode();
@@ -2021,15 +2768,17 @@ export function createHud(ctx) {
     } else if (screen === 'pause') {
       fillPause();
       focusOn(primaryButton.pause);
-    } else if (screen === 'gameover') {
+    } else if (screen === 'gameover' || screen === 'chapterend') {
+      const ended = screen;
       reset();
-      fillGameOver(data);
+      if (ended === 'gameover') fillGameOver(data);
+      else fillChapterEnd(data);
       // A trigger or key still held from the fight must not skip the report: the buttons take input
       // (and keyboard focus) only after a short grace period.
       menu.classList.add('is-arming');
       armTimer = setTimeout(() => {
         menu.classList.remove('is-arming');
-        if (screen === 'gameover' && view === 'main') focusOn(primaryButton.gameover);
+        if (screen === ended && view === 'main') focusOn(primaryButton[ended]);
       }, GAMEOVER_ARM_MS);
     } else {
       // Back to the fight: keys must not land on a button that is no longer visible.
@@ -2041,6 +2790,15 @@ export function createHud(ctx) {
 
   // Menu buttons emit synchronously so pointer lock and audio start inside the user gesture.
   $('btn-start').addEventListener('click', () => events.emit('ui:start', {}));
+  // The second game's button goes on from a checkpoint past the start when one is stored at the press, and
+  // begins the chapter otherwise. 'resume' starts at the stored checkpoint; 'retry' also counts the line of
+  // play that is given up for it (src/campaign/checkpoint.js).
+  $('btn-campaign').addEventListener('click', () => events.emit('ui:start', beyondStart(readStored()) ? { game: 'campaign', resume: true } : { game: 'campaign' }));
+  btnFresh.addEventListener('click', () => pressTwoStep(twoStep.fresh, () => events.emit('ui:start', { game: 'campaign' })));
+  btnRetry.addEventListener('click', () => events.emit('ui:start', { game: 'campaign', resume: true }));
+  btnWalk.addEventListener('click', () => events.emit('ui:start', { game: 'campaign' }));
+  btnPauseRetry.addEventListener('click', () => events.emit('ui:start', { game: 'campaign', resume: true, retry: true }));
+  btnChapter.addEventListener('click', () => pressTwoStep(twoStep.chapter, () => events.emit('ui:restart', {})));
   $('btn-resume').addEventListener('click', () => events.emit('ui:resume', {}));
   $('btn-again').addEventListener('click', () => events.emit('ui:restart', {}));
   $('btn-restart').addEventListener('click', () => events.emit('ui:restart', {}));
@@ -2163,12 +2921,17 @@ export function createHud(ctx) {
     for (let i = 0; i < framedLines.length; i++) setFramed(framedLines[i].node, t(framedLines[i].key), framedLines[i].parts);
     showMenuTitle();
     showOtherName();
-    coachEl.innerHTML = coachMarkup(isTouch, freeLook);
+    if (coachLine) wordCoachLine();
+    else if (!coachEl.classList.contains('is-line')) coachEl.innerHTML = coachMarkup(isTouch, freeLook);
+    wordRoadButton();
+    wordTwoStep();
     if (shownBest) wordTitle();
     if (shownPause) wordPause();
     if (shownStats) wordTally();
+    if (shownEnd) wordChapterEnd();
     wordBanner();
     wordCount();
+    wordGoal();
     showLanguage();
   }
 
@@ -2194,11 +2957,12 @@ export function createHud(ctx) {
   const app = document.getElementById('app');
   if (app && app.clientHeight > 0) {
     viewHalfH = app.clientHeight / 2;
+    viewHalfW = app.clientWidth / 2;
     document.documentElement.style.setProperty('--app-w', `${app.clientWidth}px`);
     document.documentElement.style.setProperty('--app-h', `${app.clientHeight}px`);
   }
   wordAll();
   showAllSettings();
 
-  return { showScreen, update, reset };
+  return { showScreen, update, reset, freshPlay };
 }

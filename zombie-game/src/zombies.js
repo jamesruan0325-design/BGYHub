@@ -604,7 +604,7 @@ const RUNNER = defineRig({
   },
 });
 
-// ---- spitter 喷吐者 --------------------------------------------------------------------------
+// ---- spitter 投毒者 --------------------------------------------------------------------------
 const SPITTER = defineRig({
   type: 'spitter',
   dims: {
@@ -1135,7 +1135,7 @@ const SUB_ROAR = 6;
 
 // Keep the record under 128 fields. Measured in Chromium: with 128 or more, every fractional
 // number written to a record was boxed on the heap, and the zombie frame made four times the
-// garbage (26 KB a frame with 46 zombies against 6.6 KB); Node's V8 does the same. It has 119:
+// garbage (26 KB a frame with 46 zombies against 6.6 KB); Node's V8 does the same. It has 121:
 // what is worked out and used within one pass (separate()'s scratch) lives in typed arrays by
 // index instead, and test/zombies.test.js fails when the record reaches 128.
 function makeRecord() {
@@ -1161,6 +1161,9 @@ function makeRecord() {
     act: ACT_NONE, actT: 0, actWind: 1, actStrike: 0, actRecover: 0.3, actW: 0, acting: false,
     flinch: 0, flinchX: 0, flinchZ: 0, flash: 0, flashHold: 0, shot: false, groan: 0, pulse: 0, heat: 0,
     riseT: 0, riseDepth: 0, deathT: 0, fallDir: 1, headless: false, fuse: 0,
+    // Standing where it was put and not hunting yet (see spawn() and wake()). Kept before the hit
+    // testing fields: test/zombies.test.js reads the literal up to its last one.
+    dormant: false,
     // hit testing
     headX: 0, headY: 0, headZ: 0, bodyTop: 0, boundR: 1,
   };
@@ -1311,6 +1314,8 @@ export function createZombies(ctx) {
     boss: null,
     reset,
     spawn,
+    wake,
+    remove,
     update,
     raycast,
     getHeadPosition,
@@ -1378,15 +1383,12 @@ export function createZombies(ctx) {
     m.seed = Math.random() * TAU;
   }
 
-  /** Put a zombie underground at its current position and start the climb out. */
-  function beginRise(z) {
-    z.state = 'rising';
+  /** What a zombie that starts afresh where it stands lets go of: its motion, its action, its place in the crowd, the watchdog's count. */
+  function clearBody(z) {
     z.stateT = 0;
-    z.riseT = 0;
     z.vel = 0; z.kvx = 0; z.kvz = 0;
     z.act = ACT_NONE; z.acting = false; z.actW = 0;
     z.sub = SUB_NONE;
-    z.bodyTop = 0;
     z.stuckN = 0; z.stuckHeld = 0; z.stuckT = 0; z.stuckPush = 0; z.sidestep = 0;
     z.queued = false; z.jammed = false;
     z.turned = false; z.wayYaw = 0; z.wayNow = 0;
@@ -1395,12 +1397,43 @@ export function createZombies(ctx) {
     z.wx = 0; z.wz = -1; z.spanN = 0; z.pace = Infinity;
     z.fwdSpeed = 0; z.unseen = 0; z.standOff = 0;
     z.prevX = z.pos.x; z.prevZ = z.pos.z;
+  }
+
+  /** Put a zombie underground at its current position and start the climb out. */
+  function beginRise(z) {
+    z.state = 'rising';
+    z.riseT = 0;
+    z.bodyTop = 0;
+    clearBody(z);
     addMound(z.pos.x, z.pos.z, z.radius, tuning.riseTime + MOUND_LINGER);
     computePose(z, tuning);
     buildBones(z);
   }
 
-  function spawn(type, x, zPos, mods) {
+  /**
+   * Put a zombie on its feet where it is, with no climb and no mound: it was there before anybody
+   * came.
+   */
+  function standAtOnce(z) {
+    clearBody(z);
+    z.riseT = tuning.riseTime;
+    z.bodyTop = z.height - 2 * z.def.headRadius;
+    setChase(z);
+    computePose(z, tuning);
+    buildBones(z);
+  }
+
+  /**
+   * @param {string} type  a key of CONFIG.zombies
+   * @param {number} x
+   * @param {number} zPos
+   * @param {object} [mods]  the wave's multipliers (hpMul, speedMul, damageMul, bossHpMul, bossCompany)
+   * @param {{rise?: boolean, dormant?: boolean}} [opts]  rise false: it stands there at once, with
+   *   no climb out of the ground and no mound. dormant true: it is alive and can be hit, but does
+   *   not hunt, turn or groan until wake() is called for it or something hurts it.
+   * @returns the record, or null when there is no room for one more
+   */
+  function spawn(type, x, zPos, mods, opts) {
     const def = cfg.zombies[type];
     const rig = RIGS[type];
     if (!def || !rig || list.length >= ALIVE_CAP) return null;
@@ -1462,10 +1495,12 @@ export function createZombies(ctx) {
     z.flinch = 0; z.flinchX = 0; z.flinchZ = 0; z.flash = 0; z.flashHold = 0; z.shot = false; z.groan = 0;
     z.pulse = Math.random() * TAU; z.heat = 0;
     z.deathT = 0; z.fallDir = 1; z.headless = false; z.fuse = 0;
+    z.dormant = !!(opts && opts.dormant);
     paint(rig, z.col);
 
     list.push(z);
-    beginRise(z);
+    if (opts && opts.rise === false) standAtOnce(z);
+    else beginRise(z);
     if (def.boss) api.boss = z;
     events.emit('zombie:spawn', { zombie: z });
     if (def.boss) events.emit('boss:spawn', { zombie: z });
@@ -1481,6 +1516,48 @@ export function createZombies(ctx) {
       api.boss = null;
       for (let k = 0; k < list.length; k++) if (list[k].def.boss) { api.boss = list[k]; break; }
     }
+  }
+
+  /**
+   * Take a living zombie out of the game at once: no event, no corpse, no blast, no score. For a
+   * mode that clears away what the player has left behind. True when it was there. Not to be
+   * called from a listener of one of this system's own events: update() is walking the list then.
+   */
+  function remove(z) {
+    if (!z || !z.alive || list.indexOf(z) < 0) return false;
+    removeFromList(z);
+    releaseRecord(z);
+    return true;
+  }
+
+  /**
+   * A dormant zombie starts to hunt. True when it was dormant. Emits zombie:wake { zombie, hurt },
+   * as a blow that wakes one does (damage(), with hurt true).
+   */
+  function wake(z) {
+    if (!z || !z.alive || !z.dormant) return false;
+    z.dormant = false;
+    z.losT = 0;                 // it looks for its prey with its first thought
+    events.emit('zombie:wake', { zombie: z, hurt: false });
+    return true;
+  }
+
+  /**
+   * A frame of a dormant zombie: it stands. What a blow leaves on it fades as on any other (the
+   * flash, the flinch), its glow keeps its slow pulse and its arms hang; it does not turn, walk,
+   * attack or groan, and draws no random number.
+   */
+  function standDormant(z, dt) {
+    z.animT += dt;
+    fadeFlash(z, dt);
+    z.flinch *= Math.exp(-5 * dt);
+    if (z.groan > 0) z.groan -= dt;
+    z.prevX = z.pos.x;
+    z.prevZ = z.pos.z;
+    z.heat = damp(z.heat, 0, 14, dt);
+    z.pulse += dt * (3 + 34 * z.heat);
+    if (z.pulse > TAU) z.pulse -= TAU;
+    z.aggro = damp(z.aggro, 0.2, 3, dt);
   }
 
   // ===========================================================================================
@@ -3048,6 +3125,9 @@ export function createZombies(ctx) {
     else hitDir.set(-z.fx, 0, -z.fz);
     if (info && info.point) hitPoint.copy(info.point);
     else hitPoint.set(z.pos.x, z.pos.y + z.height * 0.55, z.pos.z);
+    // A blow wakes a dormant zombie, whatever else it does to it.
+    const woken = z.dormant;
+    if (woken) { z.dormant = false; z.losT = 0; }
 
     z.health -= amount;
     if (source === 'bullet') {
@@ -3094,6 +3174,7 @@ export function createZombies(ctx) {
       z.flinch = 0.45;
     }
     events.emit('zombie:hit', { zombie: z, damage: amount, point: hitPoint, dir: hitDir, headshot, killed: false, source });
+    if (woken && z.alive) events.emit('zombie:wake', { zombie: z, hurt: true });
     damageResult.killed = false;
     return damageResult;
   }
@@ -3254,6 +3335,8 @@ export function createZombies(ctx) {
     const n = list.length;
     for (let i = 0; i < n; i++) {
       const z = list[i];
+      // Dormant, a zombie only stands (one that still climbs out of the ground finishes that first).
+      if (z.dormant && z.state !== 'rising') { standDormant(z, dt); continue; }
       think(z, dt);
       if (epoch !== started) {
         if (!z.alive) z.state = 'dead';

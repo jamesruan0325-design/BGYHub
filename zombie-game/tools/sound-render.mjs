@@ -1,0 +1,154 @@
+#!/usr/bin/env node
+// Renders the sounds of the second game, and three of the wave game beside them, offline in
+// headless Chromium through the builders the game itself plays them with (src/audio.js), measures
+// each one, writes it as a WAV with a picture of its spectrum, and checks four things that must
+// hold between them. The page that does the rendering is tools/lib/sound-page.js; how a sound is
+// rendered and what each measure means is told there.
+//
+//   node tools/sound-render.mjs [--out DIR] [--only name,name] [--no-minute] [--json FILE]
+//
+//   --out        where the WAVs and pictures go (default: .shots/sound under the game's folder)
+//   --only       render only these (names as the table prints them); the checks that lack a row are told as not run
+//   --no-minute  leave out the scripted minute (the fourth check is then not run)
+//   --json       the table as data
+//
+// What is printed for every sound: its length, its peak, its loudness, the band its energy lies in.
+//   peak     dBFS, of the sound at the level it reaches the master chain with (its own gain times its bus)
+//   loudest  LUFS: the loudest 400 ms of it, K-weighted as ITU-R BS.1770 weights (momentary loudness, its maximum)
+//   punch    LUFS: the same over 50 ms
+//   level    LUFS, beds only: the K-weighted mean over the steady render
+//   energy   Hz: 5 % of the energy lies below the first number and 5 % above the second; then its centre of gravity
+//
+// The four checks:
+//   1  no cue of the mode peaks above the loudest shot of the six guns
+//   2  no bed is nearer than 12 dB to a pistol shot: the loudest 50 ms of each ("punch"), the bed with the
+//      night's wind in it. A shot is over in a twentieth of a second, so a 400 ms window reads it
+//      some 9 dB low, with the silence that fills the window; 50 ms holds the shot and is the
+//      harder of the two windows on a bed. The 400 ms figures are printed beside it
+//   3  the tide's warning is at least 6 dB above the Dread bed (the loudest 400 ms of each), also heard from behind
+//   4  the full mix of the scripted minute (tools/lib/sound-minute.js), played through the game's own
+//      sound system at full volume, does not clip after the master chain: no sample at full scale
+// Exit code 0 when every check that ran holds.
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { openHarness, realErrors, ROOT } from './lib/browser.mjs';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const args = process.argv.slice(2);
+const opt = { out: path.join(ROOT, '.shots', 'sound'), only: null, minute: true, json: null };
+for (let i = 0; i < args.length; i++) {
+  const a = args[i];
+  if (a === '--out') opt.out = path.resolve(args[++i]);
+  else if (a === '--only') opt.only = String(args[++i]).split(',');
+  else if (a === '--no-minute') opt.minute = false;
+  else if (a === '--json') opt.json = path.resolve(args[++i]);
+  else {
+    console.error('usage: node tools/sound-render.mjs [--out DIR] [--only name,name] [--no-minute] [--json FILE]');
+    process.exit(2);
+  }
+}
+
+const pad = (v, n) => String(v).padStart(n);
+const fixed = (v, d = 1) => (typeof v === 'number' ? v.toFixed(d) : '');
+
+fs.mkdirSync(opt.out, { recursive: true });
+const h = await openHarness(path.join(here, 'lib', 'sound-page.js'), { width: 320, height: 200 });
+const rows = [];
+const minutes = [];
+let failed = 0;
+try {
+  await h.page.waitForFunction(() => window.__sound, null, { timeout: 60000 });
+  const about = await h.page.evaluate(() => window.__sound.about());
+  const list = (await h.page.evaluate(() => window.__sound.list())).filter((item) => !opt.only || opt.only.includes(item.name));
+  console.log(`rendered at ${about.rate} Hz, numbers the mean of ${about.repeats} performances (the peak the highest); files in ${opt.out}`);
+  // The measure itself, read off a tone whose numbers are known.
+  const tone = await h.page.evaluate(() => window.__sound.calibrate());
+  const true_ = Math.abs(tone.peak - tone.expected.peak) <= 0.1 && [tone.level, tone.loud, tone.punch].every((v) => Math.abs(v - tone.expected.level) <= 0.2);
+  if (!true_) failed += 1;
+  console.log(`the measure ${true_ ? 'holds' : 'IS OFF'}: a 997 Hz sine of peak -20 dBFS reads ${fixed(tone.peak, 2)} dBFS, level ${fixed(tone.level, 2)} LUFS, loudest 400 ms ${fixed(tone.loud, 2)}, loudest 50 ms ${fixed(tone.punch, 2)} (the standard: ${tone.expected.level})`);
+  console.log('');
+  console.log(`${'sound'.padEnd(22)}${'of'.padEnd(15)}${pad('length s', 9)}${pad('peak dBFS', 11)}${pad('loudest LUFS', 14)}${pad('punch LUFS', 12)}${pad('level LUFS', 12)}   energy Hz (5 %–95 %, centre)`);
+  for (const item of list) {
+    const row = await h.page.evaluate(([name, files]) => window.__sound.measure(name, files), [item.name, true]);
+    if (row.png) fs.writeFileSync(path.join(opt.out, `${row.name}.png`), Buffer.from(row.png, 'base64'));
+    if (row.wav) fs.writeFileSync(path.join(opt.out, `${row.name}.wav`), Buffer.from(row.wav, 'base64'));
+    row.files = !!row.png;
+    delete row.png;
+    delete row.wav;
+    rows.push(row);
+    console.log(`${row.name.padEnd(22)}${row.of.padEnd(15)}${pad(fixed(row.kind === 'cue' ? row.length : row.seconds, 2), 9)}${pad(fixed(row.peak), 11)}${pad(fixed(row.loud), 14)}${pad(fixed(row.punch), 12)}${pad(row.kind === 'cue' ? '' : fixed(row.level), 12)}   ${row.band.low}–${row.band.high}, ${row.band.centre}${row.files ? '' : '   (measured only)'}`);
+  }
+
+  // What two of the pictures must show, read from the samples.
+  const notice = rows.find((r) => r.role === 'notice');
+  const warning = rows.find((r) => r.role === 'warning');
+  console.log('');
+  if (warning && warning.facts) {
+    const f = warning.facts;
+    console.log(`tide-warning: the low voices' fundamental at ${f.track.map(([t, hz]) => `${t} s ${hz} Hz`).join(', ')}`);
+    console.log(`              ${f.cents} cents in ${f.over} s, which is ${f.wholeRise} cents over the whole rise (a fifth is 702); its last half second is ${f.swell} dB over its first`);
+  }
+  if (notice && notice.facts) {
+    const f = notice.facts;
+    console.log(`notice: the chime's notes are ${f.chime[0]} Hz and then ${f.chime[1]} Hz (asked for: 660 and 528)`);
+    console.log(`        the voice: ${f.bursts} bursts, sounding for ${f.sounding} s of its seconds; its first formant moves between ${f.f1[0]} and ${f.f1[1]} Hz, its second between ${f.f2[0]} and ${f.f2[1]} Hz, and jumps more than 250 Hz from one 20 ms to the next ${f.jumps} times`);
+  }
+
+  if (opt.minute && !opt.only) {
+    console.log('');
+    for (const campaign of [true, false]) {
+      const m = await h.page.evaluate(([c, files]) => window.__sound.minute(c, files), [campaign, true]);
+      if (m.png) fs.writeFileSync(path.join(opt.out, `${m.name}.png`), Buffer.from(m.png, 'base64'));
+      if (m.wav) fs.writeFileSync(path.join(opt.out, `${m.name}.wav`), Buffer.from(m.wav, 'base64'));
+      delete m.png;
+      delete m.wav;
+      minutes.push(m);
+      console.log(`${m.name}: ${m.played} sounds played (${m.cues} cues of the mode, at most ${m.cuePeak} at once; ${m.cuesLeftOut} left out, ${m.cuesGaveWay} gave way), ${m.dropped} dropped, at most ${m.peakVoices} voices`);
+      console.log(`${' '.repeat(m.name.length)}  after the master chain at full volume: peak ${fixed(m.peak, 2)} dBFS (sample ${m.peakSample} at ${m.peakAt} s), ${m.full} samples at full scale, ${m.knee} % of the samples in the soft clip's bend; whole minute ${fixed(m.level)} LUFS, loudest 400 ms ${fixed(m.loud)} LUFS`);
+    }
+  }
+
+  // ---- the four checks ----
+  console.log('');
+  const say = (n, ok, text) => {
+    if (ok === false) failed += 1;
+    console.log(`check ${n}  ${ok === null ? 'NOT RUN' : ok ? 'PASS   ' : 'FAIL   '}  ${text}`);
+  };
+  const guns = rows.filter((r) => r.role === 'gun' || r.role === 'pistol');
+  const cues = rows.filter((r) => r.of === 'the mode' && r.kind === 'cue');
+  const beds = rows.filter((r) => r.kind === 'bed');
+  const pistol = rows.find((r) => r.role === 'pistol');
+  const dread = rows.find((r) => r.role === 'dread');
+  const behind = rows.find((r) => r.role === 'warningBehind');
+
+  if (guns.length === 6 && cues.length > 0) {
+    const gun = guns.reduce((a, b) => (b.peak > a.peak ? b : a));
+    const cue = cues.reduce((a, b) => (b.peak > a.peak ? b : a));
+    say(1, cue.peak <= gun.peak, `the loudest gun peaks at ${fixed(gun.peak)} dBFS (${gun.name}); the highest peak of the ${cues.length} cues is ${fixed(cue.peak)} dBFS (${cue.name}), ${fixed(gun.peak - cue.peak)} dB under it; the pistol peaks at ${fixed(pistol.peak)}`);
+  } else say(1, null, 'needs the six guns and the cues');
+  if (pistol && beds.length > 0) {
+    const bed = beds.reduce((a, b) => (b.punch > a.punch ? b : a));
+    say(2, beds.every((b) => pistol.punch - b.punch >= 12), `a pistol shot's loudest 50 ms is ${fixed(pistol.punch)} LUFS; the loudest bed is ${bed.name} at ${fixed(bed.punch)} LUFS, ${fixed(pistol.punch - bed.punch)} dB under it (${beds.map((b) => `${b.name.replace('bed-', '')} ${fixed(pistol.punch - b.punch)}`).join(', ')})`);
+    console.log(`                  by 400 ms windows the shot reads ${fixed(pistol.loud)} LUFS and the beds are under it by: ${beds.map((b) => `${b.name.replace('bed-', '')} ${fixed(pistol.loud - b.loud)}`).join(', ')}`);
+  } else say(2, null, 'needs the pistol and the beds');
+  if (warning && dread && behind) {
+    say(3, warning.loud - dread.loud >= 6 && behind.loud - dread.loud >= 6, `the warning's loudest 400 ms is ${fixed(warning.loud)} LUFS, ${fixed(warning.loud - dread.loud)} dB over the Dread bed's ${fixed(dread.loud)} (its level: ${fixed(dread.level)}); heard from behind ${fixed(behind.loud)} LUFS, ${fixed(behind.loud - dread.loud)} dB over it`);
+  } else say(3, null, 'needs the warning, the warning from behind and the Dread bed');
+  const mix = minutes.find((m) => m.name === 'minute');
+  if (mix) {
+    const wave = minutes.find((m) => m.name === 'minute-wave-only');
+    say(4, mix.full === 0 && mix.peakSample < 1, `the minute's full mix peaks at ${fixed(mix.peak, 2)} dBFS after the master chain, no sample at full scale; the same minute without the mode's sounds peaks at ${fixed(wave.peak, 2)} dBFS`);
+  } else say(4, null, 'the scripted minute was left out');
+
+  const errors = realErrors(h.errors);
+  if (errors.length) {
+    failed += 1;
+    console.log(`the page logged ${errors.length} errors:`);
+    for (const line of errors.slice(0, 10)) console.log(`  ${line}`);
+  }
+  if (opt.json) fs.writeFileSync(opt.json, JSON.stringify({ about, tone, rows, minutes }, null, 1));
+} finally {
+  await h.close();
+}
+process.exit(failed ? 1 : 0);

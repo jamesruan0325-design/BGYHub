@@ -836,6 +836,8 @@ export function createPickups(ctx) {
 
   function onZombieKilled(e) {
     if (!e) return;
+    // The campaign has no random drops: what lies on its road was put there by the level.
+    if (ctx.game === 'campaign') return;
     const zombie = e.zombie;
     const at = e.position || (zombie && zombie.pos);
     if (!at) return;

@@ -7,12 +7,13 @@ import { loadJSON, saveJSON } from '../src/storage.js';
 import { STRINGS as COMMON } from '../src/lang/common.js';
 import { STRINGS as HUD } from '../src/lang/hud.js';
 import { STRINGS as GAME } from '../src/lang/game.js';
+import { STRINGS as CAMPAIGN } from '../src/lang/campaign.js';
 import { CONFIG } from '../src/config.js';
 import { weaponAmmoShare } from '../src/mathutil.js';
 
 const CJK = /[\u3000-\u303f\u3400-\u9fff\uff00-\uffef]/;
 const HAN = /\p{Script=Han}/u;
-const PARTS = { common: COMMON, hud: HUD, game: GAME };
+const PARTS = { common: COMMON, hud: HUD, game: GAME, campaign: CAMPAIGN };
 const placeholders = (s) => [...s.matchAll(/\{(\w+)\}/g)].map((m) => m[1]).sort();
 // Parameters wide enough for any entry that is a function, whatever it asks for: every one of them
 // 1 in the first sample and 2 in the second, so that an entry which words one thing apart from
@@ -91,6 +92,23 @@ test('every table holds the same keys in both languages, under its own prefix', 
     assert.deepEqual(en, zh, `src/lang/${name}.js: the two languages differ in their keys`);
     for (const key of zh) assert.ok(key.startsWith(`${name}.`), `${key} belongs under "${name}."`);
   }
+});
+
+test('the fourth table, of the second game mode, is merged like the other three', () => {
+  // src/lang/campaign.js is a table of its own (a page built without the mode can leave it out), and
+  // what it holds is answered by t() in both languages like any other entry.
+  const keys = Object.keys(CAMPAIGN.zh);
+  assert.ok(keys.length > 0, 'src/lang/campaign.js holds no entry');
+  const tables = stringTables();
+  for (const key of keys) {
+    assert.equal(tables.zh[key], CAMPAIGN.zh[key], `${key} (zh) is not in the merged table`);
+    assert.equal(tables.en[key], CAMPAIGN.en[key], `${key} (en) is not in the merged table`);
+    assert.equal(hasString(key), true, `${key} is not known to hasString()`);
+  }
+  assert.equal(t('campaign.mode', null, 'zh'), '夜路同行');
+  assert.equal(t('campaign.mode', null, 'en'), 'The Road by Night');
+  assert.equal(t('campaign.chapter.c1', null, 'zh'), '老街');
+  assert.equal(t('campaign.chapter.c1', null, 'en'), 'Old Street');
 });
 
 test('no key is defined in two tables', () => {

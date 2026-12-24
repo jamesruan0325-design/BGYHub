@@ -1,0 +1,172 @@
+// A part of a campaign run (src/campaign/index.js): the shutters (design 2.7).
+//
+// A shelter has a roller shutter with a hand chain inside, beside the opening. A chain is worked
+// for CONFIG.campaign.rules.chainTime (3 s) by the use control or by standing still beside it
+// (src/campaign/use.js), and the shutter is seen to move for as long as the chain is worked.
+//
+//   the shutter of the shelter a chapter starts in   is shut when a chapter begins from its start.
+//       It opens only when the player works its chain. Opening it starts the chapter's clock and
+//       wakes the director, which rests until then (src/campaign/road.js hears 'campaign:door').
+//   the shutter of the shelter at the end of the way  stands open. It closes only from inside:
+//       every living survivor must stand inside the shelter, or the chain refuses and says why.
+//       Closing it finishes the chapter.
+//   any other shutter with a chain                    opens by its chain and stays open.
+//
+// The gate is a door too, but nobody's hand moves it: its event does (src/campaign/events.js).
+// At the start of a run this part only puts it where the run begins, shut.
+//
+// A run that does not begin at the chapter's start (a checkpoint) brings the doors as they stood:
+// enter() reads the stored checkpoint's `doors`, {door id: step}, from the part `checkpoint`
+// (which has entered before this one), or from `payload.resume.doors` when a caller hands the
+// steps in itself. And whatever is stored, a run whose player is outside the first
+// shelter while its shutter has never been worked has that shutter open, the clock running and
+// the director awake: nobody is put on the road in front of a town that sleeps for ever.
+//
+// What leaves this part: 'campaign:door' {id, kind, step, open, resumed?} whenever a shutter has
+// moved (src/events.js), and snapshot(): {steps {id: step}, opened, closed, working}.
+import { CONFIG } from '../config.js';
+
+/** The words on the prompt of a chain, and why a chain refuses (keys of src/lang/campaign.js). */
+const VERB_OPEN = 'campaign.use.open';
+const VERB_CLOSE = 'campaign.use.close';
+const WHY_OUTSIDE = 'campaign.use.outside';
+
+/**
+ * @param {object} ctx   the shared context (events, player)
+ * @param {object} host  the frame of the run; the part 'use' must stand before this one in the list
+ * @returns the part {name: 'doors', build, enter, leave, step, snapshot} and, for other parts
+ *   and tools: `chains(chapter?)`, the chains of a chapter as [{id, role: 'open'|'close', x, z,
+ *   stand {x, z}, zone}] (the chapter being played when none is named)
+ */
+export function createDoors(ctx, host) {
+  const rules = CONFIG.campaign.rules;
+  const events = ctx.events;
+  const player = ctx.player;
+  const byChapter = new Map();        // chapter -> its chains
+  let current = [];                   // the chains of the chapter being played
+  let first = null;                   // the chain of the shutter the chapter starts behind, or null
+  let opened = false;                 // that shutter has gone up in this run (or stood open when it began)
+  let closed = false;                 // the last shutter has come down: the chapter is finished
+  let working = null;                 // id of the shutter whose chain is being worked
+
+  /** True when the whole body of every living survivor is inside the zone. */
+  function allInside(zone) {
+    for (const s of host.squad) {
+      if (s.alive === false) continue;
+      const r = s.radius || player.radius || 0;
+      const p = s.pos;
+      if (p.x < zone.minX + r || p.x > zone.maxX - r || p.z < zone.minZ + r || p.z > zone.maxZ - r) return false;
+    }
+    return true;
+  }
+
+  function moved(door, more) {
+    events.emit('campaign:door', { id: door.id, kind: door.kind, step: door.step, open: door.step > 0, ...more });
+  }
+
+  /** The first shutter is up: the chapter's clock runs and the director hears of it. */
+  function wake(chain, more) {
+    opened = true;
+    if (chain.door.step === 0) host.setDoor(chain.id, chain.door.steps);
+    host.startClock();
+    moved(chain.door, more);
+  }
+
+  function build(chapter) {
+    const level = chapter.level;
+    const use = host.part('use');
+    const route = level.route.filter((p) => !p.optional);
+    const endZone = route.length ? route[route.length - 1].zone : null;
+    const chains = [];
+    for (const id of Object.keys(level.doors)) {
+      const door = level.doors[id];
+      if (door.kind !== 'shutter' || !door.chain) continue;
+      const zone = level.zones.find((z) => z.id === door.chain.zone) || null;
+      const role = zone && zone.id === endZone ? 'close' : 'open';
+      const chain = { id, role, door, zone, x: door.chain.x, z: door.chain.z, stand: door.chain.stand, start: !!zone && zone.id === level.start.zone && role === 'open' };
+      const mine = () => host.chapter === chapter && host.playing;
+      const show = (progress) => {
+        working = progress > 0 ? id : working === id ? null : working;
+        chapter.world.setDoorTravel(id, progress);
+      };
+      chain.thing = role === 'open' ? {
+        id, kind: 'chain', x: chain.x, z: chain.z, time: rules.chainTime, still: true, verb: VERB_OPEN,
+        on: () => mine() && door.step === 0,
+        work: show,
+        done() {
+          working = null;
+          if (chain === first && !opened) { wake(chain); return; }
+          host.setDoor(id, door.steps);
+          moved(door);
+        },
+      } : {
+        id, kind: 'chain', x: chain.x, z: chain.z, time: rules.chainTime, still: true, verb: VERB_CLOSE,
+        on: () => mine() && door.step > 0 && !closed,
+        blocked: () => (zone && allInside(zone) ? null : WHY_OUTSIDE),
+        work: show,
+        done() {
+          working = null;
+          closed = true;
+          host.setDoor(id, 0);
+          moved(door);
+          host.finish();
+        },
+      };
+      if (use) use.offer(chain.thing);
+      chains.push(chain);
+    }
+    byChapter.set(chapter, chains);
+  }
+
+  function enter(chapter, payload) {
+    const level = chapter.level;
+    current = byChapter.get(chapter) || [];
+    first = current.find((c) => c.start) || null;
+    closed = false;
+    working = null;
+    const checkpoint = host.part('checkpoint');
+    const kept = checkpoint && checkpoint.resume ? checkpoint.resume.doors : null;
+    const stored = kept || (payload && payload.resume && typeof payload.resume === 'object' && payload.resume.doors);
+    for (const id of Object.keys(level.doors)) {
+      const door = level.doors[id];
+      const chain = current.find((c) => c.id === id);
+      // From the start: the last shutter stands open for whoever arrives, everything else is shut.
+      let step = chain && chain.role === 'close' ? door.steps : 0;
+      if (stored && Number.isInteger(stored[id])) step = Math.min(door.steps, Math.max(0, stored[id]));
+      host.setDoor(id, step);
+      chapter.world.setDoorTravel(id, 0);
+    }
+    // A chapter with no shutter to leave by is on the road from its first step.
+    opened = false;
+  }
+
+  function leave() {
+    if (working && host.chapter) host.chapter.world.setDoorTravel(working, 0);
+    working = null;
+    current = [];
+    first = null;
+  }
+
+  function step() {
+    if (opened) return;
+    // The road is open without a hand on the chain: a run that begins beyond the shutter, or with
+    // the shutter up, or in a chapter that has none.
+    const level = host.chapter.level;
+    if (!first) { opened = true; host.startClock(); events.emit('campaign:door', { id: null, kind: 'shutter', step: 1, open: true, resumed: true }); return; }
+    if (first.door.step > 0 || host.run.zone !== level.start.zone) wake(first, { resumed: true });
+  }
+
+  function snapshot() {
+    const doors = host.chapter ? host.chapter.level.doors : {};
+    const steps = {};
+    for (const id of Object.keys(doors)) steps[id] = doors[id].step;
+    return { steps, opened, closed, working };
+  }
+
+  function chains(chapter) {
+    const list = chapter ? byChapter.get(chapter) || [] : current;
+    return list.map((c) => ({ id: c.id, role: c.role, x: c.x, z: c.z, stand: c.stand, zone: c.zone ? c.zone.id : null }));
+  }
+
+  return { name: 'doors', build, enter, leave, step, snapshot, chains };
+}
