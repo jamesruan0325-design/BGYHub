@@ -12,6 +12,13 @@
 //   B-13: auto-fire never fires at a sleeping infected, the fire button does, the aim friction stays
 //   B-15: a lamp post hides nobody, to the eye and to the test of a whole body
 //   B-24: a bot that is down makes for no chain and no control box
+//   E-7: the loudspeaker and a thumb. While the hold runs and the loudspeaker plays, its bracket is
+//     44 px or more from every place of the yard and a shot anywhere in it finds the loudspeaker,
+//     behind a wall none does; each gun puts it out in three shots at most,
+//     a cartridge's pellets being one shot; auto-fire takes it when the crosshair is in the
+//     bracket, an infected under the crosshair first; with auto-fire off, the loudspeaker out, no
+//     hold or a gun that cannot fire nothing new happens, and a wave run is asked nothing; the
+//     phone player turns to the bracket once the screen has told it and nothing awake is near
 //   the phone player (botKind 'thumbs'): it writes nothing into the input's state and turns no
 //     view; it plays the whole chapter through the touch layer; every limit of its thumbs holds
 //     over that recorded run, read from the events as they arrived at the layer; the same seed
@@ -27,7 +34,8 @@ import * as THREE from 'three';
 import { CONFIG } from '../src/config.js';
 import { createEvents } from '../src/events.js';
 import { createGames } from '../src/games.js';
-import { mulberry32, clamp } from '../src/mathutil.js';
+import { mulberry32, clamp, rayAABB } from '../src/mathutil.js';
+import { squareOn } from '../src/campaign/targets.js';
 import { checkTouches, checkNotes, OWNER } from '../tools/lib/thumbs-check.mjs';
 
 // ---- a stand-in page ------------------------------------------------------------------------------
@@ -189,6 +197,8 @@ const { createCampaign } = await import('../src/campaign/index.js');
 const { createEyeSight } = await import('../src/campaign/spawns.js');
 const { createBodySight } = await import('../src/campaign/sight.js');
 const { LIMITS, createThumbs } = await import('../src/campaign/bot/thumbs.js');
+const { createSpeaker } = await import('../src/campaign/bot/speaker.js');
+const { ENGAGE_RANGE } = await import('../src/campaign/bot/fight.js');
 const { t, setLanguage, getLanguage, LANGUAGES } = await import('../src/i18n.js');
 
 const STEP = 1 / 60;
@@ -672,6 +682,522 @@ test('B-13: auto-fire never fires at a sleeping infected; the fire button does; 
   }
 });
 
+// ---- E-7: the loudspeaker and a thumb ---------------------------------------------------------------------
+
+const GATE = CONFIG.campaign.events.gate;
+const LEAST = GATE.speaker.touchLeast;
+const BRACKET = { size: CONFIG.campaign.hud.bracketSize, min: CONFIG.campaign.touch.bracket, max: CONFIG.campaign.hud.bracketMax };
+/** Places of the checkpoint's yard with a clear line to the loudspeaker: beside the control box, the hold's four spots, the middle, the far end. */
+const YARD = [[5.5, -229.4], [-6, -229], [6, -229], [0, -224], [-10, -222], [0, -215], [0, -203], [-13, -203], [13, -203]];
+const FAR = [0, -203];
+
+/** Frames of the game with the horde taken away after each: nothing comes between the player and what a test looks at. `keep`: one that stays. */
+function calm(s, frames, keep = null) {
+  for (let i = 0; i < frames; i++) {
+    s.frame();
+    for (const z of [...s.ctx.zombies.list]) if (z !== keep) s.ctx.zombies.remove(z);
+  }
+}
+
+/** A touch page in the yard of the gate, the horde away, the camera as wide as the page; `held`: the gate started, its hold running. */
+function atTheGate(options = {}, held = true) {
+  const s = stage({ god: true, ...options });
+  s.ctx.camera.aspect = VIEW.width / VIEW.height;
+  s.ctx.camera.updateProjectionMatrix();
+  s.start();
+  calm(s, 12);
+  s.put(5.5, -229.4);
+  calm(s, 2);
+  if (held) {
+    assert.equal(s.part('gate').start(), true, 'the gate starts');
+    calm(s, 2);
+    assert.equal(s.campaign.snapshot().gate.hold, true, 'the hold runs');
+  }
+  return s;
+}
+
+/** The loudspeaker's bracket as the screen has it now, worked out here from the camera: {x, y, size, depth}. */
+function bracketNow(s) {
+  return squareOn(s.ctx.camera, VIEW.width / 2, VIEW.height / 2, s.part('gate').mark, BRACKET, { x: 0, y: 0, size: 0, depth: 0 });
+}
+
+/**
+ * Turn the view until the crosshair lies (px, py) CSS pixels right of and under the middle of the
+ * loudspeaker's bracket. The page's auto-fire is off meanwhile, so that laying it fires nothing.
+ */
+function lay(s, px = 0, py = 0) {
+  const p = s.player;
+  const auto = s.ctx.settings.autoFire;
+  s.ctx.settings.autoFire = false;
+  const eye = p.getEyePosition(new THREE.Vector3());
+  const m = s.part('gate').mark;
+  p.yaw = Math.atan2(-(m.x - eye.x), -(m.z - eye.z));
+  p.pitch = Math.atan2(m.y - eye.y, Math.hypot(m.x - eye.x, m.z - eye.z));
+  let sq = null;
+  for (let i = 0; i < 12; i++) {
+    calm(s, 1);
+    sq = bracketNow(s);
+    const perRadian = s.ctx.camera.projectionMatrix.elements[5] * VIEW.height / 2;
+    const ex = sq.x - (VIEW.width / 2 - px);
+    const ey = sq.y - (VIEW.height / 2 - py);
+    if (Math.abs(ex) <= 1 && Math.abs(ey) <= 1 && i > 0) break;
+    p.yaw -= ex / perRadian;        // a turn to the right takes what is seen to the left
+    p.pitch -= ey / perRadian;      // a look down takes it up
+  }
+  s.ctx.settings.autoFire = auto;
+  assert.ok(Math.abs(sq.x - (VIEW.width / 2 - px)) <= 1.5 && Math.abs(sq.y - (VIEW.height / 2 - py)) <= 1.5, `the crosshair lies ${px}, ${py} off the bracket's middle (${sq.x}, ${sq.y})`);
+  return sq;
+}
+
+/** A ray from the camera through the point (x, y) of the screen, CSS pixels: {origin, dir}. */
+function through(s, x, y) {
+  const camera = s.ctx.camera;
+  camera.updateMatrixWorld();
+  const origin = camera.position.clone();
+  const dir = new THREE.Vector3(x / (VIEW.width / 2) - 1, 1 - y / (VIEW.height / 2), 0.5).unproject(camera).sub(origin).normalize();
+  return { origin, dir };
+}
+
+/** The gun's own line now: {origin, dir}. */
+const lineOfFire = (s) => ({ origin: s.player.getEyePosition(new THREE.Vector3()), dir: s.player.getAimDirection(new THREE.Vector3()) });
+/** Does that line meet the loudspeaker's own box (and not only its bracket)? */
+const meetsBox = (s, ray) => rayAABB(ray.origin.x, ray.origin.y, ray.origin.z, ray.dir.x, ray.dir.y, ray.dir.z, s.part('gate').speaker.box, 300, { x: 0, y: 0, z: 0 }) >= 0;
+const shotsOf = (s) => s.of('weapon:fire').length;
+const firePresses = (s) => s.touches.filter((e) => e[1] === 'touchstart' && e[2] === 'fire').length;
+/** One press of the fire button, a tenth of a second long, and a moment after it; returns the shots it gave. */
+function press(s, keep = null) {
+  const before = shotsOf(s);
+  s.finger.press(8, ...s.centre('fire'));
+  calm(s, 6, keep);
+  s.finger.lift(8);
+  calm(s, 14, keep);
+  return shotsOf(s) - before;
+}
+/** What each shot took from the loudspeaker, in the order of the shots: the events between two shots, added up. */
+function takenByShot(s, from = 0) {
+  const shots = [];
+  let sum = 0;
+  for (const h of s.heard.slice(from)) {
+    if (h.name === 'campaign:speaker') sum += h.e.amount;
+    else if (h.name === 'weapon:fire') { shots.push(sum); sum = 0; }
+  }
+  return shots;
+}
+
+test('E-7: on a touch page in the hold the loudspeaker\'s bracket is 44 px or more from every place of the yard, and a ray finds the loudspeaker anywhere in it and nowhere beside it', () => {
+  const s = atTheGate();
+  const gate = s.part('gate');
+  const speaker = gate.speaker;
+  const sizes = [];
+  let boxInside = 0;
+  for (const [x, z] of YARD) {
+    s.put(x, z);
+    const drawn = lay(s);
+    // The gate part's own square is the one worked out from the camera, and the snapshot says the bracket is the target.
+    const own = { x: 0, y: 0, size: 0, depth: 0 };
+    assert.equal(gate.square(own), true);
+    assert.deepEqual(own, drawn, `at ${x}, ${z}`);
+    assert.deepEqual([gate.wide, s.campaign.snapshot().gate.speaker.wide], [true, true]);
+    assert.ok(own.size >= 44 && own.size <= 64 && own.size % 2 === 0, `${own.size} px at ${x}, ${z}`);
+    sizes.push(own.size);
+    // The line is clear from here: nothing of the world is nearer than the loudspeaker along the crosshair.
+    const mid = through(s, own.x, own.y);
+    const found = s.ctx.barrels.raycast(mid.origin, mid.dir, 100);
+    assert.equal(found && found.barrel, speaker, `the middle of the bracket, from ${x}, ${z}`);
+    const far = found.dist;
+    const wall = s.ctx.world.raycast(mid.origin, mid.dir, far);
+    assert.ok(!wall || wall.dist >= far, `a clear line from ${x}, ${z}`);
+    // Half a pixel inside each edge and each corner: the loudspeaker. Half a pixel outside: nothing, but where its own box reaches.
+    const half = own.size / 2;
+    let outsideHits = 0;
+    for (const [sx, sy] of [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [-1, -1], [1, -1], [-1, 1]]) {
+      const inside = through(s, own.x + sx * (half - 0.5), own.y + sy * (half - 0.5));
+      const hit = s.ctx.barrels.raycast(inside.origin, inside.dir, 100);
+      assert.equal(hit && hit.barrel, speaker, `${sx}, ${sy} inside the bracket from ${x}, ${z}`);
+      const outside = through(s, own.x + sx * (half + 0.5), own.y + sy * (half + 0.5));
+      const beside = s.ctx.barrels.raycast(outside.origin, outside.dir, 100);
+      if (meetsBox(s, outside)) { outsideHits += 1; assert.equal(beside && beside.barrel, speaker, 'the horns themselves take a shot as ever'); }
+      else assert.equal(beside, null, `${sx}, ${sy} outside the bracket from ${x}, ${z}`);
+    }
+    if (outsideHits === 0) boxInside += 1;
+    // The gun's own range decides as ever: a shot that does not reach so far finds nothing.
+    assert.equal(s.ctx.barrels.raycast(mid.origin, mid.dir, far - 0.5 > 0 ? Math.min(far - 0.5, 3) : 0), null);
+  }
+  assert.equal(sizes[0], 64, 'beside the control box it is as large as it gets');
+  assert.ok(sizes.filter((n) => n === 44).length >= 5, `from most of the yard it is the least, 44 px: ${sizes}`);
+  assert.ok(boxInside >= 5, `and the box lies inside it there: ${boxInside} places`);
+});
+
+test('E-7: a shot fired inside the bracket takes a third of the loudspeaker or more, one fired beside it nothing; behind a wall the bracket takes no shot, and no leaf of the gate lies on the line', () => {
+  const s = atTheGate();
+  const gate = s.part('gate');
+  const speaker = gate.speaker;
+  s.ctx.settings.autoFire = false;
+  // From the far end of the yard, the crosshair in a corner of the bracket where the horns are not.
+  s.put(...FAR);
+  const sq = lay(s, -15, -14);
+  assert.equal(sq.size, 44);
+  assert.equal(meetsBox(s, lineOfFire(s)), false, 'the gun points beside the loudspeaker\'s own box');
+  assert.equal(press(s), 1);
+  const first = s.of('campaign:speaker');
+  assert.equal(first.length, 1);
+  assert.ok(first[0].amount >= LEAST && first[0].state === 'hit' && speaker.health === 60 - first[0].amount, JSON.stringify(first[0]));
+  // Six pixels beside the bracket: the shot goes by.
+  lay(s, -(sq.size / 2 + 6), 0);
+  assert.equal(press(s), 1);
+  lay(s, 0, sq.size / 2 + 6);
+  assert.equal(press(s), 1);
+  assert.equal(s.of('campaign:speaker').length, 1, 'two shots beside the bracket found nothing');
+
+  // In the walled yard to the west a wall stands between: the bracket is on the screen, and the shot stops at the wall.
+  s.put(-25, -202);
+  lay(s);
+  const line = lineOfFire(s);
+  const found = s.ctx.barrels.raycast(line.origin, line.dir, 100);
+  const wall = s.ctx.world.raycast(line.origin, line.dir, 100);
+  assert.ok(found && found.barrel === speaker && wall && wall.dist < found.dist, 'a wall is nearer than the loudspeaker along the crosshair');
+  assert.equal(press(s), 1);
+  assert.equal(s.of('campaign:speaker').length, 1, 'the wall took the shot');
+  // And auto-fire does not fire at it there.
+  s.ctx.settings.autoFire = true;
+  const before = shotsOf(s);
+  calm(s, 60);
+  assert.equal(shotsOf(s), before, 'auto-fire holds no trigger at a loudspeaker behind a wall');
+  assert.equal(gate.sight(line.origin, line.dir) > 0, true, 'the gate part answers; the wall is the input layer\'s to find');
+
+  // The leaves of the gate are posts and bars: they stop a body and no bullet (src/campaign/level.js), at an
+  // infected and at the loudspeaker alike. From inside the yard none lies on a line to the loudspeaker anyway:
+  // they are 1.8 m high and stand at the yard's far edge, and it hangs 5.5 m up on the near side of them.
+  const leaves = s.campaign.chapter.level.doors.gate.colliders;
+  assert.ok(leaves.length === 2 && leaves.every((c) => c.active && c.solid && c.bullets === false && c.maxY === 1.8));
+  const m = gate.mark;
+  for (const [x, z] of YARD) {
+    const eye = new THREE.Vector3(x, CONFIG.campaign.rules.downEye, z);        // the lowest eye there is: on the ground
+    const to = new THREE.Vector3(m.x - eye.x, m.y - eye.y, m.z - eye.z);
+    const far = to.length();
+    to.normalize();
+    for (const c of leaves) {
+      assert.equal(rayAABB(eye.x, eye.y, eye.z, to.x, to.y, to.z, c, far, { x: 0, y: 0, z: 0 }), -1, `no leaf between ${x}, ${z} and the loudspeaker`);
+    }
+  }
+});
+
+test('E-7: each gun puts the loudspeaker out in three shots at most, beside the control box and from the far end of the yard; the pellets of one cartridge are one shot', () => {
+  const table = [];
+  for (const id of ['pistol', 'shotgun', 'smg', 'rifle', 'sniper']) {
+    for (const [where, x, z] of [['box', YARD[0][0], YARD[0][1]], ['far', ...FAR]]) {
+      const s = atTheGate();
+      const speaker = s.part('gate').speaker;
+      if (id !== 'pistol') assert.equal(s.weapons.unlock(id), true);
+      assert.equal(s.weapons.current.id, id);
+      // What the gun's pellets give by themselves, as the guns hand it to the chapter's drum set.
+      const raw = [];
+      const set = s.ctx.barrels;
+      const damage = set.damage;
+      set.damage = (thing, amount) => { if (thing === speaker) raw.push(amount); damage(thing, amount); };
+      s.put(x, z);
+      calm(s, 40);                              // the gun is up
+      const from = s.heard.length;
+      for (let i = 0; i < 40 && speaker.alive; i++) {
+        lay(s);                                 // the crosshair on the bracket's middle again, as a thumb keeps it
+        s.ctx.settings.autoFire = true;
+        for (let f = 0; f < 30 && speaker.alive; f++) calm(s, 1);
+      }
+      assert.equal(speaker.alive, false, `${id} from ${where}: the loudspeaker is out`);
+      const taken = takenByShot(s, from);
+      const found = taken.filter((n) => n > 0);
+      assert.ok(found.length >= 1 && found.length <= 3, `${id} from ${where}: ${found.length} shots found it: ${taken}`);
+      // Every shot that found it took the least or more (the last one what it had to).
+      found.forEach((n) => assert.ok(n >= LEAST, `${id} from ${where}: a shot took ${n}`));
+      assert.equal(firePresses(s), 0, 'auto-fire did it: no thumb on the fire button');
+      assert.equal(s.of('campaign:speaker').pop().state, 'out');
+      table.push([id, where, found.length, found.map((n) => +n.toFixed(1)), raw.length]);
+      if (id === 'shotgun' && where === 'far') {
+        // 26 m off its pellets are weak, and several of one cartridge find the bracket: together they are one
+        // shot, which takes what they give together or the least, never the least for each.
+        const pellets = CONFIG.weapons.shotgun.pellets;
+        const sum = (list) => list.reduce((x, y) => x + y, 0);
+        assert.ok(raw.length > pellets && raw.length <= 2 * pellets && found.length === 2, `${raw.length} pellets in ${found.length} cartridges`);
+        assert.ok(Math.max(...raw) < LEAST / 4, `each pellet gives ${Math.max(...raw).toFixed(2)} there`);
+        // The first cartridge: all its pellets together, which is more than the least and far less than the least for each.
+        assert.ok(Math.abs(found[0] - sum(raw.slice(0, pellets))) < 1e-6 && found[0] > LEAST && found[0] < 2 * LEAST, `the first cartridge took ${found[0]}`);
+        assert.ok(Math.abs(sum(found) - sum(raw)) < 1e-6, 'the two cartridges took what their pellets gave together');
+      }
+      if (id === 'smg' && where === 'far') assert.deepEqual(found, [LEAST, LEAST, LEAST], 'three weak rounds: a third each');
+    }
+  }
+  // The pistol's 40 and the rifle's 30 need two, the sniper one, wherever they stand.
+  if (process.env.E7_TABLE) console.log(JSON.stringify(table));
+  const shots = Object.fromEntries(table.map((r) => [`${r[0]} ${r[1]}`, r[2]]));
+  assert.deepEqual([shots['pistol box'], shots['rifle box'], shots['sniper box'], shots['sniper far']], [2, 2, 1, 1], JSON.stringify(table));
+});
+
+test('E-7: auto-fire fires while the crosshair is in the bracket and the line is clear, with no thumb on the fire button; an infected under the crosshair goes first', () => {
+  const s = atTheGate();
+  const gate = s.part('gate');
+  const speaker = gate.speaker;
+  // From the hold's western spot, 15 m off: the crosshair in the bracket and beside the horns' own box.
+  s.put(-6, -229);
+  const sq = lay(s, -16, 12);
+  assert.equal(meetsBox(s, lineOfFire(s)), false);
+  assert.equal(shotsOf(s), 0, 'nothing was fired while it was laid there');
+  calm(s, 20);
+  assert.ok(shotsOf(s) >= 1, 'the gun fired by itself');
+  assert.ok(s.of('campaign:speaker').length >= 1 && speaker.health <= 60 - LEAST, `the loudspeaker has ${speaker.health}`);
+  assert.equal(firePresses(s), 0);
+  // Outside the bracket: not a shot.
+  speaker.reset();
+  lay(s, -(sq.size / 2 + 8), 0);
+  let before = shotsOf(s);
+  calm(s, 60);
+  assert.equal(shotsOf(s), before, 'a second with the crosshair beside the bracket');
+  assert.equal(speaker.health, 60);
+
+  // An infected under the crosshair goes first. From the far end the view rises little: a brute two metres
+  // ahead stands in the lower part of the bracket, and the crosshair on its chest is inside the bracket.
+  s.put(...FAR);
+  lay(s, 0, 17);
+  const line = lineOfFire(s);
+  assert.equal(gate.sight(line.origin, line.dir) > 0, true, 'the crosshair is in the bracket');
+  const flat = Math.hypot(line.dir.x, line.dir.z);
+  const brute = s.ctx.zombies.spawn('brute', FAR[0] + (line.dir.x / flat) * 2.4, FAR[1] + (line.dir.z / flat) * 2.4, null, { rise: false, dormant: true });
+  assert.ok(brute && brute.dormant === true);
+  calm(s, 1, brute);
+  const onIt = s.ctx.zombies.raycast(line.origin, line.dir, 30);
+  assert.ok(onIt && onIt.zombie === brute, 'the brute is under the crosshair');
+  // Asleep, it is the thumb's to shoot or to leave (B-13): the loudspeaker behind it changes nothing of that.
+  before = shotsOf(s);
+  calm(s, 60, brute);
+  assert.deepEqual([shotsOf(s) - before, speaker.health, brute.dormant], [0, 60, true], 'a second with the crosshair on a sleeper inside the bracket: not a shot');
+  // Awake, the gun fires by itself, at it: the shots find the infected and not the loudspeaker.
+  brute.dormant = false;
+  const from = s.heard.length;
+  for (let f = 0; f < 60 && shotsOf(s) - before < 2; f++) calm(s, 1, brute);
+  const fired = s.heard.slice(from).filter((h) => h.name === 'weapon:fire');
+  assert.ok(fired.length >= 1 && fired[0].e.hitZombie === true, 'the first shot hit the infected');
+  assert.equal(speaker.health, 60, 'and the loudspeaker took nothing');
+  assert.equal(firePresses(s), 0);
+});
+
+test('E-7: nothing new happens with auto-fire off, before the hold, with the loudspeaker out, after the hold, or with a gun that cannot fire; a wave run is asked nothing', () => {
+  // Auto-fire off: the crosshair in the bracket fires nothing; the thumb's own shot finds the bracket all the same.
+  let s = atTheGate();
+  let speaker = s.part('gate').speaker;
+  s.put(-6, -229);
+  s.ctx.settings.autoFire = false;
+  lay(s, -16, 12);
+  calm(s, 60);
+  assert.deepEqual([shotsOf(s), speaker.health], [0, 60], 'auto-fire off');
+  assert.equal(press(s), 1);
+  assert.equal(speaker.health, 60 - Math.max(LEAST, CONFIG.weapons.pistol.damage), 'the fire button\'s shot found it');
+
+  // The loudspeaker out: its place takes no shot and holds no trigger.
+  s.ctx.settings.autoFire = true;
+  s.ctx.barrels.damage(speaker, 500);
+  assert.deepEqual([speaker.alive, s.part('gate').wide, s.campaign.snapshot().gate.speaker.wide], [false, false, false]);
+  let before = shotsOf(s);
+  lay(s, 0, 0);
+  calm(s, 60);
+  assert.equal(shotsOf(s), before, 'out: not a shot');
+  let line = lineOfFire(s);
+  assert.deepEqual([s.ctx.barrels.raycast(line.origin, line.dir, 100), s.part('gate').sight(line.origin, line.dir)], [null, -1]);
+
+  // Before the hold: the gate not started, the loudspeaker is its box, as on a mouse page.
+  s = atTheGate({}, false);
+  speaker = s.part('gate').speaker;
+  s.put(-6, -229);
+  lay(s, -16, 12);
+  assert.deepEqual([s.campaign.snapshot().gate.state, s.part('gate').wide, s.campaign.snapshot().gate.speaker.wide], ['idle', false, false]);
+  calm(s, 60);
+  assert.equal(shotsOf(s), 0, 'before the hold: not a shot');
+  line = lineOfFire(s);
+  assert.equal(s.ctx.barrels.raycast(line.origin, line.dir, 100), null, 'a shot beside the box finds nothing');
+  assert.equal(s.part('gate').sight(line.origin, line.dir), -1);
+  // On the box itself a shot takes what the gun gives, however little, and three weak ones do not put it out.
+  lay(s, 0, 0);
+  line = lineOfFire(s);
+  const onBox = s.ctx.barrels.raycast(line.origin, line.dir, 100);
+  assert.equal(onBox && onBox.barrel, speaker);
+  for (let i = 0; i < 3; i++) { s.ctx.barrels.damage(speaker, 1); s.events.emit('weapon:fire', { weaponId: 'pistol', hitZombie: false }); }
+  assert.equal(speaker.health, 57, 'no least outside the hold');
+  assert.equal(shotsOf(s), 3, 'the three the test sent, and none of the gun\'s own');
+
+  // After the hold: the gate held to its end, the loudspeaker still playing.
+  s = atTheGate();
+  speaker = s.part('gate').speaker;
+  s.put(0, -224);
+  s.ctx.settings.autoFire = false;
+  for (let f = 0; f < 70 * 60 && s.campaign.snapshot().gate.hold; f++) calm(s, 1);
+  assert.deepEqual([s.campaign.snapshot().gate.hold, speaker.alive, s.part('gate').wide], [false, true, false], 'the hold is over');
+  s.ctx.settings.autoFire = true;
+  s.put(-6, -229);
+  lay(s, -16, 12);
+  before = shotsOf(s);
+  calm(s, 60);
+  assert.equal(shotsOf(s), before, 'after the hold: not a shot');
+  line = lineOfFire(s);
+  assert.equal(s.ctx.barrels.raycast(line.origin, line.dir, 100), null);
+
+  // A gun that cannot fire. Down, the pistol is the gun; with its magazine empty the held trigger loads it, as it
+  // does at an infected, and no shot leaves it meanwhile. A gun that throws a shell is never fired at the bracket.
+  s = atTheGate({ god: false });
+  speaker = s.part('gate').speaker;
+  s.put(0, -224);
+  s.fell();
+  assert.equal(s.player.downed, true);
+  calm(s, 30);
+  assert.equal(s.weapons.current.id, 'pistol');
+  lay(s, 0, 0);
+  s.weapons.current.mag = 0;
+  before = shotsOf(s);
+  calm(s, 30);
+  assert.deepEqual([shotsOf(s) - before, speaker.health], [0, 60], 'down with an empty gun: not a shot');
+  // Loaded again it fires, as the page's auto-fire does for whoever is on the ground.
+  for (let f = 0; f < 240 && shotsOf(s) === before; f++) calm(s, 1);
+  assert.ok(shotsOf(s) > before && speaker.health < 60, 'loaded, the pistol fires from the ground');
+
+  s = atTheGate();
+  speaker = s.part('gate').speaker;
+  assert.equal(s.weapons.unlock('launcher'), true);
+  s.put(-6, -229);
+  calm(s, 40);
+  lay(s, 0, 0);
+  calm(s, 60);
+  assert.deepEqual([shotsOf(s), speaker.health], [0, 60], 'a shell is not thrown at it');
+
+  // A wave run: the input layer was told to ask nothing when the run was left, and a page that never played
+  // the journey was never told anything.
+  const told = [];
+  const real = s.input.autoFireAt;
+  s.input.autoFireAt = (find) => { told.push(find); real(find); };
+  s.toWave();
+  assert.deepEqual(told, [null], 'leaving the run takes the question away');
+  s.start();
+  assert.equal(typeof told[1], 'function', 'a run hands it over again');
+  s.toWave();
+  assert.deepEqual(told.slice(2), [null]);
+  const fresh = stage();
+  const heardOf = [];
+  const realFresh = fresh.input.autoFireAt;
+  fresh.input.autoFireAt = (find) => { heardOf.push(find); realFresh(find); };
+  fresh.toWave();
+  fresh.run(0.5);
+  assert.deepEqual(heardOf, [], 'a page that plays waves and never the journey: the layer is told nothing');
+});
+
+test('E-7: the phone player turns to the bracket only when the line about the loudspeaker has been shown and nothing awake is within its fighting distance', () => {
+  const s = atTheGate();
+  const gate = s.part('gate');
+  s.put(0, -224);
+  calm(s, 2);
+  // The habit by itself, with a body that only says what was asked of it.
+  const asked = [];
+  const me = {
+    kind: 'thumbs', time: 0, awake: [], eye: s.player.getEyePosition(new THREE.Vector3()),
+    rand: () => 0.5, aimError: (own) => own,
+    turn: (yaw, pitch, dt, mark) => { asked.push(['turn', mark]); return 0; },
+    onMark: () => false, pull: () => false,
+  };
+  const habit = createSpeaker(s.ctx, me);
+  const coach = s.part('coach');
+  const snapshot = coach.snapshot;
+  let taught = [];
+  coach.snapshot = () => ({ ...snapshot(), taught });
+  const steps = (seconds) => { let took = 0; for (let i = Math.round(seconds / STEP); i > 0; i--) { me.time += STEP; if (habit.step(STEP)) took += 1; } return took; };
+  try {
+    habit.reset();
+    me.time = 5;                                   // well into the run
+    assert.equal(steps(3), 0, 'not told: it leaves the loudspeaker alone');
+    taught = ['speaker'];
+    assert.equal(steps(0.5), 0, 'just told: it reads first');
+    assert.equal(steps(0.9), 0);
+    assert.ok(steps(1) > 0, 'a second and a half after the line came up it turns to it');
+    assert.deepEqual(asked[0], ['turn', gate.speaker]);
+    // Something awake within the fighting distance: the fight comes first. Beyond it: the loudspeaker.
+    me.awake = [{ d: ENGAGE_RANGE - 0.5 }];
+    assert.equal(steps(0.5), 0);
+    me.awake = [{ d: ENGAGE_RANGE + 0.5 }];
+    assert.equal(steps(0.5), 30);
+    me.awake = [];
+    // An empty magazine, the ground, a wall between: not now.
+    const slot = s.weapons.current;
+    const mag = slot.mag;
+    slot.mag = 0;
+    assert.equal(steps(0.2), 0);
+    slot.mag = mag;
+    s.player.downed = true;
+    assert.equal(steps(0.2), 0, 'on the ground');
+    s.player.downed = false;
+    me.eye = new THREE.Vector3(-25, 1.66, -202);
+    assert.equal(steps(0.2), 0, 'behind the yard\'s wall');
+    me.eye = s.player.getEyePosition(new THREE.Vector3());
+    assert.equal(steps(0.2), 12);
+    // The loudspeaker out, or no hold: nothing.
+    s.ctx.barrels.damage(gate.speaker, 500);
+    assert.equal(steps(0.2), 0, 'out');
+    // A save that knew the line when the run began: no reading time.
+    gate.speaker.reset();
+    habit.reset();
+    me.time = 0;
+    assert.ok(steps(0.1) > 0, 'known from the save: from the first step');
+    // The other bots' habit is the switch, 0 as shipped: they never turn to it.
+    assert.equal(CONFIG.campaign.bot.speaker, 0);
+    me.kind = 'shooter';
+    assert.equal(steps(1), 0);
+  } finally { coach.snapshot = snapshot; }
+});
+
+test('E-7: the phone player in the hold: told, it drags the crosshair into the bracket and auto-fire shoots the loudspeaker out, no thumb on the fire button and no limit broken', () => {
+  const s = atTheGate({ seed: 4 });
+  const gate = s.part('gate');
+  const speaker = gate.speaker;
+  s.put(0, -224);
+  // The line has been said before this run (the save's): the bot knows it from its first step.
+  const coach = s.part('coach');
+  const snapshot = coach.snapshot;
+  coach.snapshot = () => { const snap = snapshot(); return { ...snap, taught: [...new Set([...snap.taught, 'speaker'])] }; };
+  try {
+    const from = s.heard.length;
+    const touchesFrom = s.touches.length;
+    const habits = new Set();
+    let frames = 0;
+    for (; frames < 20 * 60 && speaker.alive; frames++) {
+      s.play('thumbs', STEP);
+      habits.add(s.campaign.botStats.habit);
+      for (const z of [...s.ctx.zombies.list]) s.ctx.zombies.remove(z);
+    }
+    assert.equal(speaker.alive, false, `the loudspeaker is out after ${(frames * STEP).toFixed(1)} s; habits ${[...habits].join(', ')}`);
+    assert.ok(habits.has('speaker'));
+    const taken = takenByShot(s, from).filter((n) => n > 0);
+    assert.ok(taken.length <= 3, `${taken.length} shots found it: ${taken}`);
+    assert.deepEqual(s.of('campaign:speaker').pop().state, 'out');
+    const mine = s.touches.slice(touchesFrom);
+    assert.equal(mine.filter((e) => e[1] === 'touchstart' && e[2] === 'fire').length, 0, 'the thumb never went to the fire button');
+    assert.ok(mine.filter((e) => e[1] === 'touchstart' && e[2] === 'look').length >= 1, 'it dragged the view');
+    assert.equal(s.wrote, 0, 'it wrote nothing into the input and turned no view itself');
+    assert.deepEqual(checkTouches(s.touches, STEP).breaches, []);
+    // 15 s came off the gate's time.
+    assert.equal(s.campaign.snapshot().gate.saved, GATE.speaker.saves);
+  } finally { coach.snapshot = snapshot; }
+
+  // With auto-fire off in the page's settings the thumb does it: it presses the fire button, inside its limits.
+  const t = atTheGate({ seed: 4 });
+  t.ctx.settings.autoFire = false;
+  t.put(0, -224);
+  const coachT = t.part('coach');
+  const snapT = coachT.snapshot;
+  coachT.snapshot = () => { const snap = snapT(); return { ...snap, taught: [...new Set([...snap.taught, 'speaker'])] }; };
+  try {
+    for (let f = 0; f < 20 * 60 && t.part('gate').speaker.alive; f++) {
+      t.play('thumbs', STEP);
+      for (const z of [...t.ctx.zombies.list]) t.ctx.zombies.remove(z);
+    }
+    assert.equal(t.part('gate').speaker.alive, false, 'auto-fire off: the thumb shot it out');
+    assert.ok(firePresses(t) >= 1 && firePresses(t) <= 3, `${firePresses(t)} presses of the fire button`);
+    assert.deepEqual(checkTouches(t.touches, STEP).breaches, []);
+  } finally { coachT.snapshot = snapT; }
+});
+
 // ---- B-15: a lamp post hides nobody ---------------------------------------------------------------------
 
 test('B-15: a collider tagged lamp hides nobody, to the eye and to the test of a whole body; the same box untagged hides', () => {
@@ -902,7 +1428,11 @@ test('thumbs: hurt and carrying a box it holds MED for three seconds, standing a
   s.part('survivor').takeBox();
   s.player.damage(70, null, 'acid');
   s.play('thumbs', R.box.time + 1.5);
-  assert.deepEqual([s.part('survivor').boxes, s.player.health], [0, 90], 'the box was used standing');
+  // The box it carried is used; the room's own box, on its table, may be in the pouch by now (the first
+  // view looks at the tables, and the first objective tells of what lies there).
+  const used = s.of('campaign:heal').filter((e) => e.phase === 'done');
+  assert.deepEqual([used.length, used[0] && used[0].stood, s.player.health], [1, false, 90], 'the box was used standing');
+  assert.equal(s.part('survivor').boxes, s.of('campaign:take').filter((e) => e.kind === 'box').length, 'and none is left of it');
   const held = s.touches.filter((e) => e[2] === 'med');
   assert.deepEqual(held.map((e) => e[1]), ['touchstart', 'touchend']);
   assert.ok(held[1][0] - held[0][0] >= R.box.time - 0.05, `MED was held ${(held[1][0] - held[0][0]).toFixed(2)} s`);

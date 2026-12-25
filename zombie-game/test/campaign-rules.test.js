@@ -16,6 +16,7 @@ import { createGames } from '../src/games.js';
 import { createZombies } from '../src/zombies.js';
 import { createPlayer } from '../src/player.js';
 import { mulberry32 } from '../src/mathutil.js';
+import { STRINGS } from '../src/lang/campaign.js';
 
 // The arena's kit, the drums and the view-models paint textures on a canvas: in Node one that takes every call.
 const paint = new Proxy({}, { get: (o, k) => (k in o ? o[k] : () => paint), set: (o, k, v) => { o[k] = v; return true; } });
@@ -127,6 +128,21 @@ function stage(options = {}) {
 
 /** The level's item spots and what a run laid on them, for a walk over one. */
 const lyingOf = (s, kind) => s.part('items').lying.filter((t) => t.kind === kind);
+
+/**
+ * Stored guns as a start beyond the chapter's start gives them (owner's decision E-4), worked
+ * out here from the guns' own numbers: every magazine full, and in reserve what was stored and
+ * at least one magazine's worth, never more than the gun holds; an endless reserve is endless.
+ */
+const loaded = (weapons) => ({
+  ...weapons,
+  guns: weapons.guns.map((g) => ({
+    id: g.id, mag: W[g.id].magSize,
+    reserve: g.reserve === null ? null : Math.max(g.reserve, Math.min(W[g.id].reserveMax, R.resumeAmmo.magazines * W[g.id].magSize)),
+  })),
+});
+/** The guns of a stage in the form they are stored in. */
+const gunsOf = (s) => JSON.parse(JSON.stringify(s.weapons.snapshot()));
 
 // ---- health ------------------------------------------------------------------------------------------
 
@@ -338,7 +354,7 @@ test('items: a gun on each weapon spot, the sure things where the level says, lu
     const draws = s.part('road').draws;
     const lying = s.part('items').lying;
     assert.deepEqual(lyingOf(s, 'gun').map((t) => t.gun), draws.guns);
-    assert.ok(['shotgun', 'smg'].includes(draws.guns[0]), 'the first shelter\'s table');
+    assert.equal(draws.guns[0], 'smg', 'the first shelter\'s table: the sub-machine gun for a player alone');
     assert.deepEqual(draws.guns.slice(1), ['rifle', 'sniper'], 'the market and the checkpoint');
     guns.add(draws.guns[0]);
     level.spots.item.forEach((spot, k) => {
@@ -352,7 +368,7 @@ test('items: a gun on each weapon spot, the sure things where the level says, lu
     assert.ok(onTable.length >= 4 && onTable.every((t) => t.y === 0.76));
     assert.equal(s.of('campaign:lay').length, lying.length);
   }
-  assert.deepEqual([...guns].sort(), ['shotgun', 'smg'], 'eight runs draw both');
+  assert.deepEqual([...guns], ['smg'], 'eight runs alone, one gun');
   assert.ok(lucky > 0 && lucky < 8 * 4, `luck spots filled in some runs and not in others: ${lucky} of 32`);
 });
 
@@ -567,7 +583,10 @@ test('checkpoint: a start is written to storage at once, under the campaign\'s k
   assert.deepEqual(save.checkpoint.draws, JSON.parse(JSON.stringify({ ...s.part('road').draws, items: s.part('items').laid })));
   assert.deepEqual(save.checkpoint.weapons, { current: 'pistol', grenades: CONFIG.grenade.start, guns: [{ id: 'pistol', mag: W.pistol.magSize, reserve: null }] });
   assert.deepEqual(save.checkpoint.survivors, [{ id: 'human', health: 100, downs: 0, boxes: 0, dead: false }]);
-  assert.deepEqual(s.campaign.stored(), { chapter: 'c1', id: 'start', zh: '红星汽修', en: 'Red Star Auto', beyond: false, time: 0, downs: 0, retries: 0, health: 100, floor: 60 });
+  assert.deepEqual(s.campaign.stored(), {
+    chapter: 'c1', id: 'start', zh: '红星汽修', en: 'Red Star Auto', beyond: false, time: 0, downs: 0, retries: 0, health: 100, floor: 60,
+    guns: [{ id: 'pistol', mag: W.pistol.magSize, reserve: null }],
+  });
   assert.deepEqual(s.of('campaign:checkpoint').map((e) => [e.id, e.how, e.stored]), [['start', 'start', true]]);
   assert.deepEqual([...storage.touched].sort(), [KEY]);
   assert.equal(storage.data.get('zombie-night:best'), BEST);
@@ -603,7 +622,10 @@ test('checkpoint: the market\'s north door is written when the player has passed
   assert.deepEqual(cp.taken, s.part('items').taken.slice().sort((a, b) => a - b));
   assert.equal(Object.keys(cp.doors).length, Object.keys(level.doors).length);
   assert.ok(cp.survivors[0].health < R.resumeHealth, `hurt on the way: ${cp.survivors[0].health}`);
-  assert.deepEqual(s.campaign.stored(), { chapter: 'c1', id: 'market', zh: '农贸市场北门', en: 'Market north door', beyond: true, time: cp.time, downs: 0, retries: 0, health: 60, floor: 60 });
+  assert.deepEqual(s.campaign.stored(), {
+    chapter: 'c1', id: 'market', zh: '农贸市场北门', en: 'Market north door', beyond: true, time: cp.time, downs: 0, retries: 0, health: 60, floor: 60,
+    guns: loaded(cp.weapons).guns,
+  });
   const draws = JSON.parse(JSON.stringify(s.part('road').draws));
   const lyingThen = s.part('items').lying.map((t) => t.id).sort();
 
@@ -617,7 +639,11 @@ test('checkpoint: the market\'s north door is written when the player has passed
   assert.deepEqual(t.campaign.snapshot().doors.steps, cp.doors, 'the doors as they stood, before the first step');
   assert.equal(t.player.health, R.resumeHealth, 'what the title said a start here gives');
   assert.equal(t.campaign.stored().health, t.player.health);
-  assert.deepEqual(JSON.parse(JSON.stringify(t.weapons.snapshot())), cp.weapons, 'every gun\'s magazine and reserve, the grenades, the gun in hand');
+  // The guns that were carried, loaded (E-4): the magazine that was fired from is full again.
+  assert.deepEqual(gunsOf(t), loaded(cp.weapons), 'every gun that was carried, the grenades, the gun in hand');
+  assert.deepEqual(gunsOf(t).guns, t.campaign.stored().guns, 'what the title was told a start here gives');
+  assert.equal(gunsOf(t).guns[1].mag, W[cp.weapons.guns[1].id].magSize);
+  assert.equal(gunsOf(t).grenades, cp.weapons.grenades, 'a grenade thrown stays thrown');
   assert.equal(t.part('survivor').boxes, 1);
   assert.deepEqual(JSON.parse(JSON.stringify(t.part('road').draws)), { ...draws, items: cp.draws.items }, 'the same draws: nothing was drawn anew');
   assert.deepEqual(t.part('items').lying.map((x) => x.id).sort(), lyingThen, 'the same things lie in the same places; what was taken is taken');
@@ -706,10 +732,10 @@ test('checkpoint: failing after the market counts a retry; the retry begins at t
   assert.equal(s.ended[0].downsAll, 1);
   assert.deepEqual(s.ended[0].next, { id: 'market', zh: '农贸市场北门', en: 'Market north door', beyond: true, health: Math.max(60, cp.survivors[0].health), clock: cp.time });
 
-  // "Retry from checkpoint", on the same page.
+  // The failed screen's first button ("Retry from last save"), on the same page.
   s.start({ resume: true });
   assert.deepEqual([s.player.pos.x, s.player.pos.z, s.player.alive, s.player.downed], [market.spawn[0].x, market.spawn[0].z, true, false]);
-  assert.deepEqual(JSON.parse(JSON.stringify(s.weapons.snapshot())), cp.weapons);
+  assert.deepEqual(gunsOf(s), loaded(cp.weapons), 'the guns that were carried there, loaded');
   assert.equal(s.player.health, s.ended[0].next.health, 'the health the failed screen named');
   assert.equal(s.part('survivor').boxes, cp.survivors[0].boxes);
   assert.equal(s.campaign.snapshot().clock, cp.time);
@@ -1105,7 +1131,7 @@ test('checkpoint: north of the gate is written when the player has passed the ga
   // The screens are told its name in both languages, and what a start there gives.
   assert.deepEqual(s.campaign.stored(), {
     chapter: 'c1', id: 'beyond', zh: PLACE.beyond, en: 'North of the gate', beyond: true, time: cp.time, downs: 0, retries: 0,
-    health: Math.max(60, cp.survivors[0].health), floor: 60,
+    health: Math.max(60, cp.survivors[0].health), floor: 60, guns: loaded(cp.weapons).guns,
   });
   assert.equal(s.campaign.snapshot().checkpoint.reached, 'beyond');
   // Passing ended the hold, as it did before there was a checkpoint here.
@@ -1140,7 +1166,7 @@ test('checkpoint: a run that starts north of the gate has what was carried there
   assert.deepEqual([t.player.pos.x, t.player.pos.z], [beyond.spawn[0].x, beyond.spawn[0].z]);
   assert.equal(t.campaign.snapshot().zone, 'forecourt');
   assert.deepEqual([t.player.health, t.player.downed], [60, false]);
-  assert.deepEqual(JSON.parse(JSON.stringify(t.weapons.snapshot())), cp.weapons);
+  assert.deepEqual(gunsOf(t), loaded(cp.weapons));
   assert.ok(cp.weapons.guns.length === 2 && cp.weapons.guns[1].mag < W[cp.weapons.guns[1].id].magSize && cp.weapons.grenades === CONFIG.grenade.start - 1);
   assert.equal(t.part('survivor').boxes, 1);
   assert.deepEqual([t.campaign.snapshot().clock, t.campaign.snapshot().time], [cp.time, 0]);
@@ -1425,6 +1451,69 @@ test('standing up: an infected against a wall stops at the wall, and one with a 
   }
 });
 
+test('standing up: the push takes what is awake within 3 m and nothing else: one 2.5 m off is moved and one 3.5 m off is not, a sleeper at arm\'s length stays where it sleeps, and a solid stops a body by itself', () => {
+  const s = stage();
+  s.start();
+  s.put(0, -22);
+  s.part('survivor').takeBox();
+  const inside = s.ctx.zombies.spawn('walker', 6, -22, undefined, { rise: false });
+  const outside = s.ctx.zombies.spawn('walker', -6, -22, undefined, { rise: false });
+  // Asleep at arm's length (put there directly: no Stander of the road, so nothing but a blow would wake it).
+  const sleeper = s.ctx.zombies.spawn('walker', 0, -23, undefined, { rise: false, dormant: true });
+  assert.ok(inside && outside && sleeper);
+  s.fell();
+  s.run(R.box.time - 0.1, { heal: true });
+  assert.equal(s.player.downed, true);
+  // Just before the player stands: one 2.5 m to the east, one 3.5 m to the west.
+  const px = s.player.pos.x;
+  const pz = s.player.pos.z;
+  inside.pos.x = px + 2.5; inside.pos.z = pz;
+  outside.pos.x = px - 3.5; outside.pos.z = pz;
+  const asleepAt = [sleeper.pos.x, sleeper.pos.z, sleeper.state];
+  let n = 0;
+  let at = null;
+  while (s.player.downed && n++ < 30) { at = { inside: inside.pos.x, outside: outside.pos.x }; s.step(); }
+  assert.equal(s.player.downed, false);
+  assert.ok(px + 2.5 - at.inside < 0.4 && at.outside - (px - 3.5) < 0.4, `where they stood when the player rose: ${at.inside - px} m and ${px - at.outside} m`);
+  assert.ok(at.inside - px <= R.stand.shove && px - at.outside > R.stand.shove);
+  assert.equal(s.of('campaign:stand')[0].shoved, 1, 'the one within 3 m, and neither the one beyond nor the sleeper');
+  s.run(R.stand.glide + 0.05);
+  assert.ok(Math.abs((inside.pos.x - at.inside) - R.stand.push) < 0.35, `the one 2.5 m off moved ${inside.pos.x - at.inside} m away`);
+  assert.ok(outside.pos.x >= at.outside - 1e-9 && outside.pos.x - at.outside < 0.5, `the one 3.5 m off was not pushed: it came ${outside.pos.x - at.outside} m nearer on its own feet`);
+  assert.deepEqual([sleeper.pos.x, sleeper.pos.z, sleeper.state, sleeper.dormant], [...asleepAt, true], 'the sleeper stands where it stood, asleep');
+
+  // A solid stops a pushed body by itself: with every place counted as ground bodies walk on, the
+  // one between the player and the shop's east wall (its face at x 6.5) still ends clear of the wall.
+  const w = stage();
+  w.start();
+  w.put(4.6, 16.5);
+  w.part('survivor').takeBox();
+  const walled = w.ctx.zombies.spawn('walker', 5.75, 16.5, undefined, { rise: false });
+  w.fell();
+  w.run(R.box.time - 0.1, { heal: true });
+  const from = walled.pos.x;
+  const nav = w.ctx.nav;
+  const isWalkable = nav.isWalkable;
+  nav.isWalkable = () => true;
+  // Read where the push itself has put the body, before the horde's own step (which would set a
+  // body that stands in a wall beside it again): the push alone must never put it there.
+  const horde = w.ctx.zombies;
+  const update = horde.update;
+  let most = -Infinity;
+  horde.update = (dt) => { most = Math.max(most, walled.pos.x); return update.call(horde, dt); };
+  try {
+    let k = 0;
+    while (w.player.downed && k++ < 30) w.step();
+    assert.equal(w.of('campaign:stand')[0].shoved, 1);
+    for (let i = 0; i < Math.round((R.stand.glide + 0.05) / STEP); i++) w.step();
+  } finally {
+    nav.isWalkable = isWalkable;
+    horde.update = update;
+  }
+  assert.ok(most <= 6.5 - walled.radius + 1e-6, `the push put it inside the wall: x ${most} (radius ${walled.radius})`);
+  assert.ok(walled.pos.x > from && walled.pos.x - from < R.stand.push - 1, `it went toward the wall and stopped at it: ${walled.pos.x - from} m`);
+});
+
 test('standing up: the grace ends on time: a blow 0.1 s before its end does nothing, one 0.1 s after it harms; a start gives no grace', () => {
   const s = stage();
   s.start();
@@ -1578,6 +1667,47 @@ test('down: a box in reach no longer counts when the time left is too short for 
   assert.deepEqual([...asked].sort(), ['distanceTo', 'hasLineOfSight', 'sampleDir']);
   assert.equal(JSON.stringify(p.campaign.chapter.fields.stats), before, 'the fields\' own counts did not move');
   assert.ok(Object.keys(p.campaign.chapter.fields.stats).length > 0);
+});
+
+test('down: with a box carried no other box is looked for, though one lies in reach; a try is not given up on a look that is a second old', () => {
+  // A box carried, and the table's box 3 m off: the down view names no box (the carried one is the way up).
+  const s = stage();
+  s.start();
+  const box = lyingOf(s, 'box').find((t) => t.zone === 'shelterA');
+  s.part('survivor').takeBox();
+  s.put(box.x + 3, box.z + 0.5);
+  s.run(0.3);
+  s.fell();
+  assert.deepEqual(s.campaign.snapshot().survivor.reach, { box: null, giveUp: { offered: false, ring: 0 } });
+  s.run(R.reachBeat + 0.2);
+  assert.deepEqual(s.campaign.snapshot().survivor.reach, { box: null, giveUp: { offered: false, ring: 0 } }, 'nor at the next look');
+  assert.ok(lyingOf(s, 'box').some((t) => t.x === box.x && t.z === box.z), 'the table\'s box lies there all the while');
+
+  // Giving up is offered, the use control is held, and 1.1 s into the hold (a tenth of a second after the
+  // last look) a box comes to lie 2.5 m away. The ring would be full 0.4 s later, before the next look:
+  // the reach is looked at again in that step, the offer is taken back and the try goes on.
+  const t = stage();
+  t.start();
+  const k = t.campaign.chapter.level.spots.item.findIndex((spot) => spot.tier === 'need' && spot.zone === 'checkpoint');
+  const spot = t.campaign.chapter.level.spots.item[k];
+  t.put(spot.x + 2.5, spot.z);
+  t.run(0.3);
+  t.fell();
+  assert.deepEqual(t.campaign.snapshot().survivor.reach, { box: null, giveUp: { offered: true, ring: 0 } });
+  t.run(1.1, { use: true });
+  const ring = t.campaign.snapshot().survivor.reach.giveUp.ring;
+  assert.ok(ring > 0.7 && ring < 0.76, `ring ${ring}`);
+  t.events.emit('campaign:item', { spot: k, item: 'box' });
+  t.run(0.2, { use: true });
+  assert.deepEqual([t.campaign.snapshot().survivor.reach.box, t.campaign.snapshot().survivor.reach.giveUp.offered], [null, true], 'not yet seen: the last look was before it');
+  t.run(0.3, { use: true });
+  const seen = t.campaign.snapshot().survivor.reach;
+  assert.deepEqual([t.of('campaign:giveup').length, t.player.alive, t.ended.length], [0, true, 0], 'the try was not given up');
+  assert.deepEqual([seen.box && seen.box.x, seen.box && seen.box.z, seen.giveUp.offered, seen.giveUp.ring], [spot.x, spot.z, false, 0]);
+  // Held on, the control gives nothing up while the box is in reach.
+  t.run(2, { use: true });
+  assert.deepEqual([t.of('campaign:giveup').length, t.player.alive], [0, true]);
+  t.input.state.use = false;
 });
 
 test('down: giving up is offered only with no box carried, none in reach and nobody standing; the use control held 1.5 s gives the try up, and letting go empties the ring', () => {
@@ -1762,6 +1892,7 @@ test('a save of the preview loads: the title is offered Continue at the market, 
   // What the title reads before anything is built: a checkpoint beyond the start, so "Continue".
   assert.deepEqual(s.campaign.stored(), {
     chapter: 'c1', id: 'market', zh: PLACE.market, en: 'Market north door', beyond: true, time: was.checkpoint.time, downs: 1, retries: 1, health: 60, floor: 60,
+    guns: [{ id: 'pistol', mag: 12, reserve: null }, { id: 'smg', mag: 35, reserve: 140 }],
   });
   assert.equal(s.campaign.record('c1'), null);
   assert.equal(storage.data.get(KEY), PREVIEW.market, 'reading changes nothing');
@@ -1770,7 +1901,8 @@ test('a save of the preview loads: the title is offered Continue at the market, 
   assert.deepEqual([s.player.pos.x, s.player.pos.z], [market.spawn[0].x, market.spawn[0].z]);
   assert.ok(s.player.health >= 60);
   assert.deepEqual([s.player.health, s.player.downed, s.player.alive], [60, false, true]);
-  assert.deepEqual(JSON.parse(JSON.stringify(s.weapons.snapshot())), was.checkpoint.weapons, 'the guns with magazine and reserve, the grenade');
+  // The preview stored a submachine gun with 15 of 35 in the magazine: this build hands it over full (E-4).
+  assert.deepEqual(gunsOf(s), { current: 'smg', grenades: 1, guns: [{ id: 'pistol', mag: 12, reserve: null }, { id: 'smg', mag: 35, reserve: 140 }] }, 'the guns loaded, the reserve and the grenade as stored');
   assert.deepEqual([s.part('survivor').boxes, s.campaign.snapshot().survivor.downs, s.campaign.snapshot().survivor.nextBar], [1, 1, 25]);
   assert.deepEqual([s.campaign.snapshot().clock, s.part('checkpoint').retries, s.campaign.snapshot().checkpoint.downsAll], [was.checkpoint.time, 1, 1]);
   assert.deepEqual(JSON.parse(JSON.stringify(s.part('road').draws)), was.checkpoint.draws, 'the same draws');
@@ -1796,7 +1928,10 @@ test('a save of the preview loads: one at the chapter\'s start, with the chapter
   assert.deepEqual([was.v, was.checkpoint.id, was.checkpoint.tally, Object.keys(was.chapters.c1)], [1, 'start', { downs: 0, retries: 0 }, ['done', 'lamps', 'time']]);
   const storage = storageStandIn({ [KEY]: PREVIEW.start });
   const s = stage({ storage });
-  assert.deepEqual(s.campaign.stored(), { chapter: 'c1', id: 'start', zh: '红星汽修', en: 'Red Star Auto', beyond: false, time: 0, downs: 0, retries: 0, health: 100, floor: 60 });
+  assert.deepEqual(s.campaign.stored(), {
+    chapter: 'c1', id: 'start', zh: '红星汽修', en: 'Red Star Auto', beyond: false, time: 0, downs: 0, retries: 0, health: 100, floor: 60,
+    guns: [{ id: 'pistol', mag: 12, reserve: null }],
+  });
   assert.deepEqual(s.campaign.record('c1'), { done: true, best: was.chapters.c1.time });
   s.start({ resume: true });
   assert.deepEqual([s.player.pos.x, s.player.pos.z, s.player.health], [0, 13, 100]);
@@ -1821,4 +1956,521 @@ test('a save of the preview loads: one at the chapter\'s start, with the chapter
   u.campaign.finish();
   assert.ok(u.ended[0].time > was.chapters.c1.time, `${u.ended[0].time} s`);
   assert.deepEqual(stored(again).chapters.c1, { done: true, lamps: 1, time: was.chapters.c1.time, best: was.chapters.c1.time });
+});
+
+// ---- loaded guns at a start from a checkpoint (owner's decision E-4) ---------------------------------------
+
+// Two saves as the second preview wrote them: the build of commit 2678e9e, played by this file's own
+// stage harness against that commit's code (the script is kept with the stage's report). `beyond`:
+// north of the gate, a checkpoint the first preview did not have: the found submachine gun fired
+// empty with nothing in reserve, one round in the pistol, no grenade, no box, 31 health, down once.
+// `market`: past the market's north door with more than the rule gives: 20 in the submachine gun's
+// magazine and 200 in reserve, a full pistol, a grenade, a box; one retry counted.
+const PREVIEW2 = {
+  beyond: "{\"v\":1,\"chapters\":{},\"checkpoint\":{\"chapter\":\"c1\",\"id\":\"beyond\",\"time\":38.21666666666578,\"draws\":{\"guns\":[\"smg\",\"rifle\",\"sniper\"],\"standers\":[\"walker\",\"walker\",null,\"walker\",null,\"walker\",\"walker\",null,\"walker\",null,\"walker\",\"walker\",\"walker\",\"runner\",null,\"walker\",null,\"walker\",\"runner\",\"runner\",\"walker\",null,\"walker\",\"walker\",\"walker\",null,\"walker\",null,null,\"walker\",\"walker\",null,null,null,\"runner\",null,null,\"walker\",null,null,\"walker\",\"walker\",\"walker\",null,null,null,\"walker\"],\"items\":[\"box\",\"ammo\",null,null,\"box\",null,\"ammo\",null,\"box\",null,\"box\",\"box\",\"box\",\"ammo\"]},\"survivors\":[{\"id\":\"human\",\"health\":31,\"downs\":1,\"boxes\":0,\"dead\":false}],\"weapons\":{\"current\":\"smg\",\"grenades\":0,\"guns\":[{\"id\":\"pistol\",\"mag\":1,\"reserve\":null},{\"id\":\"smg\",\"mag\":0,\"reserve\":0}]},\"taken\":[0],\"doors\":{\"shutterA\":1,\"gate\":2,\"shutterB\":1},\"tally\":{\"downs\":1,\"retries\":0,\"downsAll\":1}},\"taught\":[\"take\",\"box\",\"saved\"]}",
+  market: "{\"v\":1,\"chapters\":{},\"checkpoint\":{\"chapter\":\"c1\",\"id\":\"market\",\"time\":20.000000000000146,\"draws\":{\"guns\":[\"smg\",\"rifle\",\"sniper\"],\"standers\":[\"walker\",\"walker\",null,\"walker\",null,\"walker\",\"walker\",null,\"walker\",null,\"walker\",\"walker\",\"walker\",\"runner\",null,\"walker\",null,\"walker\",\"runner\",\"runner\",\"walker\",null,\"walker\",\"walker\",\"walker\",null,\"walker\",null,null,\"walker\",\"walker\",null,null,null,\"runner\",null,null,\"walker\",null,null,\"walker\",\"walker\",\"walker\",null,null,null,\"walker\"],\"items\":[\"box\",\"ammo\",null,null,\"box\",null,\"ammo\",null,null,null,null,null,\"box\",\"ammo\"]},\"survivors\":[{\"id\":\"human\",\"health\":37,\"downs\":0,\"boxes\":1,\"dead\":false}],\"weapons\":{\"current\":\"smg\",\"grenades\":1,\"guns\":[{\"id\":\"pistol\",\"mag\":12,\"reserve\":null},{\"id\":\"smg\",\"mag\":20,\"reserve\":200}]},\"taken\":[0],\"doors\":{\"shutterA\":1,\"gate\":0,\"shutterB\":1},\"tally\":{\"downs\":0,\"retries\":1,\"downsAll\":1}},\"taught\":[\"take\",\"box\"]}",
+};
+
+/** The stage's unlocked guns as [id, magazine, reserve]. */
+const held = (s) => s.weapons.slots.filter((w) => w.unlocked).map((w) => [w.id, w.mag, w.reserve]);
+
+test('loaded guns: the rule is one magazine; an empty submachine gun and a pistol with one round come back full with one magazine behind the gun, and the save keeps what was carried', () => {
+  assert.deepEqual(R.resumeAmmo, { magazines: 1 });
+  const storage = storageStandIn();
+  const { s } = playedToMarket(storage);
+  const market = s.campaign.chapter.level.checkpoints.find((cp) => cp.id === 'market');
+  const smg = s.weapons.slots.find((w) => w.id === 'smg');
+  const pistol = s.weapons.slots.find((w) => w.id === 'pistol');
+  assert.ok(smg.unlocked, 'this seed lays the submachine gun on the table');
+  // Everything fired away on the road: the submachine gun empty with nothing behind it, one round in the pistol.
+  smg.mag = 0;
+  smg.reserve = 0;
+  pistol.mag = 1;
+  const grenades = s.weapons.grenades;
+  s.put(market.spawn[0].x, market.spawn[0].z);
+  s.step();
+  const raw = storage.data.get(KEY);
+  const cp = stored(storage).checkpoint;
+  assert.equal(cp.id, 'market');
+  assert.deepEqual(cp.weapons, { current: 'smg', grenades, guns: [{ id: 'pistol', mag: 1, reserve: null }, { id: 'smg', mag: 0, reserve: 0 }] }, 'stored as it was carried');
+  // The screens are told what a start there gives, before any chapter is built.
+  const t = stage({ storage, seed: 9 });
+  assert.deepEqual(t.campaign.stored().guns, [{ id: 'pistol', mag: W.pistol.magSize, reserve: null }, { id: 'smg', mag: W.smg.magSize, reserve: W.smg.magSize }]);
+  // "Continue" on a new page.
+  t.start({ resume: true });
+  assert.deepEqual(held(t), [['pistol', 12, Infinity], ['smg', 35, 35]]);
+  assert.deepEqual([t.weapons.current.id, t.weapons.grenades, t.part('survivor').boxes], ['smg', grenades, 1], 'the gun in the hand, the grenades and the box as stored');
+  assert.deepEqual(gunsOf(t), loaded(cp.weapons));
+  assert.equal(storage.data.get(KEY), raw, 'resuming writes nothing: the save is byte for byte what it was');
+  // The magazine is one that fires: the gun in the hand shoots at once, and its reserve reloads it.
+  t.ctx.debug.god = true;
+  t.run(CONFIG.switchTime + 0.3);
+  t.run(0.5, { fire: true });
+  t.run(0.1, { fire: false });
+  assert.ok(t.weapons.current.mag < 35, `fired: ${t.weapons.current.mag} left`);
+  t.ctx.debug.god = false;
+  // The try fails; the retry on the same page gets the same again, and the save still holds 0 and 0.
+  t.fell();
+  t.run(R.downBars[0] + 1);
+  assert.equal(t.ended[0].failed, true);
+  assert.deepEqual(stored(storage).checkpoint.weapons, cp.weapons, 'the save keeps what was carried');
+  t.start({ resume: true });
+  assert.deepEqual(held(t), [['pistol', 12, Infinity], ['smg', 35, 35]]);
+  assert.deepEqual(stored(storage).checkpoint, { ...cp, tally: { downs: 0, retries: 1, downsAll: 1 } });
+  // The next checkpoint is written with what the run holds then: the floor is given once a start, not stored.
+  const beyond = t.campaign.chapter.level.checkpoints.find((c) => c.id === 'beyond');
+  assert.equal(t.part('checkpoint').write('beyond'), true);
+  assert.deepEqual(stored(storage).checkpoint.weapons, gunsOf(t));
+  assert.ok(beyond);
+});
+
+test('loaded guns: a gun with more than the rule gives keeps what it had; the most a gun holds is never passed; the magazine is full all the same', () => {
+  const cases = [
+    // [gun, stored magazine, stored reserve, magazine given, reserve given]
+    ['smg', 35, 200, 35, 200],       // full and above the floor: exactly as stored
+    ['smg', 20, 200, 35, 200],       // the reserve is kept, the magazine is full
+    ['smg', 35, 280, 35, 280],       // at the gun's most
+    ['smg', 5, 34, 35, 35],          // one round under a magazine's worth
+    ['smg', 0, 35, 35, 35],          // exactly a magazine's worth
+    ['smg', 0, 36, 35, 36],
+  ];
+  for (const [gun, mag, reserve, magGiven, reserveGiven] of cases) {
+    const storage = storageStandIn();
+    const { s } = playedToMarket(storage);
+    const market = s.campaign.chapter.level.checkpoints.find((cp) => cp.id === 'market');
+    const slot = s.weapons.slots.find((w) => w.id === gun);
+    slot.mag = mag;
+    slot.reserve = reserve;
+    s.put(market.spawn[0].x, market.spawn[0].z);
+    s.step();
+    assert.deepEqual(stored(storage).checkpoint.weapons.guns[1], { id: gun, mag, reserve });
+    const t = stage({ storage });
+    t.start({ resume: true });
+    const back = t.weapons.slots.find((w) => w.id === gun);
+    assert.deepEqual([back.mag, back.reserve], [magGiven, reserveGiven], `${gun} stored with ${mag} and ${reserve}`);
+    assert.deepEqual(t.campaign.stored().guns[1], { id: gun, mag: magGiven, reserve: reserveGiven });
+  }
+});
+
+test('loaded guns: every gun of the game by the same rule, through the real guns: a launcher gets its four shells, the sniper its five, nothing more than a gun holds', () => {
+  const storage = storageStandIn();
+  const { s } = playedToMarket(storage);
+  const market = s.campaign.chapter.level.checkpoints.find((cp) => cp.id === 'market');
+  s.put(market.spawn[0].x, market.spawn[0].z);
+  s.step();
+  const save = stored(storage);
+  // Every gun carried and empty, as no walk of the prologue has them: the save says so, and the game takes it.
+  save.checkpoint.weapons = { current: 'launcher', grenades: 0, guns: CONFIG.weaponOrder.map((id) => ({ id, mag: 0, reserve: Number.isFinite(W[id].reserveMax) ? 0 : null })) };
+  save.checkpoint.survivors[0].boxes = 0;
+  storage.data.set(KEY, JSON.stringify(save));
+  const t = stage({ storage });
+  t.start({ resume: true });
+  assert.deepEqual(held(t), CONFIG.weaponOrder.map((id) => [id, W[id].magSize, Number.isFinite(W[id].reserveMax) ? W[id].magSize : Infinity]));
+  assert.deepEqual(held(t).slice().sort((a, b) => a[1] - b[1]), [['launcher', 4, 4], ['sniper', 5, 5], ['shotgun', 6, 6], ['pistol', 12, Infinity], ['rifle', 30, 30], ['smg', 35, 35]]);
+  assert.deepEqual([t.weapons.current.id, t.weapons.grenades, t.part('survivor').boxes], ['launcher', 0, 0], 'no grenade and no box are given: they are as stored');
+  for (const id of CONFIG.weaponOrder) assert.ok(!Number.isFinite(W[id].reserveMax) || W[id].magSize <= W[id].reserveMax, `${id}: a magazine's worth fits its reserve`);
+});
+
+test('loaded guns: a start at the chapter\'s start is as it was: what is stored is what is given, and nothing is added', () => {
+  const storage = storageStandIn();
+  const s = stage({ storage, seed: 2 });
+  s.start();
+  const save = stored(storage);
+  save.checkpoint.weapons = { current: 'smg', grenades: 1, guns: [{ id: 'pistol', mag: 1, reserve: null }, { id: 'smg', mag: 0, reserve: 0 }] };
+  storage.data.set(KEY, JSON.stringify(save));
+  const t = stage({ storage });
+  assert.deepEqual([t.campaign.stored().beyond, t.campaign.stored().guns], [false, [{ id: 'pistol', mag: 1, reserve: null }, { id: 'smg', mag: 0, reserve: 0 }]]);
+  t.start({ resume: true });
+  assert.deepEqual(held(t), [['pistol', 1, Infinity], ['smg', 0, 0]]);
+  assert.equal(t.part('checkpoint').armed.guns[1].mag, 0);
+  // And a fresh run has the pistol the game hands out, with no checkpoint to read.
+  const f = stage();
+  f.start();
+  assert.deepEqual([held(f), f.part('checkpoint').armed], [[['pistol', 12, Infinity]], null]);
+});
+
+test('loaded guns: a save of the second preview north of the gate, fired empty, starts with both guns loaded, the health floor, no grenade and no box; the next write keeps the version', () => {
+  const was = JSON.parse(PREVIEW2.beyond);
+  assert.deepEqual([was.v, was.checkpoint.id, was.checkpoint.weapons, was.checkpoint.survivors[0].health, was.checkpoint.survivors[0].boxes],
+    [1, 'beyond', { current: 'smg', grenades: 0, guns: [{ id: 'pistol', mag: 1, reserve: null }, { id: 'smg', mag: 0, reserve: 0 }] }, 31, 0]);
+  const storage = storageStandIn({ [KEY]: PREVIEW2.beyond, 'zombie-night:best': BEST });
+  const s = stage({ storage });
+  assert.deepEqual(s.campaign.stored(), {
+    chapter: 'c1', id: 'beyond', zh: PLACE.beyond, en: 'North of the gate', beyond: true, time: was.checkpoint.time, downs: 1, retries: 0, health: 60, floor: 60,
+    guns: [{ id: 'pistol', mag: 12, reserve: null }, { id: 'smg', mag: 35, reserve: 35 }],
+  });
+  s.start({ resume: true });
+  assert.deepEqual(held(s), [['pistol', 12, Infinity], ['smg', 35, 35]]);
+  assert.deepEqual([s.weapons.current.id, s.weapons.grenades, s.part('survivor').boxes, s.player.health], ['smg', 0, 0, 60]);
+  assert.deepEqual([s.campaign.snapshot().zone, s.campaign.snapshot().gate.state, s.campaign.snapshot().items.gear], ['forecourt', 'over', null]);
+  // It looks up the road, not along the first room's view (which looks at the room's gun).
+  assert.equal(s.player.yaw, 0);
+  assert.notEqual(s.campaign.chapter.level.start.yaw, 0);
+  assert.equal(storage.data.get(KEY), PREVIEW2.beyond, 'reading and resuming change nothing');
+  // The try fails: written by this build under the same version, with what the preview had.
+  s.fell();
+  s.run(26);
+  assert.equal(s.ended[0].failed, true);
+  const now = stored(storage);
+  assert.equal(now.v, 1);
+  assert.deepEqual(now.checkpoint, { ...was.checkpoint, tally: { downs: 1, retries: 1, downsAll: 2 } });
+  assert.deepEqual(now.taught, was.taught);
+  assert.deepEqual([...storage.touched].sort(), [KEY]);
+  assert.equal(storage.data.get('zombie-night:best'), BEST);
+});
+
+test('loaded guns: a save of the second preview with more than the rule gives keeps its 200 in reserve; one of the first preview gets its magazine filled', () => {
+  const was = JSON.parse(PREVIEW2.market);
+  assert.deepEqual(was.checkpoint.weapons.guns, [{ id: 'pistol', mag: 12, reserve: null }, { id: 'smg', mag: 20, reserve: 200 }]);
+  const s = stage({ storage: storageStandIn({ [KEY]: PREVIEW2.market }) });
+  assert.deepEqual(s.campaign.stored().guns, [{ id: 'pistol', mag: 12, reserve: null }, { id: 'smg', mag: 35, reserve: 200 }]);
+  s.start({ resume: true });
+  assert.deepEqual(held(s), [['pistol', 12, Infinity], ['smg', 35, 200]]);
+  assert.deepEqual([s.weapons.grenades, s.part('survivor').boxes, s.part('checkpoint').retries], [1, 1, 1]);
+  // The first preview's save at the market (the fixture above): 15 of 35 in the magazine, 140 behind it.
+  const first = stage({ storage: storageStandIn({ [KEY]: PREVIEW.market }) });
+  first.start({ resume: true });
+  assert.deepEqual(held(first), [['pistol', 12, Infinity], ['smg', 35, 140]]);
+  // And the same save with the gun fired empty: the floor, like any other.
+  const empty = JSON.parse(PREVIEW.market);
+  empty.checkpoint.weapons.guns = [{ id: 'pistol', mag: 0, reserve: null }, { id: 'smg', mag: 0, reserve: 3 }];
+  const e = stage({ storage: storageStandIn({ [KEY]: JSON.stringify(empty) }) });
+  e.start({ resume: true });
+  assert.deepEqual(held(e), [['pistol', 12, Infinity], ['smg', 35, 35]]);
+});
+
+test('loaded guns: the save does not grow: this build writes the walk of the second preview\'s save in no more bytes, with the same fields', () => {
+  // The walk of the script that wrote PREVIEW2.market, on the same seed, by this build.
+  const storage = storageStandIn();
+  const { s } = playedToMarket(storage);
+  const market = s.campaign.chapter.level.checkpoints.find((cp) => cp.id === 'market');
+  const smg = s.weapons.slots.find((w) => w.id === 'smg');
+  smg.mag = 20;
+  smg.reserve = 200;
+  s.weapons.slots.find((w) => w.id === 'pistol').mag = W.pistol.magSize;
+  s.ctx.debug.god = true;
+  s.put(market.x, market.z + 3);
+  s.run(20);
+  s.ctx.debug.god = false;
+  s.put(market.spawn[0].x, market.spawn[0].z);
+  s.step();
+  const now = stored(storage);
+  const was = JSON.parse(PREVIEW2.market);
+  assert.equal(now.checkpoint.id, 'market');
+  assert.deepEqual(Object.keys(now), Object.keys(was));
+  assert.deepEqual(Object.keys(now.checkpoint), Object.keys(was.checkpoint));
+  assert.deepEqual(Object.keys(now.checkpoint.weapons), ['current', 'grenades', 'guns']);
+  assert.deepEqual(now.checkpoint.weapons.guns.map((g) => Object.keys(g)), [['id', 'mag', 'reserve'], ['id', 'mag', 'reserve']]);
+  assert.deepEqual(now.checkpoint.weapons, was.checkpoint.weapons);
+  // The preview's save went on to a failed try, which its tally counts; everything else of the
+  // checkpoint is the same record, so the same bytes.
+  assert.deepEqual({ ...now.checkpoint, tally: null }, { ...was.checkpoint, tally: null });
+  const bytes = (cp) => JSON.stringify({ ...cp, tally: null }).length;
+  assert.equal(bytes(now.checkpoint), bytes(was.checkpoint));
+  assert.ok(storage.data.get(KEY).length <= PREVIEW2.market.length, `${storage.data.get(KEY).length} bytes now, ${PREVIEW2.market.length} then`);
+});
+
+// ---- the first room (owner's decision E-5): nobody leaves it without the gun ----------------------------------
+
+/** The first room of a run: its chain, its gun, its shutter's sheet, and a place beside the chain where the gun is out of reach. */
+function firstRoom(s) {
+  const level = s.campaign.chapter.level;
+  const chain = level.doors.shutterA.chain;
+  const gun = lyingOf(s, 'gun').find((t) => t.zone === 'shelterA') || null;
+  const beside = { x: chain.x - 1, z: chain.stand.z };
+  assert.ok(Math.hypot(beside.x - chain.x, beside.z - chain.z) < R.useRange, 'in reach of the chain');
+  const spot = level.spots.weapon.find((w) => w.gear);
+  assert.ok(Math.hypot(beside.x - spot.x, beside.z - spot.z) > R.takeRadius + 0.5, 'and well out of reach of the gun');
+  return { level, chain, gun, beside, sheet: s.campaign.chapter.world.group.getObjectByName('level:door:shutterA') };
+}
+const usesOfChain = (s) => s.of('campaign:use').filter((e) => e.id === 'shutterA').map((e) => [e.blocked, e.refused]);
+const gearOf = (s) => s.campaign.snapshot().items.gear;
+
+test('gear: the level says which things are the first room\'s; the snapshot lists those that lie untaken, the gun first, then by the distance from the start', () => {
+  const guns = new Set();
+  for (const seed of [1, 2, 3, 4, 5, 6, 7, 8]) {
+    const s = stage({ seed });
+    assert.equal(gearOf(s), null, 'no run, no room');
+    s.start();
+    const level = s.campaign.chapter.level;
+    const drawn = s.part('road').draws.guns[0];
+    guns.add(drawn);
+    // What the level marks: the two sure things on the shop's one table and the gun on the other.
+    assert.deepEqual(level.spots.item.map((p, k) => (p.gear ? k : -1)).filter((k) => k >= 0), [0, 1]);
+    assert.deepEqual(level.spots.weapon.map((p, i) => (p.gear ? i : -1)).filter((i) => i >= 0), [0]);
+    assert.ok([...level.spots.item, ...level.spots.weapon].filter((p) => p.gear).every((p) => p.zone === level.start.zone));
+    // The list: the gun, then the tin of ammunition (5.70 m from the start), then the box (6.52 m).
+    const gear = gearOf(s);
+    assert.deepEqual(gear, {
+      gun: true,
+      left: [
+        { id: `gun0:${drawn}`, kind: 'gun', x: 3.5, z: 9.5 },
+        { id: 'item1:ammo', kind: 'ammo', x: -4.5, z: 9.5 },
+        { id: 'item0:box', kind: 'box', x: -5.5, z: 9.5 },
+      ],
+    });
+    const far = gear.left.slice(1).map((t) => Math.hypot(t.x - level.start.x, t.z - level.start.z));
+    assert.ok(far[0] < far[1], `the nearer first: ${far.map((d) => d.toFixed(2)).join(', ')} m`);
+    assert.ok(Math.hypot(3.5 - level.start.x, 9.5 - level.start.z) < far[0], 'here the gun is the nearest too');
+    // Every thing in it lies, under the same id, in the same place.
+    for (const t of gear.left) assert.ok(s.campaign.snapshot().items.lying.some((x) => x.id === t.id && x.kind === t.kind && x.x === t.x && x.z === t.z), t.id);
+    // What is handed out is a copy: a reader that changes it changes nothing.
+    gear.left.length = 0;
+    gear.gun = false;
+    assert.deepEqual([gearOf(s).gun, gearOf(s).left.length], [true, 3]);
+    // The box taken first: the list is shorter and the gun still lies.
+    const box = lyingOf(s, 'box').find((t) => t.zone === 'shelterA');
+    s.put(box.x, box.z + 1);
+    s.run(0.1);
+    assert.deepEqual([gearOf(s).gun, gearOf(s).left.map((t) => t.id)], [true, [`gun0:${drawn}`, 'item1:ammo']]);
+    // Ammunition with the pistol alone has nowhere to go: it lies, and is listed as lying.
+    s.put(-4.5, 9.5 + 1);
+    s.run(0.1);
+    assert.deepEqual(gearOf(s).left.map((t) => t.id), [`gun0:${drawn}`, 'item1:ammo']);
+    // The gun taken: `gun` is false. The list still names what lies.
+    s.put(3.5, 9.5 + 1);
+    s.run(0.1);
+    assert.deepEqual(gearOf(s), { gun: false, left: [{ id: 'item1:ammo', kind: 'ammo', x: -4.5, z: 9.5 }] });
+    // Everything taken: an empty list, not null; the room is still this run's.
+    s.weapons.slots.find((w) => w.id === drawn).reserve = 0;
+    s.put(-4.5, 9.5 + 1);
+    s.run(0.1);
+    assert.deepEqual(gearOf(s), { gun: false, left: [] });
+    assert.equal(s.part('items').gear.gun, false, 'the part\'s own record says the same');
+    // A thing of the road is no thing of the room: taken, it changes nothing here.
+    const rifle = lyingOf(s, 'gun').find((t) => t.gun === 'rifle');
+    s.put(rifle.x, rifle.z + 1);
+    s.run(0.1);
+    assert.deepEqual(gearOf(s), { gun: false, left: [] });
+    s.toWave();
+    assert.equal(gearOf(s), null, 'left, the run has no room');
+  }
+  assert.deepEqual([...guns], ['smg'], 'the gun of a player alone');
+});
+
+test('gear: while the first room\'s gun lies untaken its chain refuses with "gear", in both languages, and nothing moves; with the gun taken it is the chain it was', () => {
+  assert.equal(STRINGS.zh['campaign.use.gear'], '先拿桌上的枪');
+  // The owner's English without its last word: with "first" the reason does not fit the narrowest phone (B-21).
+  assert.equal(STRINGS.en['campaign.use.gear'], 'Take the gun from the table');
+  assert.ok(!/[\u3400-\u9fff]/.test(STRINGS.en['campaign.use.gear']));
+  for (const by of ['still', 'use']) {
+    const s = stage({ seed: by === 'still' ? 1 : 4 });
+    s.start();
+    const room = firstRoom(s);
+    assert.ok(room.gun, 'a gun lies on the table');
+    assert.equal(room.sheet.scale.y, 3, 'the sheet is down');
+    s.put(room.beside.x, room.beside.z);
+    s.step();
+    // `still` false: while a thing of the room lies untaken, standing beside this chain works nothing.
+    assert.deepEqual(s.of('campaign:use'), [{ id: 'shutterA', kind: 'chain', verb: 'campaign.use.open', time: R.chainTime, still: false, blocked: 'campaign.use.gear', refused: 'gear' }]);
+    // Ten seconds beside it, standing still or holding the use control: no ring, so no sound of a
+    // chain (the sound hears the ring), no sheet that moves, no door, no clock, no director.
+    s.run(10, { use: by === 'use' });
+    let snap = s.campaign.snapshot();
+    assert.deepEqual([snap.use.id, snap.use.blocked, snap.use.refused, snap.use.progress, snap.use.by], ['shutterA', 'campaign.use.gear', 'gear', 0, null]);
+    assert.deepEqual(snap.doors, { steps: { shutterA: 0, gate: 0, shutterB: 1 }, opened: false, closed: false, working: null });
+    assert.equal(room.sheet.scale.y, 3);
+    assert.deepEqual([s.of('campaign:ring'), s.of('campaign:door')], [[], []]);
+    assert.deepEqual([snap.clock, snap.road.resting, snap.items.gear.gun], [0, true, true]);
+    assert.deepEqual(usesOfChain(s), [['campaign.use.gear', 'gear']], 'said once, not every step');
+    assert.equal(s.ctx.nav.isWalkable(0, 7.25), false, 'shut on the grid the infected read');
+    s.input.state.use = false;
+    // The box and the tin do not open it: only the gun does.
+    const box = lyingOf(s, 'box').find((t) => t.zone === 'shelterA');
+    s.put(box.x, box.z + 1);
+    s.run(0.1);
+    s.put(room.beside.x, room.beside.z);
+    s.run(1);
+    assert.deepEqual([s.part('survivor').boxes, s.campaign.snapshot().use.refused, s.of('campaign:ring').length], [1, 'gear', 0]);
+    // The gun: walked over, it is in the hand, and from the next step the chain is a chain.
+    s.put(room.gun.x, room.gun.z + 1);
+    s.run(0.1);
+    assert.equal(gearOf(s).gun, false);
+    assert.equal(gearOf(s).left.some((t) => t.kind === 'ammo'), true, 'the tin still lies: it keeps nobody in');
+    s.put(room.beside.x, room.beside.z);
+    s.step();
+    assert.deepEqual(usesOfChain(s).slice(-1), [[null, null]], 'offered again, and it does not refuse');
+    assert.deepEqual([s.campaign.snapshot().use.still, s.of('campaign:use').at(-1).still], [false, false], 'the tin lies: the chain asks for the use control');
+    if (by === 'still') {
+      // Standing beside it, reading the screen: nothing is raised, however long (the checker's player stood 2.5 s).
+      s.run(8);
+      snap = s.campaign.snapshot();
+      assert.deepEqual([snap.doors.opened, snap.use.progress, snap.use.by, s.of('campaign:ring').length, room.sheet.scale.y], [false, 0, null, 0, 3]);
+      // The tin taken, the room is empty: from then on standing still works the chain, as it works every chain.
+      const tin = gearOf(s).left.find((t) => t.kind === 'ammo');
+      s.put(tin.x, tin.z + 1);
+      s.run(0.1);
+      assert.deepEqual(gearOf(s), { gun: false, left: [] });
+      s.put(room.beside.x, room.beside.z);
+      s.step();
+      assert.deepEqual([s.campaign.snapshot().use.still, s.of('campaign:use').at(-1).still], [true, true]);
+    }
+    const t0 = s.campaign.snapshot().time;
+    s.input.state.use = by === 'use';
+    let steps = 0;
+    while (!s.campaign.snapshot().doors.opened && steps < 600) { s.step(); steps++; }
+    s.input.state.use = false;
+    snap = s.campaign.snapshot();
+    const took = snap.time - t0;
+    assert.ok(Math.abs(took - (by === 'use' ? R.chainTime : R.still.delay + R.chainTime)) <= 3 * STEP, `${by}: up after ${took.toFixed(3)} s`);
+    assert.deepEqual(s.of('campaign:ring').map((e) => [e.id, e.by, e.state]), [['shutterA', by, 'begin'], ['shutterA', by, 'done']]);
+    assert.deepEqual(s.of('campaign:door'), [{ id: 'shutterA', kind: 'shutter', step: 1, open: true }]);
+    assert.deepEqual([snap.doors.steps.shutterA, snap.road.resting], [1, false]);
+    assert.ok(Math.abs(room.sheet.scale.y - 0.3) < 1e-9, 'a stub under the lintel');
+  }
+});
+
+test('gear: at the chain\'s own standing place the gun is in reach: it is taken in the step the body arrives and the chain begins in the next', () => {
+  const s = stage();
+  s.start();
+  const room = firstRoom(s);
+  assert.ok(Math.hypot(room.chain.stand.x - room.gun.x, room.chain.stand.z - room.gun.z) < R.takeRadius);
+  s.put(room.chain.stand.x, room.chain.stand.z);
+  s.step();
+  assert.deepEqual(usesOfChain(s), [['campaign.use.gear', 'gear']], 'the chain is asked before the things are taken');
+  assert.deepEqual(s.of('campaign:take').map((e) => e.kind), ['gun']);
+  s.step();
+  assert.deepEqual(usesOfChain(s), [['campaign.use.gear', 'gear'], [null, null]]);
+  // Standing there (the place where the checker's player read the objective) raises nothing while
+  // the west table's things lie; the use control, held, does.
+  s.run(R.still.delay + R.chainTime + 2);
+  assert.deepEqual([s.campaign.snapshot().doors.opened, s.campaign.snapshot().use.still, s.of('campaign:ring').length, gearOf(s).left.length], [false, false, 0, 2]);
+  s.run(R.chainTime + 0.1, { use: true });
+  s.input.state.use = false;
+  assert.equal(s.campaign.snapshot().doors.opened, true);
+});
+
+test('gear: a run that begins beyond the chapter\'s start has no first room, whatever was left in it; the chain behind it is nothing to use', () => {
+  // By the game's own save: the room's things taken, the market's door passed.
+  const storage = storageStandIn();
+  const { s } = playedToMarket(storage);
+  const market = s.campaign.chapter.level.checkpoints.find((cp) => cp.id === 'market');
+  assert.deepEqual(gearOf(s), { gun: false, left: [{ id: 'item1:ammo', kind: 'ammo', x: -4.5, z: 9.5 }] }, 'the run that began in the room keeps its list on the road');
+  s.put(market.spawn[0].x, market.spawn[0].z);
+  s.step();
+  const t = stage({ storage });
+  t.start({ resume: true });
+  assert.deepEqual([t.part('checkpoint').beyond, gearOf(t), t.part('items').gear], [true, null, null]);
+  // By a save of the first preview, and by one whose player walked out without the gun (that build
+  // let them): the gun lies on its table 190 m back, and the run is not sent back for it.
+  const was = JSON.parse(PREVIEW.market);
+  was.checkpoint.weapons = { current: 'pistol', grenades: 2, guns: [{ id: 'pistol', mag: 3, reserve: null }] };
+  for (const save of [PREVIEW.market, JSON.stringify(was)]) {
+    const u = stage({ storage: storageStandIn({ [KEY]: save }) });
+    u.start({ resume: true });
+    assert.equal(gearOf(u), null);
+    assert.equal(u.campaign.snapshot().doors.steps.shutterA, 1);
+    u.run(0.5);
+    assert.equal(gearOf(u), null);
+  }
+  const u = stage({ storage: storageStandIn({ [KEY]: JSON.stringify(was) }) });
+  u.start({ resume: true });
+  assert.ok(lyingOf(u, 'gun').some((x) => x.id === 'gun0:smg'), 'it lies there still');
+  const room = firstRoom(u);
+  u.put(room.beside.x, room.beside.z);
+  u.run(1);
+  assert.deepEqual([u.campaign.snapshot().use.id, usesOfChain(u)], [null, []], 'an open shutter\'s chain refuses nobody');
+});
+
+test('gear: a retry from the chapter\'s start and a chapter begun anew lay the room\'s things again, and the rule holds again', () => {
+  const storage = storageStandIn();
+  const s = stage({ storage, seed: 3 });
+  s.start();
+  let room = firstRoom(s);
+  const drawn = room.gun.gun;
+  // Out with the gun alone (the use control held: the rest lies), and lost on the county road before any checkpoint.
+  s.put(room.chain.stand.x, room.chain.stand.z);
+  s.run(R.chainTime + 0.2, { use: true });
+  s.input.state.use = false;
+  assert.equal(s.campaign.snapshot().doors.opened, true);
+  assert.equal(gearOf(s).gun, false);
+  s.put(0, -20);
+  s.run(0.5);
+  s.fell();
+  s.run(R.downBars[0] + 1);
+  assert.deepEqual([s.ended[0].failed, s.ended[0].next.id, s.ended[0].next.beyond], [true, 'start', false]);
+  // The failed screen's retry: the stored start is resumed. The room is as it was at the first step.
+  s.start({ resume: true });
+  const full = { gun: true, left: [{ id: `gun0:${drawn}`, kind: 'gun', x: 3.5, z: 9.5 }, { id: 'item1:ammo', kind: 'ammo', x: -4.5, z: 9.5 }, { id: 'item0:box', kind: 'box', x: -5.5, z: 9.5 }] };
+  assert.deepEqual([s.part('checkpoint').beyond, s.campaign.snapshot().doors.steps.shutterA], [false, 0]);
+  assert.deepEqual(gearOf(s), full);
+  assert.deepEqual(s.weapons.slots.filter((w) => w.unlocked).map((w) => w.id), ['pistol'], 'nothing found on the road is kept');
+  room = firstRoom(s);
+  const heardBefore = s.of('campaign:ring').length;
+  s.put(room.beside.x, room.beside.z);
+  s.run(5);
+  assert.deepEqual([s.campaign.snapshot().use.refused, s.campaign.snapshot().doors.opened, s.of('campaign:ring').length - heardBefore], ['gear', false, 0]);
+  // Taken, and out again; then the chapter begun anew from the pause screen: the same once more.
+  s.put(room.gun.x, room.gun.z + 1);
+  s.run(0.1);
+  s.put(room.beside.x, room.beside.z);
+  s.run(R.chainTime + 0.2, { use: true });
+  s.input.state.use = false;
+  assert.equal(s.campaign.snapshot().doors.opened, true);
+  s.start();
+  assert.equal(s.campaign.snapshot().doors.steps.shutterA, 0);
+  assert.equal(gearOf(s).gun, true);
+  assert.deepEqual(gearOf(s).left.map((t) => t.kind), ['gun', 'ammo', 'box']);
+  room = firstRoom(s);
+  s.put(room.beside.x, room.beside.z);
+  s.run(5);
+  assert.deepEqual([s.campaign.snapshot().use.refused, s.campaign.snapshot().doors.opened], ['gear', false]);
+  // And on a new page, "Continue" at the stored start.
+  const t = stage({ storage });
+  t.start({ resume: true });
+  assert.equal(gearOf(t).gun, true);
+  assert.equal(gearOf(t).left.length, 3);
+});
+
+test('gear: a save at the chapter\'s start that was written with the gun in the hand: the gun is carried, none lies on the table, and the chain works at once', () => {
+  const storage = storageStandIn();
+  const s = stage({ storage, seed: 2 });
+  s.start();
+  const drawn = s.part('road').draws.guns[0];
+  // The game writes its start before anything can be taken. This one says otherwise: the gun
+  // carried and half used, the box taken.
+  const save = stored(storage);
+  assert.equal(save.checkpoint.id, 'start');
+  save.checkpoint.weapons = { current: drawn, grenades: 2, guns: [{ id: 'pistol', mag: 12, reserve: null }, { id: drawn, mag: 2, reserve: 9 }] };
+  save.checkpoint.survivors[0].boxes = 1;
+  save.checkpoint.taken = [0];
+  storage.data.set(KEY, JSON.stringify(save));
+  const t = stage({ storage });
+  assert.deepEqual([t.campaign.stored().id, t.campaign.stored().beyond], ['start', false]);
+  t.start({ resume: true });
+  assert.deepEqual(gearOf(t), { gun: false, left: [{ id: 'item1:ammo', kind: 'ammo', x: -4.5, z: 9.5 }] });
+  assert.equal(lyingOf(t, 'gun').some((x) => x.zone === 'shelterA'), false, 'a gun that is carried lies nowhere');
+  const slot = t.weapons.slots.find((w) => w.id === drawn);
+  assert.deepEqual([slot.unlocked, slot.mag, slot.reserve, t.part('survivor').boxes], [true, 2, 9, 1], 'at the chapter\'s start what is stored is what is given');
+  assert.equal(t.campaign.snapshot().doors.steps.shutterA, 0);
+  const room = firstRoom(t);
+  t.put(room.beside.x, room.beside.z);
+  t.step();
+  assert.deepEqual(usesOfChain(t), [[null, null]]);
+  // It does not refuse; with the tin still on the table it is worked by the use control.
+  t.run(R.chainTime + 0.1, { use: true });
+  t.input.state.use = false;
+  assert.equal(t.campaign.snapshot().doors.opened, true);
+});
+
+test('gear: no bot is kept in: the shooter takes the gun long before the chain, and the idle bot, which goes for nothing, walks through the gun\'s reach on its way to the chain', () => {
+  for (const kind of ['shooter', 'idle']) {
+    for (const seed of [1, 2, 3, 4]) {
+      const s = stage({ seed });
+      s.start();
+      let tookAt = -1;
+      let ringAt = -1;
+      let upAt = -1;
+      for (let i = 0; i < 20 * 60 && upAt < 0; i++) {
+        s.play(kind, STEP);
+        const snap = s.campaign.snapshot();
+        if (tookAt < 0 && !snap.items.gear.gun) tookAt = snap.time;
+        if (ringAt < 0 && snap.doors.working === 'shutterA') ringAt = snap.time;
+        if (snap.doors.opened) upAt = snap.time;
+      }
+      assert.ok(tookAt > 0 && ringAt > tookAt && upAt > ringAt, `${kind}, seed ${seed}: gun ${tookAt}, ring ${ringAt}, up ${upAt}`);
+      assert.ok(upAt < 12, `${kind}, seed ${seed}: out after ${upAt.toFixed(2)} s`);
+      assert.equal(s.of('campaign:ring').filter((e) => e.state === 'begin').length, 1, 'one pull');
+    }
+  }
 });

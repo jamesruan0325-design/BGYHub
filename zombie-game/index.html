@@ -352,7 +352,7 @@ kbd {
 /* A button that waits for its second press says what that press costs. The sentence is longer than the button's
    name: it is set small and may take two lines, in the width the buttons have without it (a width of nothing
    that is then no less than the row's own keeps the sentence from widening the column). */
-.btn.is-sure { align-self: stretch; width: 0; min-width: 100%; padding-right: .9rem; color: var(--sodium); font-size: var(--fs-small); line-height: 1.25; letter-spacing: .08em; white-space: normal; }
+.btn.is-sure { align-self: stretch; width: 0; min-width: 100%; padding-right: .9rem; color: var(--sodium); font-size: var(--fs-small); line-height: 1.25; letter-spacing: .08em; white-space: normal; word-break: keep-all; }   /* Chinese breaks after its colon and not inside a word */
 .btn.is-sure::before { border-left-color: var(--sodium); }
 .is-arming .actions { pointer-events: none; }   /* a moment of grace so a held trigger cannot skip the report */
 
@@ -640,6 +640,22 @@ input[type="checkbox"]:focus-visible { outline: 2px solid var(--sodium); outline
    only a part wider than the column is cut. */
 .toast-text { min-width: 0; overflow: hidden; line-height: 1.25; text-overflow: ellipsis; word-break: keep-all; overflow-wrap: anywhere; }
 .toast-text span { white-space: nowrap; }
+
+/* A line of phrases (src/hud.js setPhrases and fillPhrases: a toast, the objective, a first-time line, the hint, the
+   view of a player who is down, the second lines of the screens' buttons, the failed screen's line). Each phrase is
+   a span that keeps to one line. Between two of them stands a separator: one space, as wide as a dot between two
+   spaces was, with the dot drawn behind it. A line wraps at that space, and a space at the end of a line takes no
+   room and shows nothing, so no dot hangs at the end of a line or stands at the start of the next (owner's
+   decision E-9). The dot's own character is in the separator for whoever reads the page's text, and is not shown. */
+#hud-root .sep {
+  --sep-gap: 1.3em; --sep-dot: .097em; --sep-at: 53.5%;
+  white-space: normal; word-spacing: var(--sep-gap);
+  background: radial-gradient(circle at 50% var(--sep-at), currentColor 0, currentColor calc(var(--sep-dot) - .5px), transparent calc(var(--sep-dot) + .5px)) no-repeat;
+}
+#hud-root :is(.cg-goal-text, .cg-down-way) .sep { --sep-dot: .13em; }      /* lines set in bold: a heavier dot, as their face has */
+html:lang(en) #hud-root .sep { --sep-gap: .58em; --sep-dot: .06em; --sep-at: 52%; }
+html:lang(en) #hud-root :is(.cg-goal-text, .cg-down-way) .sep { --sep-dot: .09em; }
+#hud-root .sep > i { display: none; }
 
 /* score, combo, pop-ups */
 .scorebox { top: var(--pad); right: var(--pad); display: flex; flex-direction: column; align-items: flex-end; }
@@ -1049,6 +1065,25 @@ input[type="checkbox"]:focus-visible { outline: 2px solid var(--sodium); outline
 /* a small frame or a phone on its side: there is no room for the manual, neither under the buttons nor beside them */
 @media (max-width: 760px) and (max-height: 560px) {
   .manual { display: none; }
+}
+/* ... nor has an upright phone under 720px of height, now that the title holds two games' buttons (with the card
+   under them the pitch lay under the first button at 568px and the name was cut at the top; in English, with a
+   stored run and a long record, the column still scrolled at 360 x 680 and 340 x 700, and on the narrowest at
+   320 x 720) */
+@media (orientation: portrait) and (max-width: 480px) and (max-height: 719px), (orientation: portrait) and (max-width: 339px) and (max-height: 739px) {
+  [data-screen="title"] .manual { display: none; }   /* the title alone: a pause of the wave game is as it was released */
+}
+/* ... nor has any window that sets the card under the menu (a narrow one, or a square or upright one wider than a
+   phone) while it is under 640px of height: at 500 x 600 the English pitch lay under the first button and the
+   name was cut at the top */
+@media (max-width: 640px) and (max-height: 639px), (min-width: 641px) and (max-aspect-ratio: 5/4) and (max-height: 639px) {
+  [data-screen="title"] .manual { display: none; }
+}
+/* A taller square or upright window wider than a phone keeps the card, and there a stored run's small button made
+   the column a few pixels taller than its frame (402 px in 398 at 900 x 720): with that button the column is set
+   closer. */
+@media (min-width: 641px) and (max-aspect-ratio: 5/4) and (min-height: 640px) {
+  [data-screen="title"] .menu-main:has(#btn-fresh:not([hidden])) { gap: .8rem; }
 }
 /* short landscape (phones on their side): tighten the menus until a 300px-high screen shows each of them whole */
 @media (max-height: 460px) {
@@ -1715,8 +1750,9 @@ html:lang(en) #fatal { text-wrap: balance; }
   .is-touch[data-game="campaign"] .cg-act[data-show="down"] ~ .coach { opacity: 0; }   /* the view of a player who is down ends where the block begins */
 }
 @media (orientation: portrait) {
-  /* ... and a phrase can be wider than the block: it breaks where it must. */
-  .is-touch[data-game="campaign"] .coach:is(.is-line, .is-road) > span > span { white-space: normal; }
+  /* ... and a phrase can be wider than the block: it breaks where it must, and only then. A phrase that fits a
+     line stays whole (a box of its own, as wide as the block at most), so the sentence wraps at its separators. */
+  .is-touch[data-game="campaign"] .coach:is(.is-line, .is-road) > span > span:not(.sep) { display: inline-block; max-width: 100%; white-space: normal; }
 }
 @media (orientation: portrait) and (max-width: 360px) {
   /* On the narrowest the longest sentence takes five lines, set closer so that it ends under the tip. The view

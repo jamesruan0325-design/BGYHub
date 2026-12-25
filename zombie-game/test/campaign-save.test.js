@@ -3,7 +3,9 @@
 // and reserves included; damaged or foreign input reads as "no save" and throws nothing; the
 // version field decides; and only the key zombie-night:campaign is ever touched. A save of the
 // preview (the build that went out before the best time and every try's times down were kept)
-// reads with defaults for what it lacks, under the same version. Run: npm test
+// reads with defaults for what it lacks, under the same version. And the guns a start at a stored
+// checkpoint gives (resumeGuns in src/campaign/checkpoint.js, owner's decision E-4), as a table:
+// the rule adds nothing to what is stored, so a checkpoint is the bytes it was. Run: npm test
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
@@ -27,6 +29,8 @@ function withStorage(storage, run) {
 
 const save = await import('../src/campaign/save.js');
 const { saveJSON } = await import('../src/storage.js');
+const { resumeGuns } = await import('../src/campaign/checkpoint.js');
+const { CONFIG } = await import('../src/config.js');
 
 const KEY = 'zombie-night:campaign';
 const BEST = '{"score":4936,"wave":7}';
@@ -349,4 +353,62 @@ test('storage that is missing, or that refuses, is "no save" and false, never an
     assert.equal(save.finishChapter('c1', { lamps: 1, time: 1 }), null);
     assert.equal(save.clearSave(), false);
   });
+});
+
+// ---- loaded guns at a start from a checkpoint (owner's decision E-4) ---------------------------
+
+test('loaded guns: the store is not asked to hold the rule: a checkpoint is the 565 bytes it was in the second preview, with the same fields', () => {
+  const storage = standIn();
+  withStorage(storage, () => save.writeCheckpoint(checkpoint()));
+  const raw = storage.data.get(KEY);
+  // Measured with the save code of the second preview (commit 2678e9e) on this same checkpoint.
+  assert.equal(raw.length, 565);
+  const kept = JSON.parse(raw);
+  assert.deepEqual(Object.keys(kept), ['v', 'chapters', 'checkpoint', 'taught']);
+  assert.deepEqual(Object.keys(kept.checkpoint), ['chapter', 'id', 'time', 'draws', 'survivors', 'weapons', 'taken', 'doors', 'tally']);
+  assert.deepEqual(Object.keys(kept.checkpoint.weapons), ['current', 'grenades', 'guns']);
+  assert.deepEqual(kept.checkpoint.weapons.guns.map((g) => Object.keys(g).join()), ['id,mag,reserve', 'id,mag,reserve', 'id,mag,reserve']);
+  assert.equal(kept.v, 1);
+  // What it holds is what was carried: 7 in the pistol, an empty rifle.
+  assert.deepEqual(kept.checkpoint.weapons, checkpoint().weapons);
+});
+
+test('loaded guns: beyond the chapter\'s start every magazine is full and the reserve is what was stored and at least one magazine\'s worth; at the start, what was stored', () => {
+  assert.deepEqual(CONFIG.campaign.rules.resumeAmmo, { magazines: 1 });
+  const stored = Object.freeze(checkpoint().weapons);
+  for (const g of stored.guns) Object.freeze(g);
+  Object.freeze(stored.guns);
+  // The checkpoint of this file: the pistol at 7, the submachine gun at 23 and 148, the rifle empty with 60 behind it.
+  assert.deepEqual(resumeGuns(stored, true), {
+    current: 'smg', grenades: 3,
+    guns: [{ id: 'pistol', mag: 12, reserve: null }, { id: 'smg', mag: 35, reserve: 148 }, { id: 'rifle', mag: 30, reserve: 60 }],
+  });
+  assert.deepEqual(resumeGuns(stored, false), checkpoint().weapons, 'at the chapter\'s start nothing is added');
+  assert.notEqual(resumeGuns(stored, false), stored, 'a record of its own');
+  assert.deepEqual(stored, checkpoint().weapons, 'and what was stored is not changed');
+  // Every gun of the game, empty: [gun, reserve given beyond the start].
+  const W = CONFIG.weapons;
+  const empty = { current: 'pistol', grenades: 0, guns: CONFIG.weaponOrder.map((id) => ({ id, mag: 0, reserve: Number.isFinite(W[id].reserveMax) ? 0 : null })) };
+  const given = resumeGuns(empty, true);
+  assert.deepEqual(given.guns.map((g) => [g.id, g.mag, g.reserve]).sort((a, b) => a[1] - b[1]),
+    [['launcher', 4, 4], ['sniper', 5, 5], ['shotgun', 6, 6], ['pistol', 12, null], ['rifle', 30, 30], ['smg', 35, 35]]);
+  assert.deepEqual([given.current, given.grenades], ['pistol', 0], 'no grenade is given');
+  // A table of single guns: [stored magazine, stored reserve, magazines of the rule] -> [magazine, reserve].
+  const one = (id, mag, reserve, magazines) => { const g = resumeGuns({ current: id, grenades: 0, guns: [{ id, mag, reserve }] }, true, magazines).guns[0]; return [g.mag, g.reserve]; };
+  const table = [
+    ['smg', 0, 0, 1, [35, 35]], ['smg', 0, 34, 1, [35, 35]], ['smg', 0, 35, 1, [35, 35]], ['smg', 9, 36, 1, [35, 36]], ['smg', 35, 280, 1, [35, 280]],
+    ['smg', 0, 0, 2, [35, 70]], ['smg', 0, 0, 0, [35, 0]], ['smg', 0, 0, 100, [35, 280]],          // more or fewer magazines, and never past the gun's most
+    ['launcher', 0, 0, 1, [4, 4]], ['launcher', 1, 11, 1, [4, 11]], ['launcher', 0, 0, 5, [4, 12]],
+    ['shotgun', 3, 51, 1, [6, 51]], ['sniper', 0, 2, 1, [5, 5]],
+    ['pistol', 0, null, 1, [12, null]], ['pistol', 1, null, 3, [12, null]],                         // an endless reserve is endless
+    ['smg', 99, 9999, 1, [35, 280]], ['smg', -4, -1, 1, [35, 35]], ['smg', 2.9, 40.7, 1, [35, 40]], // a save that says more than a gun holds
+  ];
+  for (const [id, mag, reserve, magazines, wants] of table) assert.deepEqual(one(id, mag, reserve, magazines), wants, `${id} stored with ${mag} and ${reserve}, ${magazines} magazine(s)`);
+  // At the chapter's start a count is cut to what the gun holds and nothing else is done to it.
+  assert.deepEqual(resumeGuns({ current: 'smg', grenades: 2, guns: [{ id: 'smg', mag: 99, reserve: 9999 }, { id: 'pistol', mag: 3, reserve: null }] }, false).guns,
+    [{ id: 'smg', mag: 35, reserve: 280 }, { id: 'pistol', mag: 3, reserve: null }]);
+  // A gun this build does not have is left out, as the guns pass it over; no record, no answer.
+  assert.deepEqual(resumeGuns({ current: 'pistol', grenades: 1, guns: [{ id: 'crossbow', mag: 1, reserve: 5 }, { id: 'pistol', mag: 2, reserve: null }] }, true).guns, [{ id: 'pistol', mag: 12, reserve: null }]);
+  assert.equal(resumeGuns(null, true), null);
+  assert.equal(resumeGuns({ current: 'pistol', grenades: 0 }, true), null);
 });

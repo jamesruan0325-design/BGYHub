@@ -347,6 +347,12 @@ export const CONFIG = {
       // this much health, on a retry and on "Continue" alike (owner's decision D-2); what is
       // stored stays the health as it was.
       resumeHealth: 60,
+      // resumeAmmo: a run that starts at a checkpoint beyond the chapter's start has every gun
+      // that was carried there loaded: its magazine full, and in reserve at least `magazines`
+      // magazines' worth, never more than the gun holds (owner's decision E-4). A gun whose
+      // reserve is endless keeps it; grenades and the medicine box are as stored; and what is
+      // stored stays what was carried, as with health. At the chapter's start nothing is added.
+      resumeAmmo: { magazines: 1 },
       box: { heal: 60, time: 3, carry: 1, friendBelow: 60, friendCone: 30 },
       // Seconds on the ground before dying: the first, the second, the third and every later time.
       // downEye: metres above the ground of the eye of a player who is down.
@@ -415,15 +421,18 @@ export const CONFIG = {
       //   10 + 7p with 0.45: 90 % ± 5 (36 of 40); with 0.40: 83 % ± 6 (33 of 40).
       //   12 + 8p with 0.45: 60 % ± 8 (24 of 40); with 0.40: 73 % ± 7; with 0.35: 70 % ± 7.
       //   Both stay: the larger tide costs 30 points ± 7 and puts the phone player at the lower
-      //   edge of its band (60 to 85 %, aimed at 72 to 82 %), with 8 of its 16 lost tries in a
-      //   tide on the road; a step of tide.runners shows no effect beyond its error at either
-      //   size. The one number moved was the gate's (events.gate.solo.awake): what the
-      //   confirming runs say of it is written there.
-      //   With the gate's count at [6, 10], the same seeds, tide.solo.base alone: 9 73 % ± 7
-      //   (29 of 40), 10 80 % ± 6 (32 of 40), 11 68 % ± 7 (27 of 40). One step either way reads
-      //   lower, seed by seed by 8 points ± 7 and 13 ± 8: a step of one is not told from a new
-      //   draw of the same runs. At 11, 11 of the 13 lost tries fell in the gate's hold and 2
-      //   in a Lull. If the prologue is too easy, base is the number to move first, to 11.
+      //   edge of the band it had then (60 to 85 %, aimed at 72 to 82 %), with 8 of its 16 lost
+      //   tries in a tide on the road; a step of tide.runners shows no effect beyond its error
+      //   at either size. The one number that tuning moved was the gate's
+      //   (events.gate.solo.awake, to [6, 10]); the owner has taken it back since (decision
+      //   E-1), and what was measured of it is written there.
+      //   With the gate's count at [6, 10], as it was then, the same seeds, tide.solo.base
+      //   alone: 9 73 % ± 7 (29 of 40), 10 80 % ± 6 (32 of 40), 11 68 % ± 7 (27 of 40). One step
+      //   either way reads lower, seed by seed by 8 points ± 7 and 13 ± 8: a step of one is not
+      //   told from a new draw of the same runs. At 11, 11 of the 13 lost tries fell in the
+      //   gate's hold and 2 in a Lull. base stays 10 (E-1). If a player says the prologue is
+      //   too easy, base is the number to move first, to 11: on seeds 701 to 724 it read the
+      //   phone player at 71 % ± 9 (17 of 24), with the gate's count at [6, 10].
       tide:  { solo: { base: 10, perProgress: 7, pulse: 4 }, squad: { base: 18, perProgress: 8, pulse: 6 },
                pulseEvery: 2.5, tightLess: 2, runners: 0.45, spitterFrom: 0.35, exploderFrom: 0.5,
                maxTime: 45, endAwake: 4, mercy: 85, mercyFor: 3, warn: 3,
@@ -463,35 +472,48 @@ export const CONFIG = {
     },
     events: {
       // slide: seconds the leaves take to travel one step; the opening can be walked when they have arrived.
-      // gate.solo stays at the start values. Choosing, phone player, tides of 10 + 7p with 0.4 of
-      // them runners, arrived without a retry: awake [6, 10], refill 4 and notice 3, each moved
-      // alone, 80 % ± 9 (16 of 20) against 85 % ± 8 (17 of 20): no move larger than its error.
+      // speaker.touchLeast: on a touch page, while the hold runs, one shot that finds the loudspeaker takes at
+      // least this much of its health, whatever the gun and the distance: three shots are enough (E-7). The
+      // pellets of one cartridge are one shot. On a mouse page a shot takes what the gun gives.
+      // gate.solo stays at the start values (first tuning). Choosing, phone player, tides of
+      // 10 + 7p with 0.4 of them runners, arrived without a retry: awake [6, 10], refill 4 and
+      // notice 3, each moved alone, 80 % ± 9 (16 of 20) against 85 % ± 8 (17 of 20): no move
+      // larger than its error.
       // solo.runners, squad.runners: the share of a refill that runs (D-20). It was the tide's
       // (director.tide.runners, 0.45 when the gate was last measured) and is the gate's own now,
       // at the start value 0.35. What a notice calls runs, all of it, as before.
-      // solo.awake: [6, 10], was [5, 8]. Second tuning, the same runs up to the gate, arrived
-      //   without a retry. Choosing, seeds 501 to 540: phone player [5, 8] 90 % ± 5 (36 of 40),
-      //   [6, 10] 80 % ± 6 (32 of 40), four runs lost in the hold and none won; mouse player
-      //   88 % ± 5 (35 of 40) and 93 % ± 4 (37 of 40), two lost and four won. Moved alone the
-      //   other two did as much to the phone player within their errors (runners 0.45 83 % ± 6,
+      // solo.awake: [5, 8], the count of the design and of the first preview. The second preview
+      //   had [6, 10]: the second tuning raised it to make the hold harder, when the phone
+      //   player was to arrive without a retry in 60 to 85 % of its runs. The owner has taken
+      //   it back (decision E-1): the prologue stays on the easy side (that band has no upper
+      //   edge now), and the one place where first tries are lost is to have fewer infected
+      //   at once. The reason is a person's, not a measurement: nobody should expect an effect
+      //   in the bots' rates, because three readings of [5, 8] against [6, 10] for the phone
+      //   player disagree: 3.75 points ± 3.7 more runs arrived without a retry over 80 seeds
+      //   (501 to 540 and 601 to 640), 19 against 22 of 24 on seeds 701 to 724, 18 against 20
+      //   of 24 on seeds 961 to 984; the mouse player read 9 against 8 of 12 (701 to 712) and
+      //   23 against 21 of 24 (961 to 984).
+      //   What the second tuning measured, the same runs up to the gate, arrived without a
+      //   retry. Choosing, seeds 501 to 540: phone player [5, 8] 90 % ± 5 (36 of 40), [6, 10]
+      //   80 % ± 6 (32 of 40), four runs lost in the hold and none won; mouse player 88 % ± 5
+      //   (35 of 40) and 93 % ± 4 (37 of 40), two lost and four won. Moved alone the other
+      //   two did as much to the phone player within their errors (runners 0.45 83 % ± 6,
       //   refill 4 83 % ± 6), and the count with runners 0.45 gave 85 % ± 6: the three cannot
-      //   be told apart, and two together are not harder than one. The count was moved and not
-      //   the runners because the phone player's aim does not get worse with a runner at arm's
-      //   length and a person's does. solo.runners and solo.refill stay.
-      //   Confirming, seeds 601 to 640 and 601 to 620: phone player 90 % ± 5 (36 of 40), above
-      //   its band of 60 to 85 %; mouse player 70 % ± 10 (14 of 20), under its 75 %. All runs
-      //   with [6, 10] together: phone 85 % ± 4 (68 of 80), mouse 85 % ± 5 (51 of 60). The
-      //   start values on the confirming seeds: phone 88 % ± 5 (35 of 40), mouse 80 % ± 9
-      //   (16 of 20). So [6, 10] against [5, 8], seed by seed over all seeds: phone 6 runs
-      //   lost and 3 won of 80, 4 points ± 4; mouse 5 lost and 5 won of 60. The move did not
-      //   bring the phone player down on new seeds. Lost in this hold, phone player, of 40
-      //   runs: [4, 6] none, [5, 8] 1 and 4, [6, 10] 5 and 3 (choosing and confirming seeds).
-      //   Two of three lost first tries fall in this hold (phone 8 of 12, mouse 6 of 9): if
-      //   the prologue is too hard, this count is the number to move first, back to [5, 8]
-      //   and then to [4, 6] (93 % ± 4, 37 of 40, on the choosing seeds).
+      //   be told apart, and two together are not harder than one. solo.runners and
+      //   solo.refill stayed.
+      //   Confirming, seeds 601 to 640 and 601 to 620, with [6, 10]: phone player 90 % ± 5
+      //   (36 of 40), mouse player 70 % ± 10 (14 of 20). All runs with [6, 10] together:
+      //   phone 85 % ± 4 (68 of 80), mouse 85 % ± 5 (51 of 60). With [5, 8] on the confirming
+      //   seeds: phone 88 % ± 5 (35 of 40), mouse 80 % ± 9 (16 of 20). So [6, 10] against
+      //   [5, 8], seed by seed over all those seeds: phone 6 runs lost and 3 won of 80; mouse
+      //   5 lost and 5 won of 60. Lost in this hold, phone player, of 40 runs: [4, 6] none,
+      //   [5, 8] 1 and 4, [6, 10] 5 and 3 (choosing and confirming seeds). Two of three lost
+      //   first tries fall in this hold (phone 8 of 12, mouse 6 of 9): if the prologue is
+      //   still too hard for a person, [4, 6] is the next step (93 % ± 4, 37 of 40, on the
+      //   choosing seeds).
       gate: { steps: 4, stepTime: 15, stepWidth: 2, passFrom: 2, noticeEvery: 15, bridgeShare: 0.7, slide: 1.5,
-              solo: { awake: [6, 10], refill: 3, notice: 2, runners: 0.35 }, squad: { awake: [10, 16], refill: 4, notice: 3, runners: 0.35 },
-              speaker: { health: 60, saves: 15 }, bruteAtStep: 4 },
+              solo: { awake: [5, 8], refill: 3, notice: 2, runners: 0.35 }, squad: { awake: [10, 16], refill: 4, notice: 3, runners: 0.35 },
+              speaker: { health: 60, saves: 15, touchLeast: 20 }, bruteAtStep: 4 },
       bus:  { seat: 5, tries: [5, 25, 45, 65, 85], open: 88, awake: [8, 16], refill: 4, perTry: 4, bruteAtTry: 4, leaveAfter: 2 },
     },
     squad: {
@@ -512,7 +534,12 @@ export const CONFIG = {
                   alarm: { strokes: 3, gap: 0.6, wake: 35, runners: 6, every: 20 }, brass: { rings: 3, within: 4 } },
       snuffer:  { health: 90, speed: 6.5, strike: 1.5, lamps: 3, darkAt: 2 },
     },
-    touch: { tideMul: 1 },
+    // The touch page's own numbers. tideMul: a tide's total is multiplied by it there. bracket: while the
+    // gate is held and its loudspeaker plays, the loudspeaker's bracket is never smaller than this many CSS
+    // pixels there, wide and high, and what the bracket encloses is what a shot finds (E-7; the hit is taken
+    // on the screen: src/campaign/events.js). On a mouse page the bracket keeps hud.bracketMin and the
+    // loudspeaker its box.
+    touch: { tideMul: 1, bracket: 44 },
     // The test bots (src/campaign/bot.js). Switches for measuring, not numbers of the game; every one is 0 as
     // the game ships. speaker: 0, the bot leaves the gate's loudspeaker alone; above 0, it shoots it out once
     // the hold has run that many seconds. reaction and aimError: 0, every bot has its own (the mouse player's
@@ -533,9 +560,9 @@ export const CONFIG = {
       straight: 30, arrive: 4, back: 3,
       notice: 5, refusal: 1.6, tideAfter: 2, notch: 0.9,
       bracketWithin: 70, bracketSize: 1.5, bracketMin: 18, bracketMax: 64,
-      // The mark on the goal's own thing (a chain, the control box): shown within `markWithin`
-      // metres, `markChain` and `markBox` metres over the ground (the chain's loop, the box's
-      // button). edge: how far out from the middle of the screen the arrow to a loudspeaker that
+      // The mark on the goal's own thing (a chain, the control box, a thing on a table): shown
+      // within `markWithin` metres, `markChain` and `markBox` metres over the ground (the chain's
+      // loop, the box's button), `markThing` metres over what a thing to take lies on. edge: how far out from the middle of the screen the arrow to a loudspeaker that
       // is off the screen stands, as parts of half the width (`x`) and half the height (`y`);
       // upward it keeps `top` of the height under the screen's top edge (the objective, the
       // toasts and a touch page's gun strip are there);
@@ -545,18 +572,24 @@ export const CONFIG = {
       // sine of the angle over the level) lets it. hint: seconds of play the mode's first-run
       // hint stays up, and hintGap: seconds after it before a first-time line may come (its
       // fade); unlock: seconds the new-weapon plate is up (its animation's length).
-      markWithin: 40, markChain: 1.9, markBox: 1.6,
+      markWithin: 40, markChain: 1.9, markBox: 1.6, markThing: 0.35,
       edge: { x: 0.8, y: 0.66, top: 0.35, half: 34, up: 0.3, lift: 0.5 },
       hint: 10, hintGap: 1, unlock: 4.6,
     },
     // What a first run is told (src/campaign/coach.js). Seconds: a line stays up `show`, the next
     // comes no sooner than `gap` after it, and one that has waited `drop` since its occasion was
     // last there is dropped; `cap`: how long health must have stood at the cap. Metres: no line
-    // comes up while an infected that is awake is within `fight`; a sleeper counts as in view
-    // within `sleeper`, the gate's control box within `gateBox`. viewShare: the part of the
-    // view's width, from its middle, in which a thing counts as in view.
+    // comes up while an infected that is awake is within `fight`; the gate's control box counts
+    // as in view within `gateBox`. viewShare: the part of the view's width, from its middle, in
+    // which a thing counts as in view.
     // `take`: a thing to take counts as near within these metres, whichever way the player looks.
-    coach: { show: 6, gap: 4, drop: 20, fight: 4, cap: 3, sleeper: 25, gateBox: 20, take: 6, viewShare: 0.8 },
+    // The sleeper's line shows a sleeper (owner's decision E-8): one that sleeps within `sleeper`
+    // metres, the middle of its body inside the middle `sleeperShare` of the view both ways (0.5:
+    // the middle half), and nothing awake within `sleeperCalm` metres of the player.
+    coach: {
+      show: 6, gap: 4, drop: 20, fight: 4, cap: 3, gateBox: 20, take: 6, viewShare: 0.8,
+      sleeper: 12, sleeperShare: 0.5, sleeperCalm: 15,
+    },
     // The screens of the mode (src/hud.js, src/main.js). endView: where the finished screen of a
     // chapter looks from and at, each [x, y, z] in the chapter's own metres; the view sways `sway`
     // metres to either side once in `period` seconds, with a field of view of `fov` degrees.

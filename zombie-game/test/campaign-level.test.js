@@ -283,6 +283,42 @@ test('rule 5: an entry yard that lies on the way is not a dead end', () => {
   assert.equal(result.errors.length, 1);
 });
 
+test('rule 6: the first room\'s things are the level\'s to name: three spots in the shop, its shutter to keep down, the farthest 7.6 m from the start with the doors shut', () => {
+  assert.deepEqual({ ...clean.stats.gear, farthest: Math.round(clean.stats.gear.farthest * 10) / 10 }, { spots: 3, door: 'shutterA', farthest: 7.6 });
+  // A level that marks nothing has no such room, and the rule asks nothing of it.
+  const none = planted((d) => { for (const p of [...d.spots.item, ...d.spots.weapon]) delete p.gear; });
+  assert.deepEqual([none.ok, none.stats.gear], [true, null]);
+});
+
+test('rule 6: a marked thing that cannot be walked to while the doors are shut, and a first room whose shutter has no chain inside it, are named', () => {
+  // The shop's zone drawn out over the pavement, and the gun laid there: in the zone, on open
+  // ground, with a way to the end, and on the wrong side of the shutter.
+  const outside = planted((d) => { d.zones.find((z) => z.id === 'shelterA').r = [-6.5, 3.5, 6.5, 18.5]; d.spots.weapon[0].at = [0, 5]; });
+  failsWith(outside, 'rule 6', ['the spot marked gear at (0, 5)', 'Red Star Auto', 'cannot be walked to from the start while the doors are shut']);
+  assert.equal(outside.errors.length, 1, outside.errors.join('\n'));
+  // The chain hung on the street side.
+  const chain = planted((d) => { d.doors.find((x) => x.id === 'shutterA').chain = { at: [2.5, 6.5], stand: [2.5, 5.6] }; });
+  failsWith(chain, 'rule 6', ['3 spots are marked gear', 'no shutter with a chain inside it']);
+  assert.deepEqual([chain.errors.length, chain.stats.gear.door], [1, null]);
+  // A crate dropped on the gun's table: rule 1 says the spot is in a solid, rule 6 that nobody gets to it.
+  const crate = planted((d) => { d.solids.push({ r: [3, 9, 4, 10], h: 1, kind: 'wall' }); });
+  failsWith(crate, 'rule 1', ['weapon spot', '(3.5, 9.5)', 'not on open ground']);
+  failsWith(crate, 'rule 6', ['the spot marked gear at (3.5, 9.5)', 'cannot be walked to']);
+});
+
+test('data: a thing marked for the first room lies in the zone the chapter starts in, always lies, and at most one of them is a gun', () => {
+  failsWith(planted((d) => { d.spots.weapon[1].gear = true; }), 'data', ['weapon spot 1 is marked gear', 'the zone "market"', 'the zone the chapter starts in ("shelterA")']);
+  failsWith(planted((d) => { d.spots.item[4].gear = true; }), 'data', ['item spot 4 is marked gear', 'the zone "oldstreet"']);
+  failsWith(planted((d) => { d.spots.item[1].tier = 'need'; }), 'data', ['item spot 1 is marked gear', '\'sure\' and names its kind']);
+  failsWith(planted((d) => { delete d.spots.item[0].kind; }), 'data', ['item spot 0 is marked gear', 'names its kind']);
+  failsWith(planted((d) => { d.spots.weapon.push({ at: [3.5, 10.5], pick: ['shotgun'], gear: true }); }), 'data', ['more than one weapon spot is marked gear']);
+  // The gun for somebody alone is one of those the spot picks from.
+  failsWith(planted((d) => { d.spots.weapon[0].alone = 'rifle'; }), 'data', ['weapon spot 0 lays "rifle" for somebody alone', 'not one of the guns it picks from']);
+  // Only `true` marks: anything else is no mark, as a spot without the field is none.
+  const level = compileLevel({ ...LEVEL, spots: { ...LEVEL.spots, weapon: LEVEL.spots.weapon.map((w, i) => (i === 1 ? { ...w, gear: 'yes' } : w)) } });
+  assert.deepEqual(level.spots.weapon.map((w) => w.gear), [true, false, false]);
+});
+
 test('variants are linted as levels of their own, and their messages carry their id', () => {
   const result = planted((d) => {
     d.variants.push({ id: 'east-alley-shut', solids: [{ r: [5, -86, 17, -83], h: 2.59, kind: 'building' }] });      // a container closes an alley
@@ -458,8 +494,14 @@ test('compile: every spot, checkpoint and spawn lies in a zone and on open groun
   }
   assert.equal(checked, 47 + 14 + 3 + 5 + 4 + 6 + 3 + 12);
   // A spot keeps what the data says of it.
-  assert.deepEqual(level.spots.item[0], { x: -5.5, z: 9.5, zone: 'shelterA', metres: level.spots.item[0].metres, tier: 'sure', kind: 'box' });
+  assert.deepEqual(level.spots.item[0], { x: -5.5, z: 9.5, zone: 'shelterA', metres: level.spots.item[0].metres, tier: 'sure', kind: 'box', gear: true });
   assert.deepEqual(level.spots.weapon[0].pick, ['shotgun', 'smg']);
+  // The first table's gun for somebody who walks alone; the road's two guns have none, their pick is of one.
+  assert.deepEqual(level.spots.weapon.map((w) => w.alone), ['smg', null, null]);
+  // The first room's things are the ones the data marks: two on one table of the shop, the gun on the other.
+  assert.deepEqual(level.spots.item.map((it) => it.gear), [true, true, ...new Array(12).fill(false)]);
+  assert.deepEqual(level.spots.weapon.map((w) => w.gear), [true, false, false]);
+  assert.deepEqual(LEVEL.spots.item.filter((it) => it.gear).map((it) => it.at), [[-5.5, 9.5], [-4.5, 9.5]]);
   assert.equal(level.spots.item.filter((it) => it.tier === 'luck').every((it) => it.kind === null), true);
   // The zone of an entry is the one its line names, and for every yard that is also where it lies.
   for (const e of level.spots.entry) assert.equal(e.zone, level.zoneAt(e.x, e.z).id);
@@ -555,6 +597,19 @@ test('compile: a lamp is a post 0.32 m square and 7.25 m high, with its arm and 
   assert.deepEqual(level.lamps.filter((l) => l.zone === 'road').map((l) => l.z), [-8, -31, -57]);
 });
 
+test('chapter 1: the first view looks at the first room\'s gun, the first thing the objective marks (E-5, E-10)', () => {
+  const level = compileLevel(LEVEL);
+  const gun = level.spots.weapon.find((p) => p.gear);
+  assert.ok(gun, 'the room has a marked gun');
+  // The measure of the player's yaw: 0 looks along -z, a turn to the right is negative.
+  const to = Math.atan2(-(gun.x - level.start.x), -(gun.z - level.start.z));
+  const off = Math.abs(Math.atan2(Math.sin(to - level.start.yaw), Math.cos(to - level.start.yaw))) * 180 / Math.PI;
+  // An upright phone sees 28.8 degrees to either side, and the middle 40 % of its width is free of the
+  // thumbs' parts: the gun within 10 degrees of the middle of the view is inside that at every size.
+  assert.ok(off <= 10, `the gun's table is ${off.toFixed(1)} degrees off the middle of the first view`);
+  failsWith(planted((d) => { d.checkpoints[1].yaw = 'north'; }), 'data', ['checkpoint "market"', 'yaw']);
+});
+
 test('compile: checkpoints and events carry their place along the way, and the gate event fits the gate', () => {
   const level = compileLevel(LEVEL);
   assert.deepEqual(level.checkpoints.map((cp) => cp.id), ['start', 'market', 'beyond']);
@@ -562,6 +617,9 @@ test('compile: checkpoints and events carry their place along the way, and the g
   near(level.checkpoints[1].metres, 187.0, 'the market\'s north door');
   assert.equal(level.checkpoints[1].zone, 'riverlane');
   assert.deepEqual(level.checkpoints[0].spawn[0], { x: level.start.x, z: level.start.z });
+  // Where a run that starts there looks: the chapter's start has no view of its own (the start's), the two
+  // beyond it look up the road, whatever the start's view is.
+  assert.deepEqual(level.checkpoints.map((cp) => cp.yaw), [null, 0, 0]);
   // The third lies on the hall's side of the gate, behind the gate's door, and has both its names.
   const beyond = level.checkpoints[2];
   const door = level.doors.gate;

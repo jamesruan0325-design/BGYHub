@@ -263,7 +263,7 @@ function buildAmmo(lit, glow) {
   }
 }
 
-/** White first-aid case with a red cross on both faces. */
+/** White first-aid case with a green cross on both faces: the colour of its own light, and no organisation's emblem. */
 function buildHealth(lit, glow) {
   const WHITE = 0xf4f5f0;
   const GREY = 0x565c62;
@@ -274,8 +274,8 @@ function buildHealth(lit, glow) {
   lit.add(box(0.035, 0.06, 0.07), GREY, [-0.085, 0.2, 0]);
   lit.add(box(0.06, 0.07, 0.215), 0x9aa1a8, [0.17, 0.09, 0]);               // latches
   lit.add(box(0.06, 0.07, 0.215), 0x9aa1a8, [-0.17, 0.09, 0]);
-  glow.add(box(0.26, 0.085, 0.218), 0xff2030, [0, -0.075, 0]);
-  glow.add(box(0.085, 0.26, 0.218), 0xff2030, [0, -0.075, 0]);
+  glow.add(box(0.26, 0.085, 0.218), 0x35ff6c, [0, -0.075, 0]);
+  glow.add(box(0.085, 0.26, 0.218), 0x35ff6c, [0, -0.075, 0]);
 }
 
 /** Ribbed fragmentation grenade with a fuse, safety lever and pin ring. */

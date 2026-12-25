@@ -55,9 +55,12 @@ import { createPacing, gateHold, gaugeThreat, strainWeight, STATES } from '../sr
 // Dread that passes), so in C both are switched off, and the director of C is the one those
 // scripts were written for. The two rules have tests of their own further down, on C with one
 // rule or both at the values a test names (withRules).
-// The second tuning moved one number of the gate's hold, the count of awake infected it keeps
-// (events.gate.solo.awake, [6, 10] where design 7.7 has [5, 8]); C has the design's, which the
-// scripts of the hold count by, and a test of its own holds the game's.
+// The count of awake infected the gate's hold keeps (events.gate.solo.awake) is the design's
+// again, [5, 8]: the second tuning had raised it to [6, 10] to make the hold harder (the second
+// preview has that count), and the owner took it back (decision E-1: the prologue stays on the
+// easy side, with fewer infected at once in the one place where first tries are lost). C names
+// the design's count on its own, so that the scripts of the hold count by it whatever the game
+// has, and a test of its own holds the game's.
 const SHIPPED = CONFIG.campaign;
 const START_VALUES = {
   tide: { solo: { base: 7, perProgress: 5 }, runners: 0.2, firstAfter: { metres: 0, clock: 0 } },
@@ -160,10 +163,11 @@ test('the five states, and the director\'s numbers as the game ships them: desig
   assert.deepEqual([S.lull.length, S.lull.afterDown, S.lull.endAwake], [[10, 18], [20, 28], 3]);
   assert.deepEqual(S.hold, { refillEvery: 4, mercy: 85, mercyFor: 3, mercyOff: 6, mercyMax: 2 });
   assert.equal(S.standers.share, 0.6);
-  // Moved by the second tuning (after the rules of the first walk): the gate's hold keeps 6
-  // rising to 10 awake, not 5 rising to 8. Its refill, its notices and its own share of runners
-  // (owner's decision D-20) are at their start values, and so is everything of the director.
-  assert.deepEqual(SHIPPED.events.gate.solo, { awake: [6, 10], refill: 3, notice: 2, runners: 0.35 });
+  // The gate's hold keeps 5 rising to 8 awake, the count of design 7.7. The second tuning (after
+  // the rules of the first walk) had moved it to 6 rising to 10; the owner took it back (E-1).
+  // Its refill, its notices and its own share of runners (owner's decision D-20) are at their
+  // start values, and so is everything of the director.
+  assert.deepEqual(SHIPPED.events.gate.solo, { awake: [5, 8], refill: 3, notice: 2, runners: 0.35 });
   assert.deepEqual(SHIPPED.events.gate.squad, { awake: [10, 16], refill: 4, notice: 3, runners: 0.35 });
   // The transitions below run with the start values and with the two later rules off, and
   // nothing else differs between the two sets.
@@ -618,12 +622,15 @@ test('Hold: the awake count is kept at a target that rises from 5 to 8, by up to
   assert.equal(spawns(l).filter((o) => o.why === 'hold').length, 1);
 });
 
-test('Hold: with the numbers the game ships with the target rises from 6 to 10', () => {
+test('Hold: with the numbers the game ships with the target rises from 5 to 8, the design\'s count, and not from 6 to 10', () => {
   const shipped = (elapsed) => gateHold(SHIPPED, { solo: true, step: Math.floor(elapsed / 15), elapsed, seconds: 60, notices: 0 });
-  assert.deepEqual([shipped(0).awake, shipped(0).refill, shipped(0).runners, shipped(0).perNotice], [[6, 10], 3, 0.35, 2]);
-  // With 5 awake at the start 1 is sent (6); in the middle the target is 8; at the end 10, and
-  // a refill never sends more than 3.
-  for (const [elapsed, awake, pending, sent] of [[0, 5, 0, 1], [0, 6, 0, 0], [0, 4, 1, 1], [30, 5, 0, 3], [30, 7, 0, 1], [30, 8, 0, 0], [60, 9, 0, 1], [60, 6, 0, 3], [60, 10, 0, 0]]) {
+  assert.deepEqual([shipped(0).awake, shipped(0).refill, shipped(0).runners, shipped(0).perNotice], [[5, 8], 3, 0.35, 2]);
+  // The hold the game describes to the director is the hold the scripts above count by.
+  for (const elapsed of [0, 14, 30, 58, 60, 90]) assert.deepEqual(shipped(elapsed), gate(elapsed));
+  // With 4 awake at the start 1 is sent (5) and with 5 none: the sixth that the second tuning's
+  // count kept awake from the first second is not ordered. In the middle the target is 7 (6.5,
+  // rounded), not 8; at the end 8, not 10; and a refill never sends more than 3.
+  for (const [elapsed, awake, pending, sent] of [[0, 4, 0, 1], [0, 5, 0, 0], [0, 3, 1, 1], [30, 5, 0, 2], [30, 6, 0, 1], [30, 7, 0, 0], [60, 7, 0, 1], [60, 4, 0, 3], [60, 8, 0, 0], [60, 9, 0, 0]]) {
     const p = make(0.5, {}, withRules());
     const l = intoDread(p);
     const n = spawns(l).length;
@@ -632,7 +639,7 @@ test('Hold: with the numbers the game ships with the target rises from 6 to 10',
     assert.equal(spawns(l).length - n, sent, `${elapsed} s in, ${awake} awake, ${pending} waiting`);
   }
   // Over a whole hold in which the player kills everything at once, as many are ordered as with
-  // the design's count: the refill, not the target, is then the limit (15 refills of 3).
+  // any count: the refill, not the target, is then the limit (15 refills of 3).
   const pacing = make(0.5, {}, withRules());
   const log = intoDread(pacing);
   const from = log.clock;
@@ -1215,9 +1222,15 @@ test('the draws of a run: the start gun, the Standers, the luck items; the same 
   const filled = level.spots.item.map(() => 0);
   const runs = 2000;
   let standing = 0;
+  // The squad's run of a seed: the first table's gun is the draw's. Alone it is the sub-machine gun
+  // (the level's `alone`), and nothing else of the run is another: the draw was made all the same.
+  const squad = (seed) => { const p = createPacing(C, mulberry32(seed)); return p.reset({ level, solo: false }); };
   for (let seed = 1; seed <= runs; seed++) {
     const d = draws(seed);
-    guns[d.guns[0]]++;
+    const q = squad(seed);
+    assert.equal(d.guns[0], 'smg', 'alone: the sub-machine gun, whatever was drawn');
+    assert.deepEqual([d.guns.slice(1), d.standers, d.items], [q.guns.slice(1), q.standers, q.items], 'and the rest of the run as the squad draws it');
+    guns[q.guns[0]]++;
     assert.deepEqual(d.guns.slice(1), ['rifle', 'sniper']);
     d.items.forEach((item, k) => { if (item) filled[k]++; });
     standing += d.standers.filter(Boolean).length;

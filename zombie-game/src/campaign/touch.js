@@ -13,6 +13,14 @@
 //       survivor part's snapshot: reach.giveUp.offered): holding it gives the try up
 //   MED shows while a medicine box is carried, standing or on the ground
 //
+// One thing more is the touch page's alone (owner's decision E-7): its auto-fire takes the gate's
+// loudspeaker while the hold runs. For the length of a run this part hands the input layer the
+// gate part's answer (src/campaign/events.js, sight()): how far along the crosshair a shot would
+// find the loudspeaker now, or -1. The layer asks it only while no infected is under the
+// crosshair, and looks for walls and for the infected on the way itself (src/input.js,
+// autoFireAt). When the run is left the layer is told to ask nothing, as on a page that never
+// played one.
+//
 // On a page without touch controls the input layer does nothing with any of it.
 const GIVE_UP = 'campaign.down.touchGiveUp';      // what a screen reader is told the button does then
 
@@ -21,6 +29,17 @@ export function createTouch(ctx, host) {
   let use = null;              // the verb of the thing in reach, true when it names none, null when nothing is
   let heal = false;            // a medicine box is carried
   let give = false;            // down, and the way out of the try is offered
+
+  /** What the page's auto-fire is answered while a run is on: the gate's loudspeaker, where the gate part says it is found. */
+  function loudspeaker(eye, aim) {
+    const gate = host.part('gate');
+    return gate && typeof gate.sight === 'function' ? gate.sight(eye, aim) : -1;
+  }
+
+  function aimAt(find) {
+    const input = ctx.input;
+    if (input && typeof input.autoFireAt === 'function') input.autoFireAt(find);
+  }
 
   function show() {
     const input = ctx.input;
@@ -54,6 +73,7 @@ export function createTouch(ctx, host) {
       heal = carried();
       give = false;
       show();
+      aimAt(loudspeaker);
     },
     leave() {
       on = false;
@@ -61,6 +81,7 @@ export function createTouch(ctx, host) {
       heal = false;
       give = false;
       show();
+      aimAt(null);
     },
     step() {
       const now = carried();

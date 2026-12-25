@@ -1,6 +1,7 @@
 // A habit of the campaign's bots (src/campaign/bot.js): the chains of the shutters. A shutter is
 // worked by standing still beside its chain for three seconds (src/campaign/use.js): the bot
-// walks to the place where one stands to pull it, and stands. It does so for a shutter that is
+// walks to the place where one stands to pull it, and stands; where standing does not work the
+// chain it holds the use control, as the prompt says. It does so for a shutter that is
 // shut and in its way out of the shelter it stands in, and for the last shutter once it is
 // inside the hall, which finishes the chapter.
 //
@@ -32,7 +33,15 @@ export function createChain(ctx, me) {
       // Shut and to be opened, or open and to be pulled down behind it.
       if (chain.role === 'open' ? open : !open) continue;
       const left = me.goTo(chain.stand.x, chain.stand.z, dt);
-      if (left <= STAND_WITHIN) me.stop();
+      if (left <= STAND_WITHIN) {
+        me.stop();
+        // A chain that standing does not work (the first room's while a thing of the room lies
+        // untaken: the idle bot, which goes for nothing, leaves the west table as it is) is worked
+        // as its prompt says, by the use control, held.
+        const use = ctx.campaign.part('use');
+        const now = use && use.snapshot ? use.snapshot() : null;
+        if (now && now.id === chain.id && !now.still && !now.blocked) me.use();
+      }
       return true;
     }
     return false;

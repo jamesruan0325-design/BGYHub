@@ -60,7 +60,7 @@ export const STRINGS = {
     'campaign.gate.started': '伸缩门启动 · 守 {n} 秒 · 开到一半就能过',
     'campaign.gate.passable': '门缝够宽了 · 可以过',
     'campaign.gate.open': '门开了',
-    'campaign.gate.silenced': '喇叭哑了 · 少等 {n} 秒',
+    'campaign.gate.silenced': '喇叭哑了 · 少守 {n} 秒',
     // What the checkpoint's loudspeaker says: notice n is line n, and a fifth begins again.
     'campaign.notice.1': '各位居民：检查站今晚不放行，请回家关好门窗。',
     'campaign.notice.2': '请勿在街上逗留。看见灯下站着的人，不要靠近。',
@@ -69,8 +69,8 @@ export const STRINGS = {
     // The screens of the mode (src/hud.js). The title: the mode's button with a checkpoint stored,
     // and the small button under it; a press that would lose a checkpoint asks for a second one.
     'campaign.title.continue': '继续 · {name}',
-    'campaign.title.fresh': '序章从头开始',
-    'campaign.menu.sure': '再按一次 · 存档会清掉',
+    'campaign.title.fresh': '重新开始序章',
+    'campaign.menu.sure': '再按一次：存档会清掉',
     // The end of a chapter that was lost, and of one that was walked to its end.
     'campaign.end.checkpoint': '存档点：{name}',
     'campaign.menu.retry': '从存档点重来',
@@ -81,7 +81,7 @@ export const STRINGS = {
     'campaign.end.next': '下一段：四人同行（制作中）',
     'campaign.end.walk': '再走一遍',
     // The pause screen of a run.
-    'campaign.pause.restart': '重新开始本章',
+    'campaign.pause.restart': '重新开始序章',
     'campaign.pause.time': '用时 {time}',
     // The controls card: the mode's two controls, with keys and on the touch pad.
     'campaign.card.use': '使用',
@@ -89,8 +89,8 @@ export const STRINGS = {
     'campaign.card.touch': '用 · 药',
     'campaign.card.touchDoes': '按住使用 · 按住用药',
     // What a first run is told, each line once for a save (src/campaign/coach.js).
-    'campaign.coach.box': '药箱只能带一个 · 按住 F 使用',
-    'campaign.coach.touchBox': '药箱只能带一个 · 按住「药」使用',
+    'campaign.coach.box': '药箱只能带一个 · 按住 F 回血 · 倒地时靠它站起来',
+    'campaign.coach.touchBox': '药箱只能带一个 · 按住「药」回血 · 倒地时靠它站起来',
     'campaign.coach.cap': '血只会自己回到 {n} · 再多要靠药箱',
     'campaign.coach.sleeper': '路灯下站着不动的还没醒 · 绕开，或者一枪打头',
     'campaign.coach.gate': '启动后停不下来 · 要守 {n} 秒',
@@ -106,21 +106,27 @@ export const STRINGS = {
     'campaign.toast.retried': '从{name}重来 · 第 {n} 次',
     // Two more coach lines: a thing to take in view, and the first checkpoint beyond the start.
     'campaign.coach.take': '发光的东西 · 走过去就拿到',
-    'campaign.coach.saved': '倒下后从这里重来 · 血不低于 {n}',
+    'campaign.coach.saved': '没撑住就从这里重来 · 血不低于 {n} · 弹匣装满',
     // The hint at the foot of a run's first screen, with keys and on the touch pad.
     'campaign.hint.keys': 'WASD 移动 · 鼠标瞄准 · 左键开火 · E 使用 · F 用药',
-    'campaign.hint.touch': '左手摇杆移动 · 右手滑动瞄准 · 「用」「药」要按住',
+    'campaign.hint.touch': '左手摇杆移动 · 右手滑动瞄准',
     // The second line of the title's button: nothing stored, and a chapter that was finished.
-    // The minutes are the phone player's median clock of completed runs, rounded to a whole
-    // minute: 258.8 s over 22 runs on seeds 701 to 724, 265.1 s on the tuning's confirming seeds.
-    'campaign.title.about': '序章「独行」 · 约 4 分钟 · 路上自动存档',
+    // The minutes (owner's decision E-12): the phone player's median clock of completed runs is
+    // 4.3 to 4.4 minutes, and a person is slower: about 5.
+    'campaign.title.about': '序章「独行」 · 约 5 分钟 · 路上自动存档',
     'campaign.title.done': '序章「独行」 · 已到站 · 最快 {time}',
     // The failed screen: where the next try begins and with what.
-    'campaign.end.from': '从{name}重来 · 血不低于 {n} · 用时回到 {time}',
+    'campaign.end.from': '从{name}重来 · 血不低于 {n}，弹匣装满 · 用时回到 {time}',
     'campaign.end.fromStart': '从{name}重来 · 路上找到的东西不保留',
     // The pause screen: what each of the two ways back costs.
     'campaign.pause.retryCost': '回到{name} · 记一次重来',
     'campaign.pause.restartCost': '回到{name} · 存档清掉',
+    // The same line while nothing beyond the start is stored: there is nothing to clear.
+    'campaign.pause.restartFree': '回到{name} · 从头走',
+    // ---- lane "rules2" (workflow C2): why the first shutter's chain refuses while the room's gun lies on its table (owner's decision E-5) ----
+    'campaign.use.gear': '先拿桌上的枪',
+    // tell2: the first objective, while something lies on the tables of the room the run begins in.
+    'campaign.goal.gear': '拿上桌上的东西',
   },
   en: {
     'campaign.mode': 'The Road by Night',
@@ -137,13 +143,13 @@ export const STRINGS = {
     'campaign.touch.useName': 'Use',
     'campaign.touch.med': 'Med',
     'campaign.touch.medName': 'Use the medicine box',
-    'campaign.goal.raise': 'Raise the shutter: the chain beside it',
+    'campaign.goal.raise': 'Raise the shutter · chain by the door',
     'campaign.goal.go': 'To {place} · {n} m',
-    'campaign.goal.start': 'Start the gate: the box right of it',
-    'campaign.goal.hold': 'Hold · Gate {step}/{steps} · {time}',
+    'campaign.goal.start': 'Start the gate · control box on its right',
+    'campaign.goal.hold': 'Hold out · Gate {step}/{steps} · {time}',
     'campaign.goal.pass': 'Get through the gate · {time}',
     'campaign.goal.end.c1': 'To the waiting hall · {n} m',
-    'campaign.goal.close': 'Pull the shutter down: the chain beside it',
+    'campaign.goal.close': 'Pull the shutter down · chain by the door',
     'campaign.prompt.still': 'Stand still, or hold E',
     'campaign.prompt.touchStill': 'Stand still, or hold USE',
     'campaign.prompt.hold': 'Hold E',
@@ -165,37 +171,37 @@ export const STRINGS = {
     'campaign.take.grenade': 'Grenade',
     'campaign.tide.ahead': 'Horde ahead',
     'campaign.tide.behind': 'Horde behind',
-    'campaign.gate.started': 'Gate started · hold {n} s · half open is enough',
+    'campaign.gate.started': 'Gate started · hold out {n} s · half open is enough',
     'campaign.gate.passable': 'Wide enough: go through',
     'campaign.gate.open': 'The gate is open',
-    'campaign.gate.silenced': 'Loudspeaker out: {n} s saved',
+    'campaign.gate.silenced': 'Loudspeaker out: {n} s less to hold out',
     'campaign.notice.1': 'Residents: the checkpoint is closed tonight. Go home and shut your doors and windows.',
     'campaign.notice.2': 'Do not stay in the street. If someone is standing under a lamp, keep away.',
     'campaign.notice.3': 'The last bus is waiting in the station. Board with your registration slip.',
     'campaign.notice.4': 'Repeat: do not open your door. Do not make a sound.',
     'campaign.title.continue': 'Continue: {name}',
     'campaign.title.fresh': 'Restart the prologue',
-    'campaign.menu.sure': 'Press again: the checkpoint will be cleared',
-    'campaign.end.checkpoint': 'Checkpoint: {name}',
-    'campaign.menu.retry': 'Retry from checkpoint',
+    'campaign.menu.sure': 'Press again: your saved progress will be erased',
+    'campaign.end.checkpoint': 'Saved at: {name}',
+    'campaign.menu.retry': 'Retry from last save',
     'campaign.end.again': 'Try again',
-    'campaign.end.downs': 'Down',
+    'campaign.end.downs': 'Times down',
     'campaign.end.retries': 'Retries',
     'campaign.end.count': '{n}',
-    'campaign.end.next': 'Next: four walk together (in the making)',
+    'campaign.end.next': 'Next: Four Together (in development)',
     'campaign.end.walk': 'Walk it again',
-    'campaign.pause.restart': 'Restart chapter',
+    'campaign.pause.restart': 'Restart the prologue',
     'campaign.pause.time': 'Time {time}',
     'campaign.card.use': 'Use',
     'campaign.card.med': 'Medicine',
     'campaign.card.touch': 'Use · Med',
     'campaign.card.touchDoes': 'Hold to use · hold for medicine',
-    'campaign.coach.box': 'You carry one medicine box. Hold F to use it',
-    'campaign.coach.touchBox': 'You carry one medicine box. Hold MED to use it',
+    'campaign.coach.box': 'One medicine box at a time. Hold F to heal. If you go down, it gets you up',
+    'campaign.coach.touchBox': 'One medicine box at a time. Hold MED to heal. If you go down, it gets you up',
     'campaign.coach.cap': 'Health comes back only to {n}. The rest takes medicine',
     'campaign.coach.sleeper': 'The ones standing still under a lamp are asleep. Go round, or one shot to the head',
-    'campaign.coach.gate': 'Once started it cannot be stopped: hold for {n} s',
-    'campaign.coach.speaker': 'The loudspeaker calls them. Shoot it out: {n} s less',
+    'campaign.coach.gate': 'Once started it cannot be stopped: hold out for {n} s',
+    'campaign.coach.speaker': 'The loudspeaker calls them. Shoot it and you hold out {n} s less',
     // The rules lane: why the last shutter's chain refuses the one who pulls it (owner's decision D-9).
     'campaign.use.doorway': 'Step further inside',
     // ---- lane "tell" (workflow C1) ----
@@ -204,14 +210,21 @@ export const STRINGS = {
     'campaign.down.touchGiveUp': 'Hold USE to give up this try',
     'campaign.toast.retried': 'Back at {name} · retry {n}',
     'campaign.coach.take': 'Anything that glows: walk into it to take it',
-    'campaign.coach.saved': 'If you fall you start again here, with at least {n} health',
+    'campaign.coach.saved': 'If the try is lost you start again here: at least {n} health, magazines full',
     'campaign.hint.keys': 'WASD move · mouse aim · left button fire · E use · F medicine',
-    'campaign.hint.touch': 'Left thumb moves · right thumb aims · hold USE and MED',
-    'campaign.title.about': 'Prologue: Alone · about 4 minutes · saves on the way',
+    'campaign.hint.touch': 'Left thumb moves · right thumb aims',
+    'campaign.title.about': 'Prologue: Alone · about 5 minutes · autosaves along the way',
     'campaign.title.done': 'Prologue: Alone · arrived · best {time}',
-    'campaign.end.from': 'Back at {name} · at least {n} health · time back to {time}',
+    'campaign.end.from': 'Back at {name} · at least {n} health, magazines full · time back to {time}',
     'campaign.end.fromStart': 'Back at {name} · nothing found on the road is kept',
     'campaign.pause.retryCost': 'Back to {name} · counts as a retry',
-    'campaign.pause.restartCost': 'Back to {name} · the checkpoint is cleared',
+    'campaign.pause.restartCost': 'Back to {name} · saved progress is erased',
+    'campaign.pause.restartFree': 'Back to {name} · from the beginning',
+    // ---- lane "rules2" (workflow C2) ----
+    // The owner's words are "Take the gun from the table first"; the last word is left out (B-21): with it the
+    // reason takes three lines under the verb on a touch page of 340 x 720, where two are allowed.
+    'campaign.use.gear': 'Take the gun from the table',
+    // tell2: the first objective, while something lies on the tables of the room the run begins in.
+    'campaign.goal.gear': 'Take what is on the tables',
   },
 };

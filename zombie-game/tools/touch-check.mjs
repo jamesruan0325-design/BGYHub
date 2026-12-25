@@ -17,7 +17,8 @@
 // At 844x390, 667x375 and 390x844:
 //   1  USE held while the other finger moves the stick: both are read in the same frames
 //   2  standing still by a chain while one finger drags the view and one presses fire: the ring
-//      fills and the shutter rises
+//      fills and the shutter rises (the first room's things are taken from its tables before:
+//      while one lies untaken, standing still at that chain raises nothing)
 //   3  MED held with a box and less than full health: let go at 2 s, not healed and the box
 //      kept; held 3 s, healed and the box gone. A finger that slides off the button has let go
 //   4  standing still by the gate's control box for 5 s does not start the gate; USE held 1 s does
@@ -144,6 +145,20 @@ async function onePage(lang, sizes, checked) {
       const fresh = await places();
       note(!fresh.buttons.use && !fresh.buttons.med, size, 'at the start of a run, with nothing in reach and no box, neither button is shown');
 
+      // The room's things are taken from its tables first, the way a player takes them (by walking onto them): while
+      // one of them lies untaken, standing still at the room's chain raises nothing (only the held USE does), and
+      // check 2 is of standing still.
+      const laid = await p.evaluate(() => window.__game.campaign.snapshot().items.gear.left.map((t) => ({ id: t.id, x: t.x, z: t.z })));
+      for (const thing of laid) {
+        await p.evaluate((t) => { const P = window.__game.ctx.player; P.pos.set(t.x, 0, t.z + 0.4); P.vel.set(0, 0, 0); }, thing);
+        for (let i = 0; i < 20; i++) {
+          await frames(3);
+          if (!(await p.evaluate((id) => window.__game.campaign.snapshot().items.gear.left.some((t) => t.id === id), thing.id))) break;
+        }
+      }
+      const left = await p.evaluate(() => window.__game.campaign.snapshot().items.gear.left.map((t) => t.id));
+      note(laid.length === 3 && left.length === 0, size, `the first room's ${laid.length} things are taken from its tables by walking onto them${left.length ? `; still lying: ${left.join(', ')}` : ''}`);
+
       // By the chain of the first shutter, with a box, hurt, the scoped rifle in the hand: every button there is.
       const chain = await p.evaluate(() => {
         const G = window.__game; const C = G.campaign; const P = G.ctx.player;
@@ -151,7 +166,7 @@ async function onePage(lang, sizes, checked) {
         const zone = level.zoneAt(P.pos.x, P.pos.z);
         const c = C.part('doors').chains().find((x) => x.zone === zone.id && x.role === 'open');
         P.pos.set(c.stand.x, 0, c.stand.z); P.vel.set(0, 0, 0);
-        C.part('survivor').takeBox();
+        if (C.snapshot().survivor.boxes === 0) C.part('survivor').takeBox();
         G.debug.god = false; P.damage(50, null, 'acid'); G.debug.god = true;
         G.ctx.weapons.unlock('sniper');
         return c.id;

@@ -42,7 +42,7 @@ const KNOB_SPEED = 600;        // px a second the left thumb moves on the stick
 const DRAG_TIME = 0.12;        // seconds a short drag takes: the speed of a drag is its length over this, within the limit
 const DRAG_SLOW = 60;          // px a second: no drag is slower than this
 const LOOK_SLACK = 0.15;       // radians: a view this near the way it wants to look along is left alone
-const THING_WITHIN = 0.02;     // radians: this near a mark that is no body (the loudspeaker) the view is on it
+const THING_WITHIN = 0.02;     // radians: this near a mark that is no body and no target of the page the view is on it
 const TAP_TIME = 0.08;         // seconds a thumb stays on a button it taps
 const TAP_PATIENCE = 0.5;      // seconds after a tap on reload or the weapon button before it presses again
 const GUN_PATIENCE = 3;        // seconds a gun that was asked for is still wanted
@@ -267,14 +267,46 @@ export function createThumbs(ctx, me) {
     return !wall || wall.dist >= dist;
   }
 
+  /** A thing a shot can find that is no body: a target of the chapter's drum set (the gate's loudspeaker). */
+  const isThing = (mark) => !!mark && mark.target === true;
+
+  /**
+   * Does the crosshair lie on this thing: would a shot along it find the thing, with nothing solid before
+   * it? Asked of the page as a gun asks (the drum set of the place), so on this page it is the thing's
+   * bracket that counts while the page says so (src/campaign/events.js).
+   */
+  function crosshairOnThing(thing) {
+    const player = ctx.player;
+    if (!ctx.barrels || typeof ctx.barrels.raycast !== 'function') return false;
+    player.getEyePosition(eye);
+    player.getAimDirection(aim);
+    const hit = ctx.barrels.raycast(eye, aim, SEE);
+    if (!hit || hit.barrel !== thing) return false;
+    const dist = hit.dist;
+    const wall = ctx.world && typeof ctx.world.raycast === 'function' ? ctx.world.raycast(eye, aim, dist) : null;
+    return !wall || wall.dist >= dist;
+  }
+
   /** The page's auto-fire is on (its default), so the gun fires by itself at what is awake under the crosshair. */
   const autoFire = () => !ctx.settings || ctx.settings.autoFire !== false;
 
   /**
-   * The gun does not fire by itself though it could: the crosshair has lain on something awake, the
-   * gun is loaded, and more time has gone by than it takes between two shots (a rifle held from
-   * the hip beyond its reach, for one). A person presses the button then; nobody presses it at an
-   * empty gun or between two shells of a pump gun.
+   * Is `mark` something the page's auto-fire shoots by itself when the crosshair is on it? A body that is
+   * awake; and the gate's loudspeaker while the gate part says its bracket is its target (`wide`).
+   */
+  function firesByItself(mark) {
+    if (!autoFire()) return false;
+    if (isBody(mark)) return !mark.dormant;
+    if (!isThing(mark)) return false;
+    const gate = ctx.campaign && ctx.campaign.part ? ctx.campaign.part('gate') : null;
+    return !!gate && gate.speaker === mark && gate.wide === true;
+  }
+
+  /**
+   * The gun does not fire by itself though it could: the crosshair has lain on something awake (or
+   * on a thing the page's auto-fire takes), the gun is loaded, and more time has gone by than it
+   * takes between two shots (a rifle held from the hip beyond its reach, for one). A person presses
+   * the button then; nobody presses it at an empty gun or between two shells of a pump gun.
    */
   const refuses = () => canFire && onSince !== null && now - onSince > STUBBORN && now - lastShot > STUBBORN + cycle;
 
@@ -345,6 +377,8 @@ export function createThumbs(ctx, me) {
     let dpitch = view.pitch - player.pitch;
     if (isBody(view.mark)) {
       if (crosshairOn(view.mark)) return null;
+    } else if (isThing(view.mark) && crosshairOnThing(view.mark)) {
+      return null;               // in its bracket, or on the thing itself: the thumb rests
     } else if (Math.hypot(dyaw, dpitch) <= (view.mark ? THING_WITHIN : LOOK_SLACK)) {
       return null;
     }
@@ -508,7 +542,8 @@ export function createThumbs(ctx, me) {
         if (wantGun !== null && (weapons.slots[wantGun] === slot || now > wantGunUntil)) wantGun = null;
       }
       const mark = wish.view ? wish.view.mark : null;
-      if (isBody(mark) && !mark.dormant && crosshairOn(mark)) { if (onSince === null) onSince = now; } else onSince = null;
+      const lies = isBody(mark) ? !mark.dormant && crosshairOn(mark) : firesByItself(mark) && crosshairOnThing(mark);
+      if (lies) { if (onSince === null) onSince = now; } else onSince = null;
       stepLeft(dt, layer);
       stepRight(dt, layer);
     },
@@ -527,21 +562,21 @@ export function createThumbs(ctx, me) {
     pull(mark) {
       const was = firePressed;
       firePressed = false;
-      // What is awake under the crosshair the gun shoots by itself. The thumb goes to the fire button for
-      // what sleeps and for what is no body, and when the gun stubbornly does not fire.
-      const byItself = autoFire() && isBody(mark) && !mark.dormant;
-      if (!byItself || refuses()) wish.fire = { held: false };
+      // What is awake under the crosshair the gun shoots by itself, and the gate's loudspeaker in its
+      // bracket while the hold runs. The thumb goes to the fire button for what sleeps, for any other
+      // thing that is no body, and when the gun stubbornly does not fire.
+      if (!firesByItself(mark) || refuses()) wish.fire = { held: false };
       return was;
     },
     hold(mark) {
-      const byItself = autoFire() && isBody(mark) && !mark.dormant;
-      if (!byItself || refuses()) wish.fire = { held: true };
+      if (!firesByItself(mark) || refuses()) wish.fire = { held: true };
       const was = firePressed;
       firePressed = false;
       return was;
     },
     onMark(leftOver, within, mark) {
-      return isBody(mark) ? crosshairOn(mark) : leftOver <= Math.max(within, THING_WITHIN);
+      if (isBody(mark)) return crosshairOn(mark);
+      return (isThing(mark) && crosshairOnThing(mark)) || leftOver <= Math.max(within, THING_WITHIN);
     },
     aimError() { return 0; },
     reload() { wish.reload = true; },

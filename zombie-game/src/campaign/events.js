@@ -20,6 +20,16 @@
 //             the time that remains, once: the clock jumps on, and the gate with it. No notice is
 //             played after that. Shot out before anybody touched the control box, the gate starts
 //             with those seconds already gone
+//   on a touch page (owner's decision E-7), while the hold runs and the loudspeaker plays, a thumb
+//             can shoot it out: the target is also the square the HUD draws its bracket as, at
+//             least touch.bracket (44) CSS pixels wide and high wherever the player stands in the
+//             yard (src/campaign/targets.js says why the hit is taken on the screen); the page's
+//             auto-fire takes it while the crosshair is in that square and the line is clear
+//             (sight() below, which the touch part hands to the input layer); and one shot that
+//             finds it takes at least speaker.touchLeast (20) of its health. A wall on the
+//             shot's way stops the shot as ever (the gate's leaves are posts and bars and stop no
+//             bullet, here as anywhere: src/campaign/level.js). On a mouse page none of this is:
+//             the target is its box and a shot takes what the gun gives
 //
 // Every time here is simulation time: the clock is moved by the step of a run and by nothing
 // else, so a pause, a hidden page or a slow frame changes none of it (design 6.6).
@@ -29,7 +39,7 @@
 // snapshot(), which campaign.snapshot() carries as `gate`.
 import { CONFIG } from '../config.js';
 import { gateHold } from './pacing.js';
-import { withTargets } from './targets.js';
+import { withTargets, squareOn, rayThroughSquare } from './targets.js';
 
 /** Seconds of slack on a boundary of the clock, so that 900 steps of a sixtieth are fifteen seconds. */
 const SLACK = 1e-9;
@@ -44,6 +54,9 @@ const NOTICE_LASTS = 6;
 
 /** The words on the control box's prompt (a key of src/lang/campaign.js). */
 const VERB_START = 'campaign.use.gate';
+
+/** Metres along the crosshair that the page's auto-fire is answered for (sight()): farther than any gun reaches in a yard. */
+const SIGHT = 250;
 
 /**
  * A gate's clock before anybody has touched the control box.
@@ -148,6 +161,16 @@ const ticked = { step: 0, notice: 0, ended: null, open: false };
  *   clock     the clock of the chapter being played (read it), or null
  *   start()   what the control box does: true when the gate started now
  *   speaker   the loudspeaker as a target: {alive, health, x, y, z}, or null
+ *   mark      the point of the world the HUD's bracket stands on (the loudspeaker on its pole): {x, y, z}, or null
+ *   wide      true while the loudspeaker's target is also its bracket's square on the screen: a
+ *             touch page, the hold running, the loudspeaker playing and near enough for the
+ *             bracket (hud.bracketWithin)
+ *   square(out)  that square as the camera stands now, written into `out` ({x, y, size, depth},
+ *             src/campaign/targets.js squareOn): true; false when `wide` is false or the page's
+ *             size is not known
+ *   sight(origin, dir)  for the page's auto-fire: how far along a line from the eye a shot would
+ *             find the loudspeaker while `wide` is true (its square or its box, with no drum
+ *             before it); -1 otherwise. Walls and the infected are the asker's to look for
  *   door      the id of the door the gate is, or null
  *   through() true when every living survivor is beyond the gate and it counts: the event is
  *             over, or the motor has reached the step from which passing ends the hold. The
@@ -156,7 +179,8 @@ const ticked = { step: 0, notice: 0, ended: null, open: false };
  *             is beyond when (z - edge) * sign is more than its radius (along z: the same of x); or null
  *   Snapshot `gate`: {id, state ('none' in a chapter without a gate), hold, step, steps, door,
  *   sliding, elapsed, remaining, seconds, notices, ended, passable, saved,
- *   speaker {alive, health}}: `step` is the clock's, `door` the step the leaves have reached.
+ *   speaker {alive, health, wide}}: `step` is the clock's, `door` the step the leaves have reached;
+ *   `wide` is the part's own (above): the HUD draws the bracket no smaller than touch.bracket by it.
  */
 export function createGateEvent(ctx, host) {
   const G = CONFIG.campaign.events.gate;
@@ -170,6 +194,14 @@ export function createGateEvent(ctx, host) {
   let sinceNotice = Infinity;
   let button = null;                  // what the two signals were last told
   let beacon = null;
+  // The bracket on a touch page (E-7). The page's size in CSS pixels is the size the HUD draws by: the
+  // 'resize' event's, or, before the first one this part hears, the canvas's as a run is entered.
+  const T = CONFIG.campaign.touch;
+  const H = CONFIG.campaign.hud;
+  const bracket = { size: H.bracketSize, min: T.bracket, max: Math.max(T.bracket, H.bracketMax) };
+  const drawn = { x: 0, y: 0, size: 0, depth: 0 };
+  let viewW = 0;
+  let viewH = 0;
 
   function payload(state, more) {
     return {
@@ -206,6 +238,38 @@ export function createGateEvent(ctx, host) {
     return true;
   }
 
+  /** The loudspeaker's target is also its bracket's square on the screen (the part's `wide`). */
+  function wideNow() {
+    if (ctx.isTouch !== true || !now || !now.speaker || !now.mark || !host.playing) return false;
+    if (!clock.hold || !now.speaker.alive) return false;
+    const dx = now.mark.x - player.pos.x;
+    const dz = now.mark.z - player.pos.z;
+    return dx * dx + dz * dz <= H.bracketWithin * H.bracketWithin;
+  }
+
+  /** That square as the camera stands now, into `out`; false when there is none to speak of. */
+  function square(out) {
+    if (!wideNow() || !ctx.camera || !(viewW > 0) || !(viewH > 0)) return false;
+    squareOn(ctx.camera, viewW / 2, viewH / 2, now.mark, bracket, out);
+    return true;
+  }
+
+  /** The target's second shape (src/campaign/targets.js): where a ray passes through the square, or -1. */
+  function throughSquare(origin, dir, maxDist) {
+    if (!square(drawn)) return -1;
+    const t = rayThroughSquare(ctx.camera, viewW / 2, viewH / 2, drawn, origin, dir);
+    return t <= maxDist ? t : -1;
+  }
+
+  /** The least one shot takes from the loudspeaker now (src/campaign/targets.js): a thumb's three shots, or 0. */
+  const leastNow = () => (wideNow() ? G.speaker.touchLeast : 0);
+
+  function sight(origin, dir) {
+    if (!wideNow()) return -1;
+    const found = now.chapter.barrels.raycast(origin, dir, SIGHT);
+    return found && found.barrel === now.speaker ? found.dist : -1;
+  }
+
   function onSpeaker(target, amount) {
     if (!now || !host.playing) return;
     if (target.alive) {
@@ -231,7 +295,7 @@ export function createGateEvent(ctx, host) {
     const before = metresAt(high + 2);
     const after = metresAt(low - 2);
     const sign = (after === null ? -Infinity : after) > (before === null ? -Infinity : before) ? -1 : 1;
-    const made = { chapter, event, door, side: { alongX, sign, edge: sign < 0 ? low : high }, speaker: null };
+    const made = { chapter, event, door, side: { alongX, sign, edge: sign < 0 ? low : high }, speaker: null, mark: null };
 
     const use = host.part('use');
     if (use) {
@@ -245,7 +309,11 @@ export function createGateEvent(ctx, host) {
     const box = chapter.world.targetBoxes && chapter.world.targetBoxes[event.id];
     if (box) {
       if (!chapter.barrels.addTarget) chapter.barrels = withTargets(chapter.barrels);
-      made.speaker = chapter.barrels.addTarget({ id: `${event.id}:speaker`, kind: 'speaker', box, health: G.speaker.health, hit: onSpeaker });
+      made.speaker = chapter.barrels.addTarget({
+        id: `${event.id}:speaker`, kind: 'speaker', box, health: G.speaker.health, hit: onSpeaker, wide: throughSquare, least: leastNow,
+      });
+      // Where the HUD's bracket stands (src/hud.js, speakerOf): the loudspeaker's place on its pole.
+      if (event.speaker && event.speaker.at) made.mark = { x: event.speaker.at[0], y: event.speaker.height || 0, z: event.speaker.at[1] };
     }
     byChapter.set(chapter, made);
   }
@@ -266,9 +334,11 @@ export function createGateEvent(ctx, host) {
     api.hold = null;
     api.clock = now ? clock : null;
     api.speaker = now ? now.speaker : null;
+    api.mark = now ? now.mark : null;
     api.side = now ? now.side : null;
     if (!now) return;
     if (now.speaker) now.speaker.reset();
+    if (!(viewW > 0)) readView();
     // The doors part has put the gate where the run begins: shut, or, for a run that starts at
     // the checkpoint behind it (owner's decision D-1; src/campaign/checkpoint.js), open all the
     // way. A gate that stands open has had its event: no hold, no notice, the loudspeaker plays
@@ -288,8 +358,27 @@ export function createGateEvent(ctx, host) {
     api.hold = null;
     api.clock = null;
     api.speaker = null;
+    api.mark = null;
     api.side = null;
   }
+
+  /** The page's size as a run is entered, where no 'resize' has said it yet: the canvas's, as main.js reads it. */
+  function readView() {
+    const canvas = ctx.canvas;
+    const page = typeof window !== 'undefined' ? window : null;
+    viewW = (canvas && canvas.clientWidth) || (page && page.innerWidth) || 0;
+    viewH = (canvas && canvas.clientHeight) || (page && page.innerHeight) || 0;
+  }
+  events.on('resize', (e) => {
+    if (!e || !(e.width > 0) || !(e.height > 0)) return;
+    viewW = e.width;
+    viewH = e.height;
+  });
+  // A shot has been resolved, all its pellets (src/weapons.js sends this after them): the next
+  // pellet that finds the loudspeaker is the next shot's (src/campaign/targets.js, `least`).
+  events.on('weapon:fire', () => {
+    if (now && now.speaker && host.playing) now.chapter.barrels.shotOver();
+  });
 
   /** The leaves follow the clock: one step at a time, `slide` seconds each; the colliders when they arrive. */
   function moveLeaves(dt) {
@@ -338,12 +427,14 @@ export function createGateEvent(ctx, host) {
       id: now.event.id, state: clock.state, hold: clock.hold, step: clock.step, steps: G.steps, door: now.door.step, sliding: slide >= 0,
       elapsed: clock.elapsed, remaining: gateRemaining(clock), seconds: clock.seconds, notices: clock.notices,
       ended: clock.ended, passable: clock.step >= G.passFrom, saved: clock.saved,
-      speaker: s ? { alive: s.alive, health: s.health } : null,
+      speaker: s ? { alive: s.alive, health: s.health, wide: wideNow() } : null,
     };
   }
 
   const api = {
-    name: 'gate', build, enter, leave, step, snapshot, start, through, hold: null, clock: null, speaker: null, side: null,
+    name: 'gate', build, enter, leave, step, snapshot, start, through, square, sight,
+    hold: null, clock: null, speaker: null, mark: null, side: null,
+    get wide() { return wideNow(); },
     /** The id of the door this chapter's gate is, or null. */
     get door() { return now ? now.door.id : null; },
   };

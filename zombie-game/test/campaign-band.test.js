@@ -4,7 +4,7 @@
 // Run: npm test
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { seedList, rate, mean, median, variation, rowOf, bands, table, tideBands, variety, firstTides, passed, gapsVariation, passPlaces, LIMITS } from '../tools/campaign-band.mjs';
+import { seedList, rate, mean, median, variation, rowOf, bands, table, tideBands, variety, firstTides, passed, gapsVariation, passPlaces, byStartGun, settingsOf, LIMITS } from '../tools/campaign-band.mjs';
 import { parseSet, fateCounts, tideRows, summarise } from '../tools/campaign-sim.mjs';
 import { CONFIG } from '../src/config.js';
 
@@ -192,6 +192,30 @@ test('band: the variety row: the gun at the start, the overlap of two runs\' Sta
   assert.ok(Math.abs(v.starts[0].sd - Math.sqrt(1800)) < 1e-9, 'the first tide began at 40 m and at 100 m');
   assert.equal(v.starts[1].sd, null, 'one second tide has no spread');
   assert.match(table(rows, 'shooter').join('\n'), /the gun at the start\s+shotgun 1, smg 2/);
+});
+
+test('band: the first-try rate is told for each start gun, and the first line says how the pages were set', () => {
+  const drawn = (seed, gun, state, more) => rowOf({ ...run({ seed, state }), draws: { guns: [gun, 'rifle'], standers: ['walker'] }, ...more });
+  const rows = [
+    drawn(1, 'shotgun', 'failed', { preset: 'low', ratio: 1.5, render: 0 }),
+    drawn(2, 'shotgun', 'done', { preset: 'low', ratio: 1.5, render: 0 }),
+    drawn(3, 'smg', 'done', { preset: 'low', ratio: 1.5, render: 0 }),
+    drawn(4, 'smg', 'done', { preset: 'low', ratio: 1.5, render: 0 }),
+    // Arrived, but at its second try: not at the first.
+    { ...drawn(5, 'smg', 'done', { preset: 'low', ratio: 1.5, render: 0 }), tries: 2 },
+  ];
+  const g = byStartGun(rows);
+  assert.deepEqual([g.shotgun.k, g.shotgun.n, g.smg.k, g.smg.n], [1, 2, 2, 3]);
+  assert.deepEqual(bands(rows).completesByGun, g);
+  const lines = table(rows, 'thumbs');
+  assert.equal(lines[0], 'bot thumbs: 5 runs; picture preset low, pixel ratio 1.5, undrawn (a seed gives this run with these settings only)');
+  assert.match(lines.join('\n'), /the same, by the gun at the start\s+shotgun 50\.0 % ± 35\.4 \(1 of 2\); smg 66\.7 % ± 27\.2 \(2 of 3\)/);
+  // Runs on two presets, one of them drawn: the line names both and says so.
+  assert.equal(settingsOf([...rows, drawn(6, 'smg', 'done', { preset: 'high', ratio: 1, render: 6 })]), 'picture preset high and low, pixel ratio 1 and 1.5, some drawn, some undrawn');
+  // A run that does not say how its page was set (an older file) leaves the first line as it was, and one without draws has no row by gun.
+  const old = [run({ seed: 1 })].map(rowOf);
+  assert.equal(table(old, 'shooter')[0], 'bot shooter: 1 runs');
+  assert.doesNotMatch(table(old, 'shooter').join('\n'), /by the gun at the start/);
 });
 
 // ---- the director's two rules beside the states ------------------------------------------------------------

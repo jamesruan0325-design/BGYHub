@@ -24,7 +24,7 @@ if (typeof globalThis.document === 'undefined') {
 const { createWeapons } = await import('../src/weapons.js');
 const { createCampaign } = await import('../src/campaign/index.js');
 const {
-  COACH_LINES, COACH_WAS, taughtAs, inView, thingNear, checkpointSaved, boxTaken, capSeconds, sleeperInView, gateBoxInView, noticeHeard,
+  COACH_LINES, COACH_WAS, taughtAs, inView, thingNear, checkpointSaved, boxTaken, capSeconds, sleeperShown, roadCalm, gateBoxInView, noticeHeard,
   speakerPointed, fightNear, createCoachTurns,
 } = await import('../src/campaign/coach.js');
 
@@ -216,18 +216,42 @@ test('coach, cap: health that stands at the cap counts seconds; coming back, str
   assert.equal(capSeconds(held, STEP, { health: 100, regenCap: 100, maxHealth: 100, down: false, alive: true }), 0, 'a cap that is no cap (full health) teaches nothing');
 });
 
-test('coach, sleeper: an infected that sleeps in view within 25 m is the occasion; one that is awake, dead, behind or too far is not', () => {
-  const eye = { x: 0, z: 0, yaw: NORTH };
-  const z = (over) => ({ alive: true, dormant: true, pos: { x: 0, z: -20 }, ...over });
-  assert.equal(C.sleeper, 25);
-  assert.equal(sleeperInView(eye, [z()], C.sleeper, HALF), true);
-  assert.equal(sleeperInView(eye, [z({ dormant: false })], C.sleeper, HALF), false, 'awake');
-  assert.equal(sleeperInView(eye, [z({ alive: false })], C.sleeper, HALF), false, 'dead');
-  assert.equal(sleeperInView(eye, [z({ pos: { x: 0, z: 20 } })], C.sleeper, HALF), false, 'behind');
-  assert.equal(sleeperInView(eye, [z({ pos: { x: 0, z: -26 } })], C.sleeper, HALF), false, 'too far');
-  assert.equal(sleeperInView(eye, [z()], C.sleeper, HALF, () => false), false, 'behind a wall');
-  assert.equal(sleeperInView(eye, [z({ dormant: false }), z({ pos: { x: 2, z: -8 } })], C.sleeper, HALF), true, 'any one of them');
-  assert.equal(sleeperInView(eye, [], C.sleeper, HALF), false);
+test('coach, sleeper: a sleeper within 12 m in the middle half of the view, both ways, is the occasion; awake, dead, behind, too far or at the view\'s edge it is not', () => {
+  // The game's own view: 75 degrees from top to bottom on a screen of 16 to 9.
+  const tanY = Math.tan(CONFIG.player.fov * Math.PI / 360);
+  const VIEW = { tanX: tanY * 16 / 9, tanY };
+  const eye = { x: 0, y: CONFIG.player.eyeHeight, z: 0, yaw: NORTH, pitch: 0 };
+  const z = (over) => ({ alive: true, dormant: true, height: 1.8, pos: { x: 0, z: -10 }, ...over });
+  const shown = (list, e = eye, sees) => sleeperShown(e, list, C.sleeper, C.sleeperShare, VIEW, sees);
+  assert.deepEqual([C.sleeper, C.sleeperShare, C.sleeperCalm], [12, 0.5, 15], 'the owner\'s numbers (decision E-8)');
+  assert.equal(shown([z()]), 10, 'straight ahead: how far it stands');
+  assert.equal(shown([z({ dormant: false })]), -1, 'awake');
+  assert.equal(shown([z({ alive: false })]), -1, 'dead');
+  assert.equal(shown([z({ pos: { x: 0, z: 10 } })]), -1, 'behind');
+  assert.equal(shown([z({ pos: { x: 0, z: -12.1 } })]), -1, 'too far');
+  assert.ok(Math.abs(shown([z({ pos: { x: 0, z: -11.9 } })]) - 11.9) < 1e-9, 'just near enough');
+  // The middle half from side to side: half of half the view's width, as the screen shows it (8 m ahead).
+  const edge = 8 * VIEW.tanX * 0.5;
+  assert.ok(shown([z({ pos: { x: edge - 0.05, z: -8 } })]) > 0, 'just inside the middle half, to the right');
+  assert.equal(shown([z({ pos: { x: edge + 0.05, z: -8 } })]), -1, 'just outside it: on the screen, and not where the eye rests');
+  assert.equal(shown([z({ pos: { x: -edge - 0.05, z: -8 } })]), -1, 'and to the left');
+  assert.ok(Math.hypot(edge + 0.05, 8) < C.sleeper && Math.atan2(edge + 0.05, 8) < Math.atan(VIEW.tanX), 'that place is near enough and still inside the view');
+  // ... and from top to bottom: a player who looks at the sky, or at their feet, is not shown the figure.
+  const middle = Math.atan(VIEW.tanY * 0.5);
+  const below = Math.atan2(CONFIG.player.eyeHeight - 0.9, 10);       // the middle of its body lies this far under the level
+  assert.ok(shown([z()], { ...eye, pitch: middle - below - 0.02 }) > 0, 'looking up as far as the middle half goes');
+  assert.equal(shown([z()], { ...eye, pitch: middle - below + 0.02 }), -1, 'looking higher');
+  assert.equal(shown([z()], { ...eye, pitch: -middle - below - 0.02 }), -1, 'looking at the ground before it');
+  // A quarter turn to the left looks along -x.
+  assert.equal(shown([z({ pos: { x: -8, z: 0 } })], { ...eye, yaw: Math.PI / 2 }), 8);
+  // A wall between; and of several, the nearest that is shown is the one the sentence is said of.
+  assert.equal(shown([z()], eye, () => false), -1, 'behind a wall');
+  const asked = [];
+  assert.equal(shown([z({ pos: { x: 1, z: -7 } })], eye, (ax, az, bx, bz) => { asked.push([ax, az, bx, bz]); return true; }), Math.hypot(1, 7));
+  assert.deepEqual(asked, [[1, -7, 0, 0]], 'the sight test is asked from the sleeper to the eye');
+  assert.equal(shown([z({ pos: { x: 0, z: -11 } }), z({ pos: { x: 0, z: -6 } }), z({ dormant: false, pos: { x: 0, z: -3 } })]), 6, 'the nearest sleeper');
+  assert.equal(shown([z({ pos: { x: 6 * VIEW.tanX * 0.5 + 0.1, z: -6 } }), z({ pos: { x: 0, z: -11 } })]), 11, 'a nearer one at the edge does not count');
+  assert.equal(shown([]), -1);
 });
 
 test('coach, gate: the control box in view within 20 m is the occasion while nobody has started the gate', () => {
@@ -588,7 +612,7 @@ test('coach: with the real level, a wall hides a sleeper and the control box; a 
   const s = stage({ storage: taughtBut('sleeper') });
   s.start();
   const level = s.campaign.chapter.level;
-  // A sleeper outside the shop's shutter, which is down: within 25 m and straight ahead, and not seen.
+  // A sleeper outside the shop's shutter, which is down: within 12 m and straight ahead, and not seen.
   s.ctx.zombies.spawn('walker', 0, 2, null, { rise: false, dormant: true });
   s.put(0, 13);
   s.run(1);
@@ -626,6 +650,57 @@ test('coach: with the real level, a wall hides a sleeper and the control box; a 
   d.events.emit('campaign:notice', { id: 'gate', n: 1, runners: 0, elapsed: 15 });
   d.run(2);
   assert.deepEqual([d.coach().line, d.coach().waiting], [null, ['speaker']], 'nobody reads on the ground');
+});
+
+test('coach, sleeper: in a run the line is said only while the screen shows a sleeper and nothing awake is within 15 m; it tells how far the figure stood', () => {
+  const s = stage({ storage: taughtBut('sleeper') });
+  s.start();
+  s.campaign.setDoor('shutterA', 1);
+  const sleeper = () => s.ctx.zombies.spawn('walker', 0, 2, null, { rise: false, dormant: true });
+  const quiet = () => assert.deepEqual([s.coach().line, s.coach().waiting], [null, []]);
+  assert.ok(sleeper());
+  // 13.5 m down the room: in view, straight ahead, and too far to be made out as the one that is meant.
+  s.put(0, 15.5);
+  s.run(0.5);
+  quiet();
+  // 11 m, and the view turned so that the figure stands at its side: on the screen, outside the middle half.
+  const off = Math.atan(Math.tan(CONFIG.player.fov * Math.PI / 360) * s.ctx.camera.aspect * C.sleeperShare) + 0.06;
+  s.put(0, 13, off);
+  s.run(0.5);
+  quiet();
+  // ... or over it: a player who looks up at the banner.
+  s.put(0, 13);
+  s.player.pitch = 0.6;
+  s.run(0.5);
+  quiet();
+  s.player.pitch = 0;
+  // Looking at it, with one that is awake 10 m off (no fight at arm's length, and yet the wrong moment).
+  const awake = s.ctx.zombies.spawn('walker', 10, 13, null, { rise: false });
+  assert.ok(awake && !awake.dormant);
+  s.put(0, 13);
+  s.step();
+  assert.ok(Math.hypot(awake.pos.x - s.player.pos.x, awake.pos.z - s.player.pos.z) > C.fight);
+  quiet();
+  // Alone with the sleeper, but the road is in a tide (from its warning on) or the gate is held: the
+  // line about the ones that do not move is not for the moment when the others come.
+  s.ctx.zombies.reset();
+  assert.ok(sleeper());
+  assert.deepEqual(['quiet', 'dread', 'lull', 'tide', 'hold', null].map(roadCalm), [true, true, true, false, false, true]);
+  const director = s.part('road').director;
+  const own = Object.getOwnPropertyDescriptor(director, 'state');
+  for (const state of ['tide', 'hold']) {
+    Object.defineProperty(director, 'state', { get: () => state, configurable: true });
+    s.put(0, 13);
+    s.run(0.5);
+    quiet();
+  }
+  Object.defineProperty(director, 'state', own);
+  // The road calm again, alone with the sleeper: now.
+  s.put(0, 13);
+  s.step();
+  assert.equal(s.coach().line, 'sleeper');
+  const said = s.heard.filter((h) => h.name === 'campaign:coach').map((h) => h.e);
+  assert.deepEqual(said, [{ id: 'sleeper', args: {}, metres: 11 }], 'the event says how far the sleeper stood');
 });
 
 test('coach: a medicine box taken in a fight and used up in it is not spoken of afterwards', () => {
@@ -676,6 +751,21 @@ test('coach: every line has its words in both languages, and the touch page its 
   assert.equal(STRINGS.zh['campaign.coach.take'], '发光的东西 · 走过去就拿到');
   assert.equal(STRINGS.en['campaign.coach.take'], 'Anything that glows: walk into it to take it');
   assert.equal(STRINGS.zh['campaign.coach.gate'], '启动后停不下来 · 要守 {n} 秒');
-  assert.equal(STRINGS.en['campaign.coach.speaker'], 'The loudspeaker calls them. Shoot it out: {n} s less');
-  assert.equal(STRINGS.zh['campaign.coach.saved'], '倒下后从这里重来 · 血不低于 {n}');
+  assert.equal(STRINGS.en['campaign.coach.speaker'], 'The loudspeaker calls them. Shoot it and you hold out {n} s less');
+  // The medicine box's line says the three things a box is for, and the checkpoint's what a retry begins with
+  // (owner's decisions E-6 and E-11, the brief's section 5).
+  assert.equal(STRINGS.zh['campaign.coach.box'], '药箱只能带一个 · 按住 F 回血 · 倒地时靠它站起来');
+  assert.equal(STRINGS.en['campaign.coach.box'], 'One medicine box at a time. Hold F to heal. If you go down, it gets you up');
+  assert.equal(STRINGS.zh['campaign.coach.touchBox'], '药箱只能带一个 · 按住「药」回血 · 倒地时靠它站起来');
+  assert.equal(STRINGS.en['campaign.coach.touchBox'], 'One medicine box at a time. Hold MED to heal. If you go down, it gets you up');
+  assert.equal(STRINGS.zh['campaign.coach.saved'], '没撑住就从这里重来 · 血不低于 {n} · 弹匣装满');
+  assert.equal(STRINGS.en['campaign.coach.saved'], 'If the try is lost you start again here: at least {n} health, magazines full');
+});
+
+test('the screens: the failed screen says what a retry begins with, and the title how long the part takes (about 5 minutes)', () => {
+  assert.equal(STRINGS.zh['campaign.end.from'], '从{name}重来 · 血不低于 {n}，弹匣装满 · 用时回到 {time}');
+  assert.equal(STRINGS.en['campaign.end.from'], 'Back at {name} · at least {n} health, magazines full · time back to {time}');
+  // Owner's decision E-12: the phone player's median clock is 4.3 to 4.4 minutes, and a person is slower.
+  assert.equal(STRINGS.zh['campaign.title.about'], '序章「独行」 · 约 5 分钟 · 路上自动存档');
+  assert.equal(STRINGS.en['campaign.title.about'], 'Prologue: Alone · about 5 minutes · autosaves along the way');
 });

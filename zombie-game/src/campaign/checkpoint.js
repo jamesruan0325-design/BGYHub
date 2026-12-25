@@ -24,8 +24,11 @@
 // the same Standers, the same things), what was taken still taken, the doors as they stood and
 // the clock where it was. The player stands, whatever they did when it was written, with at
 // least rules.resumeHealth health beyond the chapter's start (D-2) and with all of it at the
-// start; what is stored stays the health as it was. The infected are placed afresh by the
-// director. The drums stand again: a checkpoint does not keep them.
+// start; what is stored stays the health as it was. The guns are loaded the same way (owner's
+// decision E-4): beyond the chapter's start every gun that was carried has its magazine full and
+// at least rules.resumeAmmo.magazines magazines' worth in reserve, and what is stored stays what
+// was carried (resumeGuns below; the survivor part hands the answer to the guns). The infected
+// are placed afresh by the director. The drums stand again: a checkpoint does not keep them.
 //
 // This part is the first of the run's parts, so that in enter() the others find `resume` set:
 // each restores what is its own (the survivor part health, medicine, bar and guns; the items
@@ -48,19 +51,55 @@ import { writeCheckpoint, readCheckpoint, readSave, finishChapter, countRetry, c
 const PAST = 0.5;      // metres of the way beyond a checkpoint's place at which it counts as passed
 
 /**
+ * The guns a start at a stored checkpoint gives (owner's decision E-4), in the form they are
+ * stored in: {current, grenades, guns: [{id, mag, reserve}]}, reserve null for a gun whose
+ * reserve is endless. Nothing of `weapons` is changed; the answer is a record of its own.
+ *
+ * At the chapter's start (`beyond` false) a gun has what was stored, cut to what the gun holds.
+ * Beyond it, the magazine is full and the reserve is what was stored and at least `magazines`
+ * magazines' worth, never more than the gun's most. A gun this build does not have is left out,
+ * as the guns themselves pass it over (src/weapons.js, restore). The grenades and the gun in the
+ * hand are as stored.
+ * @param {{current: string, grenades: number, guns: {id: string, mag: number, reserve: number|null}[]}|null} weapons
+ * @param {boolean} beyond       the start lies beyond the chapter's start
+ * @param {number} [magazines]   rules.resumeAmmo.magazines
+ * @param {object} [defs]        the guns' numbers by id (CONFIG.weapons)
+ */
+export function resumeGuns(weapons, beyond, magazines = CONFIG.campaign.rules.resumeAmmo.magazines, defs = CONFIG.weapons) {
+  if (!weapons || !Array.isArray(weapons.guns)) return null;
+  const whole = (n, most) => Math.min(most, Math.max(0, Math.floor(+n) || 0));
+  const guns = [];
+  for (const g of weapons.guns) {
+    const def = g && typeof g.id === 'string' ? defs[g.id] : null;
+    if (!def) continue;
+    const endless = !Number.isFinite(def.reserveMax);
+    const least = beyond ? Math.min(def.reserveMax, Math.max(0, Math.round(magazines * def.magSize))) : 0;
+    guns.push({
+      id: g.id,
+      mag: beyond ? def.magSize : whole(g.mag, def.magSize),
+      reserve: endless ? null : Math.max(least, whole(g.reserve, def.reserveMax)),
+    });
+  }
+  return { current: weapons.current, grenades: weapons.grenades, guns };
+}
+
+/**
  * @param {object} ctx   the shared context (events, player, weapons)
  * @param {object} host  the frame of the run (src/campaign/index.js)
  * @returns the part {name: 'checkpoint', enter, ready, step, end, snapshot} and:
  *     resume      null, or the stored checkpoint this run started at (src/campaign/save.js)
  *     beyond      true when this run started at a checkpoint beyond the chapter's start
+ *     armed       null, or what this run starts armed with, in the stored form: the guns of
+ *                 `resume`, loaded beyond the chapter's start (resumeGuns), with its grenades
  *     reached     the id of the last checkpoint of this run
  *     retries     how often this line of play failed and was taken up again
  *     stored()    for the screens: null, or {chapter, id, zh, en, beyond, time, downs, retries,
- *                 health, floor}: the chapter, the checkpoint's id and its two names, whether it
- *                 lies beyond the chapter's start (the start is stored too, and going on from it
- *                 is beginning again), the run's clock there, the tally so far, the health a
- *                 start there gives, and the least a start beyond the chapter's start ever gives
- *                 (rules.resumeHealth)
+ *                 health, floor, guns}: the chapter, the checkpoint's id and its two names, whether
+ *                 it lies beyond the chapter's start (the start is stored too, and going on from
+ *                 it is beginning again), the run's clock there, the tally so far, the health a
+ *                 start there gives, the least a start beyond the chapter's start ever gives
+ *                 (rules.resumeHealth), and the guns a start there gives, [{id, mag, reserve}]
+ *                 with reserve null for an endless one (resumeGuns: loaded beyond the start)
  *     record(id)  for the screens: null when the save holds nothing of chapter `id`, or
  *                 {done, best}: whether it was finished, and the least clock of a finished run
  *     write(id)   stores the run as it stands as the checkpoint `id` of the level. Returns true
@@ -239,6 +278,7 @@ export function createCheckpoint(ctx, host) {
       chapter: kept.chapter, id: kept.id, zh: cp.zh || null, en: cp.en || null, beyond,
       time: kept.time, downs: kept.tally.downs, retries: kept.tally.retries,
       health: healthAt(kept, beyond), floor: R.resumeHealth,
+      guns: (resumeGuns(kept.weapons, beyond) || { guns: [] }).guns,
     };
   }
 
@@ -255,6 +295,9 @@ export function createCheckpoint(ctx, host) {
     return { id: start.id, zh: start.zh || null, en: start.en || null, beyond: false, health: healthAt(null, false), clock: 0 };
   }
 
+  /** This run started at a stored checkpoint beyond the chapter's start. */
+  const beyond = () => !!resume && !!chapter && reached !== startOf(chapter.level.checkpoints);
+
   function snapshot() {
     return {
       reached: reached ? reached.id : null, resumed: !!resume, retries, wrote, refused, downsAll: lost + downsNow(),
@@ -267,7 +310,8 @@ export function createCheckpoint(ctx, host) {
     enter, ready, step, end, leave, snapshot, stored, write,
     record: (id) => chapterRecord(id),
     get resume() { return resume; },
-    get beyond() { return !!resume && !!chapter && reached !== startOf(chapter.level.checkpoints); },
+    get beyond() { return beyond(); },
+    get armed() { return resume ? resumeGuns(resume.weapons, beyond()) : null; },
     get reached() { return reached ? reached.id : null; },
     get retries() { return retries; },
   };

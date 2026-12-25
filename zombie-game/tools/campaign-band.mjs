@@ -222,7 +222,43 @@ export function rowOf(res) {
     tideRows: res.tides || [], tideMetres: d.tides.map((t) => t.metres),
     guns: res.draws ? res.draws.guns : null,
     standers: res.draws ? res.draws.standers.map((s) => (s ? 1 : 0)) : null,
+    // How the page was set: a seed is one run only with these beside it (settingsOf below).
+    preset: res.preset || null, ratio: Number.isFinite(res.ratio) ? res.ratio : null,
+    drawn: res.render === undefined || res.render === null ? null : Number(res.render) > 0,
   };
+}
+
+/**
+ * How the pages of a list of runs were set, as words for the table's first line, or '' when the
+ * runs do not say. A seed gives one run only on one picture preset: the sparks and the blood
+ * round their count at random from the stream the director draws from, and the preset sets the
+ * count; on "high" a drawn frame takes from that stream too. So a seed is read with its preset
+ * and with "drawn" or "undrawn" beside it, and a rate with the preset it was read on.
+ */
+export function settingsOf(rows) {
+  const said = rows.filter((r) => r.preset);
+  if (!said.length) return '';
+  const list = (values) => [...new Set(values)].sort().join(' and ');
+  const drawn = [...new Set(said.map((r) => r.drawn))];
+  const how = drawn.length > 1 ? 'some drawn, some undrawn' : drawn[0] === null ? '' : drawn[0] ? 'drawn' : 'undrawn';
+  const ratios = said.filter((r) => r.ratio !== null).map((r) => r.ratio);
+  return `picture preset ${list(said.map((r) => r.preset))}${ratios.length ? `, pixel ratio ${list(ratios)}` : ''}${how ? `, ${how}` : ''}`;
+}
+
+/**
+ * Arrived at the first try, by the gun the run's draw laid at the start: one rate for each gun.
+ * The one rate over all runs hides it when two guns give two different walks.
+ */
+export function byStartGun(rows) {
+  const out = {};
+  for (const r of rows) {
+    if (!r.guns || !r.guns.length) continue;
+    const g = out[r.guns[0]] || (out[r.guns[0]] = { k: 0, n: 0 });
+    g.n += 1;
+    if (r.done && (r.tries || 1) === 1) g.k += 1;
+  }
+  for (const id of Object.keys(out)) out[id] = rate(out[id].k, out[id].n);
+  return out;
 }
 
 /**
@@ -372,6 +408,7 @@ export function bands(rows) {
     out.completes[page] = rate(mine.filter(first).length, mine.length);
   }
   out.completes.all = rate(rows.filter(first).length, rows.length);
+  out.completesByGun = byStartGun(rows);
   out.retries = rows.reduce((a, r) => Math.max(a, r.retries || 0), 0);
   out.withRetries = rate(rows.filter((r) => r.done).length, rows.length);
   out.tries = rows.reduce((a, r) => { const k = r.done ? String(r.tries || 1) : 'never'; a[k] = (a[k] || 0) + 1; return a; }, {});
@@ -443,7 +480,8 @@ const over = (v, limit) => (v !== null && v > limit ? '!' : ' ');
 /** The table as lines of text. */
 export function table(rows, bot) {
   const lines = [];
-  lines.push(`bot ${bot}: ${rows.length} runs`);
+  const set = settingsOf(rows);
+  lines.push(`bot ${bot}: ${rows.length} runs${set ? `; ${set} (a seed gives this run with these settings only)` : ''}`);
   lines.push('page    seed  ended            at m  zone       clock s  tides  most  made  seen  edge  calls   tris    field ms  stuck s  errors  down  heals  took g/b/a/n  tries  own count');
   for (const r of rows) {
     lines.push(`${r.page.padEnd(7)} ${pad(r.seed, 4)}  ${r.how.padEnd(15)} ${pad(r.metres.toFixed(0), 5)}  ${String(r.zone).padEnd(10)} ${pad(r.time.toFixed(1), 7)} ${pad(r.tides, 6)} ${pad(r.mostAlive, 5)}${over(r.mostAlive, LIMITS.alive)}${pad(r.created, 5)} ${pad(r.inView, 5)} ${pad(r.edgeInView, 5)} ` +
@@ -453,6 +491,8 @@ export function table(rows, bot) {
   lines.push('');
   lines.push(`the bands (design 8.4; a death is a failed run), bot ${bot}:`);
   for (const page of Object.keys(b.completes)) lines.push(`  completes without a retry, ${page.padEnd(7)}  ${b.completes[page].text}`);
+  const byGun = Object.keys(b.completesByGun).sort();
+  if (byGun.length > 0) lines.push(`  the same, by the gun at the start   ${byGun.map((id) => `${id} ${b.completesByGun[id].text}`).join('; ')}`);
   if (b.retries > 0) {
     lines.push(`  completes with up to ${b.retries} retries      ${b.withRetries.text}; tries it took: ${Object.keys(b.tries).sort().map((k) => `${k === 'never' ? 'never arrived' : `${k}`}: ${b.tries[k]}`).join(', ')}`);
     for (const f of b.failedTries) lines.push(`  a try failed: ${f.page} seed ${f.seed}, try ${f.try}`.padEnd(38) + `in ${f.zone} at ${Number(f.metres).toFixed(1)} m${f.state ? `, the director in ${f.state}` : ''}`);

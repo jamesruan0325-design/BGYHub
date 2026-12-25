@@ -15,6 +15,14 @@
 // gives each unlocked gun rules.ammoFraction of its reserve (weapons.addAmmo). There are no
 // drops and nothing comes back.
 //
+// The first room's things (owner's decision E-5): the level marks the spots of the shelter a
+// chapter starts in whose things are laid out for the road (`gear` on a spot,
+// src/campaign/level.js). This part says which of them still lie there: `gear`, {gun, left}.
+// While the gun among them lies, the room's shutter stays down (src/campaign/doors.js asks
+// here), and the objective sends the player to what is left (src/campaign/guide.js). A run that
+// begins at a checkpoint beyond the chapter's start has no such room to leave: the room is
+// behind it, whatever was left there, and `gear` is null as in a chapter that marks nothing.
+//
 // The wave game's loot (src/pickups.js) is not used: it is a pool of eight that hover, are
 // pulled in and time out, and its events are the wave game's own. What lies on the road is drawn
 // here, in two draw calls for the whole chapter: one mesh of small lit models with vertex
@@ -26,7 +34,7 @@
 //
 // What leaves this part (src/events.js): 'campaign:lay' (a thing lies there now),
 // 'campaign:take', 'campaign:full' (the player stands on a thing there is no room for);
-// snapshot(), which campaign.snapshot() carries as `items`.
+// snapshot(), which campaign.snapshot() carries as `items`, with `gear` in it.
 import * as THREE from 'three';
 import { CONFIG } from '../config.js';
 
@@ -268,6 +276,13 @@ export function ammoWanted(weapons) {
  *                  (director.items.needWithin): the director gives no second one meanwhile
  *     ammoShare()  the reserve of the unlocked guns as a share of the most they hold, 0 to 1
  *     stats        {triangles, shown}: of the last look at what is near enough to draw
+ *     gear         the first room's things in this run, or null (a chapter that marks none; a
+ *                  run that began beyond the chapter's start; a stage of a test that has no
+ *                  guns): {gun, left}. gun: true while the room's found gun lies untaken. left:
+ *                  the things of the room that lie untaken, [{id, kind, x, z}], the gun first,
+ *                  then by the straight distance from the chapter's start. The record is the
+ *                  part's own and is written when a thing is laid or taken: read it, do not keep
+ *                  or change it. The snapshot's `gear` is a copy of it
  */
 export function createItems(ctx, host) {
   const R = CONFIG.campaign.rules;
@@ -280,6 +295,8 @@ export function createItems(ctx, host) {
   let laid = [];
   let drawTimer = 0;
   const stats = { triangles: 0, shown: 0, took: { box: 0, ammo: 0, grenade: 0, gun: 0 } };
+  const gearNow = { gun: false, left: [] };       // the first room's things that lie untaken
+  let gear = null;                    // gearNow in a run that has such a room, else null
 
   function build(chapter) {
     const level = chapter.level;
@@ -297,10 +314,14 @@ export function createItems(ctx, host) {
       const pool = POOL[kind];
       const litRange = appendModel(lit, model, place.x, y, place.z, turn, kind === 'gun' ? GUN_SCALE : 1);
       const glowRange = appendPool(glow, place.x, y + GLOW_LIFT, place.z, pool.radius, pool.color);
+      const id = `${kind === 'gun' ? 'gun' : 'item'}${spot}:${gun || kind}`;
+      // A thing of the first room (the level says so) has the record the room's list holds of it.
+      const gear = place.gear === true;
       things.push({
-        id: `${kind === 'gun' ? 'gun' : 'item'}${spot}:${gun || kind}`, kind, gun: gun || null, spot,
+        id, kind, gun: gun || null, spot,
         x: place.x, z: place.z, y, tier, metres: place.metres, zone: place.zone,
         lit: litRange, glow: glowRange, here: false, near: false, shown: false, full: false,
+        gear, said: gear ? { id, kind, x: place.x, z: place.z } : null,
       });
     };
     // A thing lies as a hand put it down: turned a little, each spot its own way.
@@ -363,9 +384,29 @@ export function createItems(ctx, host) {
     glowMesh.visible = false;
     glowMesh.renderOrder = 1;
 
+    // The first room's things in the order its list has them: the gun first, then by the
+    // straight distance from the chapter's start, the nearer first (and by spot where two are as far).
+    const from = (t) => Math.hypot(t.x - level.start.x, t.z - level.start.z);
+    const room = things.filter((t) => t.gear).sort((a, b) => (a.kind === 'gun' ? 0 : 1) - (b.kind === 'gun' ? 0 : 1) || from(a) - from(b) || a.spot - b.spot);
+
     chapter.world.group.add(litMesh, glowMesh);
-    byChapter.set(chapter.id, { things, lit: litMesh, glow: glowMesh, litIndex: lit.index, glowIndex: glow.index });
+    byChapter.set(chapter.id, { things, room, lit: litMesh, glow: glowMesh, litIndex: lit.index, glowIndex: glow.index });
   }
+
+  /** The first room's list as it stands now: written again whenever one of its things is laid or taken. */
+  function regear() {
+    if (!gear) return;
+    gearNow.gun = false;
+    gearNow.left.length = 0;
+    for (const t of own.room) {
+      if (!t.here) continue;
+      if (t.kind === 'gun') gearNow.gun = true;
+      gearNow.left.push(t.said);
+    }
+  }
+
+  /** The guns, or null on a stage that has none (a test): then only medicine can be taken. */
+  const guns = () => (ctx.weapons && typeof ctx.weapons.unlock === 'function' ? ctx.weapons : null);
 
   /** The thing of a spot in the form that lies there: (kind, spot) for an item, the gun for a weapon spot. */
   const thingOf = (kind, spot, gun) => own.things.find((t) => t.spot === spot && (kind === 'gun' ? t.kind === 'gun' && t.gun === gun : t.kind === kind)) || null;
@@ -412,6 +453,7 @@ export function createItems(ctx, host) {
     thing.full = false;
     lying.push(thing);
     if (thing.kind !== 'gun') laid[thing.spot] = thing.kind;
+    if (thing.gear) regear();
     events.emit('campaign:lay', { id: thing.id, kind: thing.kind, gun: thing.gun, spot: thing.spot, x: thing.x, z: thing.z, tier: thing.tier, why });
     return true;
   }
@@ -426,6 +468,13 @@ export function createItems(ctx, host) {
     const draws = (road && road.draws) || { guns: [], items: [] };
     const checkpoint = host.part('checkpoint');
     const resume = checkpoint ? checkpoint.resume : null;
+    // The first room has a list in a run that begins in it: at the chapter's start, fresh or
+    // from the stored start. A run that begins beyond it has left the room, with or without
+    // what lay there (a save of a preview may have left the gun), and is not sent back. And a
+    // stage without guns (a test) has no gun that could be taken, so no room is kept shut for one.
+    gear = own.room.length > 0 && guns() && !(checkpoint && checkpoint.beyond) ? gearNow : null;
+    gearNow.gun = false;
+    gearNow.left.length = 0;
     laid = chapter.level.spots.item.map((spot, k) => draws.items[k] || null);
     if (resume) for (const k of resume.taken) if (!taken.includes(k)) taken.push(k);
     // The guns of a start at a checkpoint are in the hand already: a gun that is carried lies nowhere.
@@ -447,6 +496,7 @@ export function createItems(ctx, host) {
     if (own) { own.lit.visible = false; own.glow.visible = false; }
     own = null;
     lying.length = 0;
+    gear = null;
   }
 
   // The director orders a medicine box or ammunition onto a `need` spot (design 3.6).
@@ -455,9 +505,6 @@ export function createItems(ctx, host) {
     if (taken.includes(order.spot) || lying.some((t) => t.kind !== 'gun' && t.spot === order.spot)) return;
     if (lay(thingOf(order.item, order.spot), 'need')) { lookNear(); redraw(); }
   });
-
-  /** The guns, or null on a stage that has none (a test): then only medicine can be taken. */
-  const guns = () => (ctx.weapons && typeof ctx.weapons.unlock === 'function' ? ctx.weapons : null);
 
   function roomFor(thing) {
     if (thing.kind === 'box') { const s = host.part('survivor'); return !!s && s.boxes < s.carry; }
@@ -494,6 +541,7 @@ export function createItems(ctx, host) {
     thing.near = false;
     lying.splice(lying.indexOf(thing), 1);
     if (thing.kind !== 'gun' && !taken.includes(thing.spot)) taken.push(thing.spot);
+    if (thing.gear) regear();
     stats.took[thing.kind] += 1;
     events.emit('campaign:take', said);
     return true;
@@ -530,6 +578,7 @@ export function createItems(ctx, host) {
       lying: lying.map((t) => ({ id: t.id, kind: t.kind, gun: t.gun, spot: t.spot, x: t.x, z: t.z, y: t.y, tier: t.tier, shown: t.shown })),
       taken: taken.slice(), laid: laid.slice(), took: { ...stats.took },
       triangles: stats.triangles, shown: stats.shown,
+      gear: gear ? { gun: gear.gun, left: gear.left.map((t) => ({ id: t.id, kind: t.kind, x: t.x, z: t.z })) } : null,
     };
   }
 
@@ -538,6 +587,7 @@ export function createItems(ctx, host) {
     build, enter, leave, step, snapshot,
     lying, taken, stats, roomFor,
     get laid() { return laid; },
+    get gear() { return gear; },
     get boxWaiting() {
       const behind = host.run.metres - CONFIG.campaign.director.items.needWithin;
       return lying.some((t) => t.kind === 'box' && t.tier === 'need' && t.metres !== null && t.metres > behind);

@@ -17,9 +17,17 @@
 //                                                 read by the builder its `use` names (src/campaign/dress.js)
 //   lamps   [{x, z, zone, arm?, dead?}]           arm: 'n' | 'e' | 's' | 'w'
 //   fuses   [{id, at, zone}]
-//   spots   {dormant [[x, z]], item [{at, tier, kind?}], weapon [{at, pick}], drum [[x, z]],
+//   spots   {dormant [[x, z]], item [{at, tier, kind?, gear?}], weapon [{at, pick, alone?, gear?}], drum [[x, z]],
 //            hold [[x, z]], entry [{at, zone}]}
-//   checkpoints [{id, at, door?, zh?, en?, spawn [[x, z] x 4]}]
+//            alone: the gun of `pick` that lies at a weapon spot for somebody who walks alone,
+//            whatever the run's draw gave (the draw is made all the same); left out, the draw decides.
+//            gear: true marks a thing of the chapter's first room, the shelter it starts in: what
+//            is laid out there for the road. Such a spot lies in the start's zone; an item spot
+//            among them is 'sure' and names its kind, so that the thing always lies; at most one
+//            weapon spot is among them, and the room's shutter does not go up while its gun lies
+//            there (src/campaign/doors.js)
+//   checkpoints [{id, at, yaw?, door?, zh?, en?, spawn [[x, z] x 4]}]   yaw: where a run that starts there looks;
+//            without one it is the start's own view
 //   events  [{id, kind, at, door?, seconds}]      kind: 'gate' | 'bus'
 //   rounds  [[[x, z], ...]]                       loops a creature walks
 //   variants [{id, solids, props}]                added to the level; each must pass the lint too
@@ -168,11 +176,12 @@ function withVariant(data, variantId) {
  *   zoneAt(x, z)        the smallest zone that holds the point, or null
  *   route      [{id, index, x, z, zh, en, optional, zone, metres}],  length: metres of the whole way
  *   legs       [{from, to, metres}] between the route points that are not optional
- *   spots      {dormant, item, weapon, drum, hold, entry}: [{x, z, zone, metres, ...own fields}]
+ *   spots      {dormant, item, weapon, drum, hold, entry}: [{x, z, zone, metres, ...own fields}];
+ *              an item spot and a weapon spot carry `gear` (true: a thing of the first room)
  *   lamps      [{x, z, zone, arm, dirX, dirZ, dead, sector, collider}]
  *   props      [{...own fields, angle, sector, colliders}]: `angle` is what the builder takes, in radians
  *   dress, fuses, rounds: as given, with {x, z} positions
- *   checkpoints [{id, x, z, door, zh, en, zone, metres, spawn [{x, z}]}]
+ *   checkpoints [{id, x, z, yaw (a number or null), door, zh, en, zone, metres, spawn [{x, z}]}]
  *   events     [{...own fields, x, z, zone, metres}]
  *   sectors    [{index, minZ, maxZ}], counted from the start;  sectorAt(z): the index
  *
@@ -377,13 +386,17 @@ export function compileLevel(data, options = {}) {
     item: (S.item || []).map((it, i) => {
       checkPoint(src, it.at, `item spot ${i}`);
       if (!ITEM_TIERS.includes(it.tier)) fail(src, `item spot ${i} has the tier "${it.tier}"; it must be one of ${ITEM_TIERS.join(', ')}`);
-      return placed(it.at[0], it.at[1], { tier: it.tier, kind: it.kind || null });
+      // A thing of the first room is one that always lies there: a spot the director fills or a
+      // draw decides could leave the room's list empty in one run and not in the next.
+      if (it.gear === true && (it.tier !== 'sure' || !it.kind)) fail(src, `item spot ${i} is marked gear: a thing of the first room is 'sure' and names its kind`);
+      return placed(it.at[0], it.at[1], { tier: it.tier, kind: it.kind || null, gear: it.gear === true });
     }),
     weapon: (S.weapon || []).map((w, i) => {
       checkPoint(src, w.at, `weapon spot ${i}`);
       if (!Array.isArray(w.pick) || w.pick.length === 0) fail(src, `weapon spot ${i} needs a list of guns to pick from`);
       for (const id of w.pick) if (!CONFIG.weapons[id]) fail(src, `weapon spot ${i} offers "${id}", which is not a gun of the game`);
-      return placed(w.at[0], w.at[1], { pick: w.pick.slice() });
+      if (w.alone !== undefined && !w.pick.includes(w.alone)) fail(src, `weapon spot ${i} lays "${w.alone}" for somebody alone, which is not one of the guns it picks from`);
+      return placed(w.at[0], w.at[1], { pick: w.pick.slice(), alone: w.alone || null, gear: w.gear === true });
     }),
     entry: (S.entry || []).map((e, i) => {
       checkPoint(src, e.at, `entry spot ${i}`);
@@ -397,7 +410,8 @@ export function compileLevel(data, options = {}) {
     if (cp.door && !doors[cp.door]) fail(src, `checkpoint "${cp.id}" names the door "${cp.door}", which does not exist`);
     if (!Array.isArray(cp.spawn) || cp.spawn.length !== SQUAD_SIZE) fail(src, `checkpoint "${cp.id}" needs ${SQUAD_SIZE} spawn points`);
     cp.spawn.forEach((p, k) => checkPoint(src, p, `checkpoint "${cp.id}" spawn ${k}`));
-    return { id: cp.id, ...placed(cp.at[0], cp.at[1]), door: cp.door || null, zh: cp.zh || null, en: cp.en || null, spawn: cp.spawn.map((p) => ({ x: p[0], z: p[1] })) };
+    if (cp.yaw !== undefined && !Number.isFinite(cp.yaw)) fail(src, `checkpoint "${cp.id}" has a yaw that is no number`);
+    return { id: cp.id, ...placed(cp.at[0], cp.at[1]), yaw: Number.isFinite(cp.yaw) ? cp.yaw : null, door: cp.door || null, zh: cp.zh || null, en: cp.en || null, spawn: cp.spawn.map((p) => ({ x: p[0], z: p[1] })) };
   });
 
   const events = (src.events || []).map((e, i) => {
@@ -411,6 +425,16 @@ export function compileLevel(data, options = {}) {
     checkPoint(src, f.at, `fuse box ${i}`);
     return { id: f.id, x: f.at[0], z: f.at[1], zone: needZone(f.zone, `fuse box ${i}`) };
   });
+
+  // ---- the first room's things (spots marked gear) ----
+  // They belong to the shelter the chapter starts in, and to nothing else: the rule that keeps
+  // its shutter down asks about one gun, and it is that room's shutter it keeps down.
+  const startZone = zoneIdAt(src.start.x, src.start.z);
+  const gearSpots = [...spots.item.map((p, i) => [p, `item spot ${i}`]), ...spots.weapon.map((p, i) => [p, `weapon spot ${i}`])].filter(([p]) => p.gear);
+  for (const [p, what] of gearSpots) {
+    if (p.zone === null || p.zone !== startZone) fail(src, `${what} is marked gear and lies in ${p.zone ? `the zone "${p.zone}"` : 'no zone'}; the first room is the zone the chapter starts in${startZone ? ` ("${startZone}")` : ''}`);
+  }
+  if (spots.weapon.filter((p) => p.gear).length > 1) fail(src, 'more than one weapon spot is marked gear; the first room has one found gun');
 
   for (const id of Object.keys(doors)) setDoor(id, options.doors === 'open' ? doors[id].steps : 0);
 
@@ -576,9 +600,9 @@ export function longestSight(level, nav, limit = Infinity, waivers = []) {
 // ---- lintLevel -------------------------------------------------------------------------------
 
 /**
- * Checks a chapter against the five rules a level must keep, on the game's own path grid with
- * every door open. A rule that fails adds one message to `errors`; each message starts with
- * its rule and names the place.
+ * Checks a chapter against the six rules a level must keep, on the game's own path grid with
+ * every door open (rule 6 alone shuts them). A rule that fails adds one message to `errors`;
+ * each message starts with its rule and names the place.
  *
  *   1. Ground. No pinch cell (a walkable cell that is part of no 2 x 2 walkable block: the
  *      path grid has one cell there where a body needs two). No walkable cell with less than
@@ -600,14 +624,20 @@ export function longestSight(level, nav, limit = Infinity, waivers = []) {
  *   5. Short cuts. The way through the route's points is the shortest way: no leg may be
  *      beaten by a way round its far point. And the way through an entry yard (start, yard,
  *      end) is longer than the route: a yard is a dead end.
+ *   6. The first room. Where spots are marked gear, the shelter the chapter starts in has a
+ *      shutter with a chain inside it, and every such spot can be walked to from the start
+ *      with every door shut: the shutter stays down until the room's gun is taken, so a gun
+ *      that could not be reached would shut the player in.
  *
  * Every variant of the chapter is checked as a level of its own; its messages start with its id.
  *
  * @returns {{ok: boolean, errors: string[], stats: object | null}}  stats: the base level's numbers
  *   (size, cells, walkable, pinch, narrow, gaps, unreachable, noZone, pathMetres, walkMetres,
- *   legs, places, fewAhead, fewBehind, minAhead, minBehind, spawnRoom, sight, shortCut, counts,
- *   variants). `narrow` counts the cells in a gap under 3 m that no waiver covers; `gaps` lists
- *   every such gap, waived or not: {axis, from, to, width, cells, between, waived}.
+ *   legs, places, fewAhead, fewBehind, minAhead, minBehind, spawnRoom, sight, shortCut, gear,
+ *   counts, variants). `narrow` counts the cells in a gap under 3 m that no waiver covers; `gaps`
+ *   lists every such gap, waived or not: {axis, from, to, width, cells, between, waived}. `gear`:
+ *   null, or {spots, door, farthest}: how many spots are marked gear, the first room's shutter,
+ *   and the longest way from the start to one of them with the doors shut, in metres.
  */
 export function lintLevel(data) {
   const errors = [];
@@ -870,6 +900,25 @@ function lintOne(data, variant, errors) {
     if (through <= whole + 1e-6) errors.push(`rule 5: the entry yard at ${where(e.x, e.z)} is a short cut, not a dead end: the way through it is ${fmt(through)} m, no longer than the route's ${fmt(whole)} m`);
   }
 
+  // ---- rule 6: the first room ----
+  const gearSpots = [...level.spots.weapon, ...level.spots.item].filter((p) => p.gear);
+  let gear = null;
+  if (gearSpots.length) {
+    const shutter = Object.values(level.doors).find((d) => d.kind === 'shutter' && d.chain && d.chain.zone === level.start.zone) || null;
+    if (!shutter) errors.push(`rule 6: ${gearSpots.length} spot${gearSpots.length > 1 ? 's are' : ' is'} marked gear, and the zone the chapter starts in has no shutter with a chain inside it to keep down`);
+    // The room as it is while its things lie there: every door shut.
+    const shut = compileLevel(data, { variant, doors: 'shut' });
+    const inside = createLevelNav(shut);
+    inside.updateTarget(level.start.x, level.start.z);
+    let farthest = 0;
+    for (const p of gearSpots) {
+      const d = inside.isWalkable(p.x, p.z) ? inside.distanceTo(p.x, p.z) : Infinity;
+      if (!Number.isFinite(d)) errors.push(`rule 6: the spot marked gear at ${where(p.x, p.z)} cannot be walked to from the start while the doors are shut`);
+      else if (d > farthest) farthest = d;
+    }
+    gear = { spots: gearSpots.length, door: shutter ? shutter.id : null, farthest };
+  }
+
   const count = (key) => inner.filter((p) => p[key] < HIDDEN_MIN).length;
   const least = (key) => (inner.length ? Math.min(...inner.map((p) => p[key])) : null);
   return {
@@ -884,6 +933,7 @@ function lintOne(data, variant, errors) {
     spawnRoom: inner.map((p) => ({ walked: p.walked, x: p.x, z: p.z, ahead: p.ahead, behind: p.behind })),
     sight: { ...sight, max: sightMax, allowed: level.lint.sight.map((w, i) => ({ between: w.between, max: w.max, metres: sight.waivers[i] })) },
     shortCut: { worstLeg, entryDetour: Number.isFinite(entryDetour) ? entryDetour : null },
+    gear,
     counts: {
       zones: level.zones.length, sectors: level.sectors.length, solids: level.solids.length, doors: Object.keys(level.doors).length,
       props: level.props.length, lamps: level.lamps.length, colliders: level.colliders.length,

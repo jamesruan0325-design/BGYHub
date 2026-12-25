@@ -14,7 +14,12 @@ export const LEVEL = {
   bounds: { minX: -30, maxX: 30, minZ: -288, maxZ: 20 },
   sectorLength: 44,          // the strip is drawn in 7 sectors of 44 m, counted from the start
   drawDistance: 130,         // farther sectors are hidden; 130 m because the river is seen across
-  start: { x: 0, z: 13, yaw: 0 },
+  // The first view looks at the table the room's gun lies on, half a right angle to the right of the
+  // shutter: the first objective is what lies on the tables, and its mark stands on that gun (owner's
+  // decisions E-5 and E-10). Looking straight at the shutter, the gun was outside an upright phone's view
+  // and under the right thumb's buttons on a phone held sideways. test/campaign-level.test.js holds the
+  // view to the gun's spot.
+  start: { x: 0, z: 13, yaw: -Math.PI / 4 },
 
   // The way through, in order: the objective line, the test bot, and "ahead / behind" for the
   // director. A point with a name is announced. An optional point is a place to visit, not a
@@ -381,9 +386,12 @@ export const LEVEL = {
     ],
     // tier: 'sure' is always there, 'need' appears when the squad needs it, 'luck' is drawn per
     // run. kind: 'box' (a medicine box) or 'ammo'; without a kind the director chooses.
+    // gear: true, on an item spot or a weapon spot: the thing is part of what the first room
+    // lays out for the road. The room's shutter stays down while the gun among them lies there
+    // (owner's decision E-5), and the objective sends the player to all of them first.
     item: [
-      { at: [-5.5, 9.5], tier: 'sure', kind: 'box' },             // on the shop's folding table
-      { at: [-4.5, 9.5], tier: 'sure', kind: 'ammo' },            // on the shop's folding table
+      { at: [-5.5, 9.5], tier: 'sure', kind: 'box', gear: true },    // on the shop's folding table
+      { at: [-4.5, 9.5], tier: 'sure', kind: 'ammo', gear: true },   // on the shop's folding table
       { at: [-20, -36], tier: 'luck' },                           // west yard of the county road
       { at: [20, -54], tier: 'luck' },                            // east yard of the county road
       { at: [-14, -99.5], tier: 'sure', kind: 'box' },            // the clinic, at its counter: the bait
@@ -398,7 +406,12 @@ export const LEVEL = {
       { at: [-8, -272.5], tier: 'sure', kind: 'ammo' },           // the waiting hall
     ],
     weapon: [
-      { at: [3.5, 9.5], pick: ['shotgun', 'smg'] },               // the shop's folding table: one of the two, drawn per run
+      // The shop's folding table: one of the two, drawn per run. Somebody who walks alone finds the
+      // sub-machine gun whatever was drawn: on a phone page the same 80 runs arrived at the first
+      // try 79 times with it and 51 times with the shotgun, whose shots the page's own trigger
+      // looses only within 16 m and one in 0.8 s. Which of two so different walks a first player
+      // got was a draw they never saw.
+      { at: [3.5, 9.5], pick: ['shotgun', 'smg'], alone: 'smg', gear: true },
       { at: [20, -147.5], pick: ['rifle'] },                      // the market, between two counters of row 3
       { at: [10, -218], pick: ['sniper'] },                       // the checkpoint, by the east tent
     ],
@@ -419,13 +432,14 @@ export const LEVEL = {
   // living survivor has passed it; `spawn` is where the four stand afterwards. `door`: the
   // checkpoint lies behind that door, which an event opens, and counts only when the event says
   // a body is through it (src/campaign/events.js, through()); a run that starts there finds the
-  // event over and the door open.
+  // event over and the door open. `yaw`: where a run that starts there looks (up the road); the
+  // chapter's start has none and takes the start's own view.
   checkpoints: [
     { id: 'start', at: [0, 13], zh: '红星汽修', en: 'Red Star Auto', spawn: [[0, 13], [-2, 14.5], [2, 14.5], [0, 16]] },
-    { id: 'market', at: [18, -161.5], zh: '农贸市场北门', en: 'Market north door', spawn: [[17, -162], [19, -162], [17, -164.5], [19, -164.5]] },
+    { id: 'market', at: [18, -161.5], yaw: 0, zh: '农贸市场北门', en: 'Market north door', spawn: [[17, -162], [19, -162], [17, -164.5], [19, -164.5]] },
     // The far side of the gate (owner's decision D-1): whoever has held the gate and got through
     // does not hold it again. The four stand in the open between the gate and the notice wall.
-    { id: 'beyond', at: [0, -234], door: 'gate', zh: '伸缩门北侧', en: 'North of the gate', spawn: [[0, -236], [-2, -237.5], [2, -237.5], [0, -239]] },
+    { id: 'beyond', at: [0, -234], yaw: 0, door: 'gate', zh: '伸缩门北侧', en: 'North of the gate', spawn: [[0, -236], [-2, -237.5], [2, -237.5], [0, -239]] },
   ],
 
   // at: the thing the player uses to start the event. The gate's control box stands by the gate

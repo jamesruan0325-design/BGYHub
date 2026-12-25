@@ -231,18 +231,28 @@ function setKey(cell, key) {
  * Set a line that has elements of its own in it (a number in its own lettering, a counter that is updated
  * apart from the words). `template` is the line's wording with a {name} where each element stands, in the
  * order of the language, and `parts` holds the elements by those names. The words become text nodes around
- * the elements, which are moved and never rebuilt: whatever points at them still does.
+ * the elements, which are moved and never rebuilt: whatever points at them still does. Where the words join two
+ * things with " · " the separator stands there (PHRASE_SEP below), so that no dot ends a line the words wrap at.
  */
-function setFramed(node, template, parts) {
+function setFramed(node, template, parts, asReleased) {
   node.textContent = '';
   let at = 0;
   SLOT.lastIndex = 0;
   for (let m = SLOT.exec(template); m; m = SLOT.exec(template)) {
-    if (m.index > at) node.appendChild(document.createTextNode(template.slice(at, m.index)));
+    if (m.index > at) addWords(node, template.slice(at, m.index), asReleased);
     if (parts[m[1]]) node.appendChild(parts[m[1]]);
     at = SLOT.lastIndex;
   }
-  if (at < template.length) node.appendChild(document.createTextNode(template.slice(at)));
+  if (at < template.length) addWords(node, template.slice(at), asReleased);
+}
+/** `asReleased`: a line of the wave game that is set as the released game sets it, the words as they are (see setDotted). */
+function addWords(node, words, asReleased) {
+  if (asReleased) { node.appendChild(document.createTextNode(words)); return; }
+  const pieces = words.split(PHRASE_JOIN);
+  for (let i = 0; i < pieces.length; i++) {
+    if (i > 0) node.insertAdjacentHTML('beforeend', PHRASE_SEP);
+    if (pieces[i]) node.appendChild(document.createTextNode(pieces[i]));
+  }
 }
 
 /** A number for such a line, in the numerals' face. */
@@ -254,17 +264,42 @@ function numberNode(value) {
 }
 
 /**
- * Set a line whose parts are joined by " · ". Each part goes into a span of its own together with the dot that
- * ends it (the style sheet keeps a span on one line), so where the line has to wrap it breaks after a dot.
+ * Set a line whose parts are joined by " · ". Each part goes into a span of its own (the style sheet keeps a span
+ * on one line), and between two parts stands a separator, PHRASE_SEP: one space, with the dot drawn behind it by
+ * the style sheet (.sep in index.html). Where the line has to wrap it wraps at that space, and a space at the end
+ * of a line takes no room and shows nothing: no dot is left hanging at a line's end or stands at the start of the
+ * next (owner's decision E-9). The dot's own character stays in the separator, not displayed, so the line's text
+ * is the string table's for whoever reads the page and not the screen.
  */
+const PHRASE_DOT = PHRASE_JOIN.trim();
+const PHRASE_SEP = `<span class="sep"> <i>${PHRASE_DOT}</i> </span>`;
 function setPhrases(node, line) {
+  if (line.indexOf(PHRASE_JOIN) < 0) { node.textContent = line; return; }
+  const parts = line.split(PHRASE_JOIN);
+  node.textContent = '';
+  for (let i = 0; i < parts.length; i++) {
+    if (i > 0) node.insertAdjacentHTML('beforeend', PHRASE_SEP);
+    const span = document.createElement('span');
+    span.textContent = parts[i];
+    node.appendChild(span);
+  }
+}
+
+/**
+ * A line of the wave game in play (its toasts: a supply crate's, a power-up's), set as the released game sets
+ * it: each part in a span of its own together with the dot that ends it, and a space between two spans, so that
+ * the line breaks after a dot. The separator of setPhrases is a little narrower than " · " and breaks elsewhere:
+ * with it a wave run's toast was up to 5 px narrower than the released game's and wrapped differently. What
+ * the wave game shows in play is as released; the journey's lines are set by setPhrases.
+ */
+function setDotted(node, line) {
   if (line.indexOf(PHRASE_JOIN) < 0) { node.textContent = line; return; }
   const parts = line.split(PHRASE_JOIN);
   node.textContent = '';
   for (let i = 0; i < parts.length; i++) {
     const last = i === parts.length - 1;
     const span = document.createElement('span');
-    span.textContent = last ? parts[i] : `${parts[i]} ·`;
+    span.textContent = last ? parts[i] : `${parts[i]} ${PHRASE_DOT}`;
     node.appendChild(span);
     if (!last) node.appendChild(document.createTextNode(' '));
   }
@@ -272,21 +307,27 @@ function setPhrases(node, line) {
 
 /**
  * The same for a line of a screen that stays in the page from one run to the next: its spans stand in the
- * markup from the start (PHRASE_SPANS of them) and are filled, never made or removed, so that the page has the
- * same elements whatever a run did. A part the line does not have leaves its span empty, and the style sheet
- * leaves an empty span out; a line with more parts than spans keeps the rest in the last.
+ * markup from the start (three parts with the two separators between them) and are filled, never made or
+ * removed, so that the page has the same elements whatever a run did. A part the line does not have leaves its
+ * span empty, and the style sheet leaves an empty span out; the separator before it is hidden and holds no dot.
+ * A line with more parts than spans keeps the rest in the last.
  */
-const PHRASE_SPANS = '<span></span> <span></span> <span></span>';
+const PHRASE_SEP_OFF = '<span class="sep" hidden> <i></i> </span>';
+const PHRASE_SPANS = `<span></span>${PHRASE_SEP_OFF}<span></span>${PHRASE_SEP_OFF}<span></span>`;
 function fillPhrases(node, line) {
-  const spans = node.children;
+  const spans = node.children;                   // part, separator, part, separator, part
   const parts = line ? line.split(PHRASE_JOIN) : [];
-  for (let i = 0; i < spans.length; i++) {
+  const most = (spans.length + 1) >> 1;
+  for (let i = 0; i < most; i++) {
     let text = '';
-    if (i < parts.length) {
-      const last = i === spans.length - 1 || i === parts.length - 1;
-      text = last ? parts.slice(i).join(PHRASE_JOIN) : `${parts[i]} ·`;
-    }
-    if (spans[i].textContent !== text) spans[i].textContent = text;
+    if (i < parts.length) text = i === most - 1 ? parts.slice(i).join(PHRASE_JOIN) : parts[i];
+    const span = spans[i * 2];
+    if (span.textContent !== text) span.textContent = text;
+    if (i === 0) continue;
+    const sep = spans[i * 2 - 1];
+    const dot = text === '' ? '' : PHRASE_DOT;
+    sep.hidden = text === '';
+    if (sep.firstElementChild.textContent !== dot) sep.firstElementChild.textContent = dot;
   }
 }
 
@@ -579,8 +620,19 @@ const CG_RING_STEPS = 100;                // a ring is drawn again when its fill
 const CG_ARROW_STEP = 3;                  // degrees between two positions of the objective's arrow
 const CG_ARC_STEP = 2;                    // ... and of the tide's arc
 const CG_BREAK_TIME = 0.35;               // seconds a ring that broke stays up while it empties
-const CG_STICK = { right: 0.3, top: 0.5 };      // the touch stick's part of the screen: the left 30%, the lower half
-const CG_BUTTONS = { left: 0.72, top: 0.35 };   // the touch buttons' part: the right 28%, from 35% of the height down
+// The parts of a touch screen that the thumbs rest on: no mark is drawn in them (underThumb). The numbers are
+// measured on the touch layer with every button up (tools/hudfit.mjs holds the same and checks at every size
+// that the stick and each button stand inside them).
+// A screen wider than tall: the stick's part is the left 30% of the lower half, the buttons' the right 28% from
+// 31% of the height down (the scope button, the highest, begins at 124.5 of 390 px and 123 of 375 px).
+// An upright screen (owner's decision E-10): the buttons' part begins where the buttons begin there, at half
+// the height (360.5 of 720 px, 465 of 844 px), and the foot of the screen is the thumbs' from side to side: the
+// stick reaches to 45% of the width and the lower buttons stand between it and the right column (they begin at
+// 533.5 of 720 px and 647.5 of 844 px).
+const CG_STICK = { right: 0.3, top: 0.5 };
+const CG_BUTTONS = { left: 0.72, top: 0.31 };
+const CG_BUTTONS_UP = { left: 0.72, top: 0.5 };
+const CG_FOOT_UP = 0.73;
 
 // A coach line of a run (src/campaign/coach.js names the line; these are its words). The touch page names its
 // own button where the sentence names a key.
@@ -1061,13 +1113,19 @@ export function createHud(ctx) {
       row.node.classList.toggle('is-notice', !!notice);
     }
     row.parts[0].innerHTML = iconMarkup || '';
-    setPhrases(row.parts[1], String(message));
+    wordToast(row.parts[1], String(message));
     toasts.measure();
+  }
+
+  /** A toast's line: the journey's with the separator that leaves no dot at a line break (E-9), the wave game's as released. */
+  function wordToast(node, line) {
+    if (ctx.game === 'campaign') setPhrases(node, line);
+    else setDotted(node, line);
   }
 
   function rewordToast(row) {
     if (!row.word) return false;
-    setPhrases(row.parts[1], row.word());
+    wordToast(row.parts[1], row.word());
     return true;
   }
 
@@ -2009,6 +2067,7 @@ export function createHud(ctx) {
     unlocked: false,              // a gun taken in this step was a new one: its plate says so, and no toast
   };
   const downParams = { n: 0 };    // scratch parameters of the down view's line
+  const cgSquare = { x: 0, y: 0, size: 0, depth: 0 };   // scratch: the loudspeaker's bracket as the gate part has it (showMark)
   const seen = { x: 0, y: 0, depth: 0, scale: 0 };      // scratch: where a point of the world stands on the screen (project)
   const cgLater = [];             // toasts of the moment a run is entered, which the start of the run would clear: shown after it
   const goalParams = { place: '', n: 0, step: 0, steps: 0, time: '' };      // scratch parameters of the objective's line
@@ -2277,13 +2336,16 @@ export function createHud(ctx) {
     seen.scale = p[5] * viewHalfH / w;      // CSS pixels a metre takes there
   }
 
-  /** On a touch page: does a square of `half` px to each side of (x, y) reach into one of the thumbs' two parts? */
+  /** On a touch page: does a square of `half` px to each side of (x, y) reach into one of the thumbs' parts? */
   function underThumb(x, y, half) {
     if (!isTouch) return false;
     const w = viewHalfW * 2;
     const h = viewHalfH * 2;
+    const upright = viewHalfH > viewHalfW;
+    const buttons = upright ? CG_BUTTONS_UP : CG_BUTTONS;
+    if (upright && y + half > h * CG_FOOT_UP) return true;
     if (x - half < w * CG_STICK.right && y + half > h * CG_STICK.top) return true;
-    return x + half > w * CG_BUTTONS.left && y + half > h * CG_BUTTONS.top;
+    return x + half > w * buttons.left && y + half > h * buttons.top;
   }
 
   /**
@@ -2313,7 +2375,15 @@ export function createHud(ctx) {
         if (seen.depth > 0.5) {
           x = Math.round(seen.x);
           y = Math.round(seen.y);
-          size = Math.round(Math.min(CH.bracketMax, Math.max(CH.bracketMin, CH.bracketSize * seen.scale)) / 2) * 2;
+          // Where the gate part says the loudspeaker's target is its bracket's square (`wide`: a touch page,
+          // src/campaign/events.js), the bracket is never smaller than a thumb's target, and it is drawn as the
+          // very square a shot is taken in: the part's own numbers (the same sum as here, but one rounding of a
+          // half pixel and not two). A stand-in snapshot (tools/hudfit.mjs) has no such square: the sum here.
+          const wide = gate.speaker.wide === true;
+          const least = wide ? config.campaign.touch.bracket : CH.bracketMin;
+          size = Math.round(Math.min(Math.max(least, CH.bracketMax), Math.max(least, CH.bracketSize * seen.scale)) / 2) * 2;
+          const part = wide && typeof campaign.part === 'function' ? campaign.part('gate') : null;
+          if (part && typeof part.square === 'function' && part.square(cgSquare)) { x = cgSquare.x; y = cgSquare.y; size = cgSquare.size; }
           const half = size / 2 + 4;
           on = x >= half && x <= w - half && y >= half && y <= h - half && !underThumb(x, y, half);
         }
@@ -2955,7 +3025,7 @@ export function createHud(ctx) {
       // clock, which the play screen does not show (owner's decision B-18).
       setFramed(line, `${chapterLine(shownPause.chapter)}${PHRASE_JOIN}${t('campaign.pause.time')}`, { time: numberNode(formatTime(shownPause.clock)) });
     } else if (shownPause.wave > 0) {
-      setFramed(line, t('hud.menu.paused'), { wave: numberNode(shownPause.wave), score: numberNode(formatInt(shownPause.points)) });
+      setFramed(line, t('hud.menu.paused'), { wave: numberNode(shownPause.wave), score: numberNode(formatInt(shownPause.points)) }, true);
     } else {
       line.textContent = t('hud.menu.pausedPrep');
     }
@@ -2963,7 +3033,8 @@ export function createHud(ctx) {
 
   /**
    * What each of a run's two ways back costs, under its name, before it is pressed: the stored checkpoint by
-   * its place and a retry on the count; the chapter's start by its place and the checkpoint.
+   * its place and a retry on the count; the chapter's start by its place and the checkpoint (or, while nothing
+   * beyond the start is stored, by its place alone: there is nothing to clear).
    */
   function wordPauseCosts() {
     const start = shownPause.chapter ? startPlace() : null;
@@ -2972,7 +3043,7 @@ export function createHud(ctx) {
     const restartCost = $('pause-restart-cost');
     fillPhrases(retryCost, back ? t('campaign.pause.retryCost', { name: placeName(shownStored) }) : '');
     retryCost.hidden = !back;
-    fillPhrases(restartCost, start ? t('campaign.pause.restartCost', { name: placeName(start) }) : '');
+    fillPhrases(restartCost, start ? t(back ? 'campaign.pause.restartCost' : 'campaign.pause.restartFree', { name: placeName(start) }) : '');
     restartCost.hidden = !start;
   }
 
@@ -3267,7 +3338,7 @@ export function createHud(ctx) {
    */
   function wordAll() {
     localize(root);
-    for (let i = 0; i < framedLines.length; i++) setFramed(framedLines[i].node, t(framedLines[i].key), framedLines[i].parts);
+    for (let i = 0; i < framedLines.length; i++) setFramed(framedLines[i].node, t(framedLines[i].key), framedLines[i].parts, true);
     showMenuTitle();
     showOtherName();
     if (coachLine) wordCoachLine();

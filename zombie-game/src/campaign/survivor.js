@@ -163,13 +163,14 @@ export function createSurvivor(ctx, host) {
     Object.assign(me, rules.makeSurvivor({ id: 'human', human: true }));
     // A start at a checkpoint: what was carried there, on the feet (also when it was written
     // from the ground, D-3), with at least resumeHealth beyond the chapter's start (D-2) and
-    // with full health at the start itself. The bar's step is the stored one.
+    // with full health at the start itself. The bar's step is the stored one. The guns are the
+    // stored ones, loaded beyond the chapter's start (E-4): the checkpoint part says with what.
     const checkpoint = host.part('checkpoint');
     const resume = checkpoint ? checkpoint.resume : null;
     if (resume) {
       rules.restore(list, resume.survivors, checkpoint.beyond ? R.resumeHealth : Infinity);
       player.health = me.health;
-      if (ctx.weapons && typeof ctx.weapons.restore === 'function') ctx.weapons.restore(resume.weapons);
+      if (ctx.weapons && typeof ctx.weapons.restore === 'function') ctx.weapons.restore(checkpoint.armed || resume.weapons);
       downs = resume.tally ? resume.tally.downs : 0;
     }
     player.regenCap = R.regenCap;
@@ -368,6 +369,12 @@ export function createSurvivor(ctx, host) {
     if (!held) { giving = 0; return false; }
     giving += dt;
     if (giving < R.giveUpTime - 1e-9) return false;
+    // The reach is worked out once a beat, and a try is not ended on a look that may be a second
+    // old: in the step the ring would be full the player's reach is looked at again, and a box
+    // that has come into it since (laid by the director, or lying where the crawl now leads)
+    // takes the offer back and empties the ring.
+    look();
+    if (!offered) { giving = 0; return false; }
     giving = R.giveUpTime;
     events.emit('campaign:giveup', {});
     die();

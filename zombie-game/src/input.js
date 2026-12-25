@@ -767,6 +767,7 @@ export function createInput(ctx) {
 
   let autoFireHold = 0;
   let autoFireSettle = false;   // auto-fire is waiting for the cone to close again
+  let autoFireThing = null;     // a game mode's own thing that auto-fire takes as well, or null (autoFireAt)
   let aimNear = false;          // touch: the crosshair is lined up with a zombie and passes close to it
   let aimLatch = false;         // ...and its pitch is being eased onto that zombie's chest
   let aimRest = 0;              // seconds that pull still stays off after the thumb steered the pitch
@@ -1260,7 +1261,19 @@ export function createInput(ctx) {
         else if (cone > AUTO_FIRE_CONE_WIDE) autoFireSettle = true;
       }
     }
-    if (ctx.settings.autoFire === false || (onZombie && autoFireSettle) || tooNear || tooFar || asleep) autoFireHold = 0;
+    // A game mode's own thing (autoFireAt; the journey's loudspeaker while its gate is held). A zombie under
+    // the crosshair goes first: only with none there is the mode asked how far along the crosshair its thing
+    // is found. With nothing solid and nobody on the way to it, the trigger is held as for a zombie, with any
+    // gun whose round reaches that far. The rules that keep the trigger from a zombie too near or too far are
+    // about zombies and are not asked. A gun that throws a shell is not fired: a shell finds no such thing.
+    let onThing = false;
+    if (autoFireThing !== null && !onZombie && ctx.settings.autoFire !== false) {
+      const far = autoFireThing(eye, aim);
+      const def = weapon ? weapon.def : null;
+      onThing = far >= 0 && !!def && !def.shell && !(far > def.range) && !blocked(aim, far) && !(far > range && zombies.raycast(eye, aim, far));
+    }
+    if (onThing) autoFireHold = AUTO_FIRE_HOLD;
+    else if (ctx.settings.autoFire === false || (onZombie && autoFireSettle) || tooNear || tooFar || asleep) autoFireHold = 0;
     else if (onZombie) autoFireHold = AUTO_FIRE_HOLD;
     else if (autoFireHold > 0) autoFireHold -= dt;
 
@@ -1560,6 +1573,13 @@ export function createInput(ctx) {
      * the page again. A page without touch controls has E and F, and this does nothing there.
      */
     holdButtons(spec) { if (pad) pad.holdButtons(spec); },
+    /**
+     * Touch: one thing more that auto-fire takes, for a game mode that has such a thing (the journey's
+     * loudspeaker while its gate is held). `find(eye, aim)` is asked once a frame while no zombie is under the
+     * crosshair and auto-fire is on: it returns how far along the crosshair the thing is found, in metres, or
+     * -1. autoFireAt(null) takes it away again; the wave game sets none, and nothing is asked there.
+     */
+    autoFireAt(find) { autoFireThing = typeof find === 'function' ? find : null; },
     /** True while the pointer is locked to the canvas. */
     get locked() { return locked; },
     /** 'pointerlock' | 'fallback' | 'touch' — how the view is turned right now. */

@@ -24,7 +24,7 @@ import { createZombies } from '../src/zombies.js';
 import { mulberry32 } from '../src/mathutil.js';
 import { USE_ORDER, createRing, inReach, resetRing, stepRing } from '../src/campaign/use.js';
 import { createGateClock, gateRemaining, silenceSpeaker, startGate, stepGateClock } from '../src/campaign/events.js';
-import { withTargets } from '../src/campaign/targets.js';
+import { withTargets, squareOn, rayThroughSquare } from '../src/campaign/targets.js';
 import { compileLevel } from '../src/campaign/level.js';
 import { LEVEL } from '../src/campaign/levels/c1-oldstreet.js';
 import { createPacing, gateHold } from '../src/campaign/pacing.js';
@@ -383,6 +383,147 @@ test('targets: a drum set that answers for a target too: the nearer wins, 60 hea
   assert.equal(calls.filter((c) => c.startsWith('radius')).length, 2);
 });
 
+test('targets (E-7): a target with a second shape is found where the nearer of the two is met; with a least, a shot takes the least or what its pellets come to, once; a blast is a shot by itself', () => {
+  const drums = { list: [], reset() {}, update() {}, raycast: () => null, damage() {}, damageRadius() {}, overlaps: () => false, setActive() {} };
+  const set = withTargets(drums);
+  let wideAt = -1;
+  let least = 0;
+  const asked = [];
+  const hits = [];
+  const target = set.addTarget({
+    id: 'horn', kind: 'speaker', box: { minX: -1, maxX: 1, minY: 5, maxY: 6, minZ: 9, maxZ: 10 }, health: 60,
+    hit: (t, amount) => hits.push(amount),
+    wide: (origin, dir, maxDist) => { asked.push(maxDist); return wideAt >= 0 && wideAt <= maxDist ? wideAt : -1; },
+    least: () => least,
+  });
+  set.setActive(true);
+  const eye = new THREE.Vector3(0, 1.66, 0);
+  const up = new THREE.Vector3(0, 5.5 - 1.66, 9).normalize();
+  const level = new THREE.Vector3(0, 0, 1);
+  const boxAt = Math.hypot(5.5 - 1.66, 9);
+
+  // No second shape just now: the box, as ever.
+  assert.ok(Math.abs(set.raycast(eye, up, 50).dist - boxAt) < 0.01);
+  assert.equal(set.raycast(eye, level, 50), null);
+  // The second shape where the box is not: found there, facing the shot.
+  wideAt = 7;
+  const flat = set.raycast(eye, level, 50);
+  assert.deepEqual([flat.barrel, flat.dist, flat.point.z, flat.normal.z], [target, 7, 7, -1]);
+  assert.equal(set.raycast(eye, level, 6.9), null, 'beyond the range of the shot');
+  // Both on one line: the nearer.
+  assert.equal(set.raycast(eye, up, 50).dist, 7);
+  wideAt = 30;
+  const boxed = set.raycast(eye, up, 50);
+  assert.ok(Math.abs(boxed.dist - boxAt) < 0.01 && boxed.normal.z === -1, 'the box is nearer: its own face');
+  assert.ok(asked.every((max) => max <= 50), 'the shape is asked no farther than the shot reaches');
+
+  // Without a least a shot takes what it gives (a mouse page).
+  for (let i = 0; i < 9; i++) set.damage(target, 2);
+  set.shotOver();
+  assert.deepEqual([target.health, hits.length], [42, 9]);
+  target.reset();
+  hits.length = 0;
+
+  // A least of 20. Nine weak pellets of one cartridge: 20, once.
+  least = 20;
+  for (let i = 0; i < 9; i++) set.damage(target, 2);
+  assert.deepEqual([target.health, hits], [40, [20]], 'nine pellets of 2 are one shot: the least, not nine times it');
+  set.shotOver();
+  // Nine stronger ones, 36 together: the shot takes 36, the first pellet 20 of it.
+  for (let i = 0; i < 9; i++) set.damage(target, 4);
+  assert.equal(target.health, 4);
+  assert.deepEqual(hits.slice(1), [20, 4, 4, 4, 4]);
+  set.shotOver();
+  // The third shot, of anything, puts it out; what is out takes no more.
+  set.damage(target, 0.5);
+  assert.deepEqual([target.health, target.alive, hits[hits.length - 1]], [0, false, 20]);
+  set.damage(target, 50);
+  assert.equal(hits.length, 7);
+
+  // Three shots of the weakest thing are enough, and two are not.
+  target.reset();
+  for (let shot = 1; shot <= 3; shot++) {
+    set.damage(target, 0.01);
+    set.shotOver();
+    assert.deepEqual([target.health, target.alive], [60 - 20 * shot, shot < 3]);
+  }
+  // A blast is a shot by itself, and leaves the tally of a shot alone.
+  target.reset();
+  set.damage(target, 1);                                       // a shot's first pellet: 20
+  set.damageRadius({ x: 0, y: 1.5, z: 9.5 }, 7, 10);           // 5.75 by distance: the least
+  assert.equal(target.health, 20);
+  set.damage(target, 1);                                       // the same shot's second pellet: nothing more
+  assert.equal(target.health, 20);
+  set.damageRadius({ x: 0, y: 1.5, z: 9.5 }, 7, 60);           // 34.5 by distance: more than the least
+  assert.deepEqual([target.health, target.alive], [0, false]);
+  // The tally of a shot does not outlive a reset.
+  target.reset();
+  set.damage(target, 1);
+  assert.equal(target.health, 40);
+});
+
+test('targets (E-7): the square a mark stands as on the screen is the camera\'s own picture of it, 44 px at least; a ray is in it or out of it to the half pixel', () => {
+  const W = 844; const H = 390;
+  const camera = new THREE.PerspectiveCamera(75, W / H, 0.05, 300);
+  camera.rotation.order = 'YXZ';
+  const B = { size: 1.5, min: 44, max: 64 };
+  const at = { x: 9, y: 5.5, z: -229 };
+  const sq = { x: 0, y: 0, size: 0, depth: 0 };
+  const cases = [
+    // where the eye is, and how far off the mark the view is turned (yaw, pitch; radians)
+    [[5.5, 1.66, -229.4], 0.05, -0.2], [[-6, 1.66, -229], -0.1, 0.02], [[0, 1.66, -215], 0.3, 0.1], [[-13, 1.66, -203], 0, 0], [[13, 0.55, -202], -0.2, -0.05],
+  ];
+  for (const [eye, offYaw, offPitch] of cases) {
+    const dx = at.x - eye[0]; const dy = at.y - eye[1]; const dz = at.z - eye[2];
+    camera.position.set(eye[0], eye[1], eye[2]);
+    camera.rotation.set(Math.atan2(dy, Math.hypot(dx, dz)) + offPitch, Math.atan2(-dx, -dz) + offYaw, 0.01);
+    camera.updateMatrixWorld();
+    squareOn(camera, W / 2, H / 2, at, B, sq);
+    // The camera's own projection of the point.
+    const ndc = new THREE.Vector3(at.x, at.y, at.z).project(camera);
+    const depth = -new THREE.Vector3(at.x, at.y, at.z).applyMatrix4(camera.matrixWorldInverse).z;
+    assert.deepEqual([sq.x, sq.y], [Math.round((ndc.x + 1) * W / 2), Math.round((1 - ndc.y) * H / 2)], `seen from ${eye}`);
+    assert.ok(Math.abs(sq.depth - depth) < 1e-9);
+    const metre = camera.projectionMatrix.elements[5] * (H / 2) / depth;
+    assert.equal(sq.size, Math.round(Math.min(64, Math.max(44, 1.5 * metre)) / 2) * 2);
+    assert.ok(sq.size >= 44 && sq.size <= 64 && sq.size % 2 === 0, `${sq.size} px`);
+
+    // A ray from the eye through a point of the screen: in the square up to its edge, out of it beyond.
+    const through = (px, py) => {
+      const far = new THREE.Vector3((px / (W / 2)) - 1, 1 - (py / (H / 2)), 0.5).unproject(camera);
+      return rayThroughSquare(camera, W / 2, H / 2, sq, camera.position, far.sub(camera.position).normalize());
+    };
+    const half = sq.size / 2;
+    for (const [sx, sy] of [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [-1, 1]]) {
+      const inside = through(sq.x + sx * (half - 0.5), sq.y + sy * (half - 0.5));
+      assert.ok(inside > 0, `half a pixel inside, ${sx} ${sy}, from ${eye}`);
+      // Where the ray is taken to be: as far before the eye as the thing.
+      const point = camera.position.clone().add(new THREE.Vector3((sq.x + sx * (half - 0.5)) / (W / 2) - 1, 1 - (sq.y + sy * (half - 0.5)) / (H / 2), 0.5).unproject(camera).sub(camera.position).normalize().multiplyScalar(inside));
+      assert.ok(Math.abs(-point.applyMatrix4(camera.matrixWorldInverse).z - depth) < 1e-6);
+      assert.equal(through(sq.x + sx * (half + 0.5), sq.y + sy * (half + 0.5)), -1, `half a pixel outside, ${sx} ${sy}, from ${eye}`);
+    }
+    // A ray from another place than the eye (a gun's own eye, a hand's breadth off): the screen's picture of it still decides.
+    const off = camera.position.clone().add(new THREE.Vector3(0.05, -0.03, 0.02));
+    const toMark = new THREE.Vector3(at.x, at.y, at.z).sub(off).normalize();
+    assert.ok(rayThroughSquare(camera, W / 2, H / 2, sq, off, toMark) > 0);
+    assert.equal(rayThroughSquare(camera, W / 2, H / 2, sq, off, toMark.clone().negate()), -1, 'a ray that points away finds nothing');
+  }
+  // Nearer than the largest bracket is across, the size stays at the largest; a thing beside or behind the eye has no square.
+  camera.position.set(9, 1.66, -227);
+  camera.rotation.set(1.1, 0, 0);
+  squareOn(camera, W / 2, H / 2, at, B, sq);
+  assert.equal(sq.size, 64);
+  camera.rotation.set(0, Math.PI, 0);
+  squareOn(camera, W / 2, H / 2, at, B, sq);
+  assert.ok(sq.depth <= 0.5);
+  assert.equal(rayThroughSquare(camera, W / 2, H / 2, sq, camera.position, new THREE.Vector3(0, 0, 1)), -1);
+  // Nothing of the camera was written by any of it (the matrices are the test's own doing above).
+  const before = [camera.position.toArray(), camera.quaternion.toArray(), camera.matrixWorld.toArray(), camera.projectionMatrix.toArray()];
+  squareOn(camera, W / 2, H / 2, at, B, sq);
+  rayThroughSquare(camera, W / 2, H / 2, sq, camera.position, new THREE.Vector3(0, 0, -1));
+  assert.deepEqual([camera.position.toArray(), camera.quaternion.toArray(), camera.matrixWorld.toArray(), camera.projectionMatrix.toArray()], before);
+});
+
 // ---- the parts in a run ------------------------------------------------------------------------------------
 
 /**
@@ -530,6 +671,18 @@ test('doors: the chain of the first shutter takes 3 s standing still (after 0.4 
     assert.equal(s.of('campaign:door').length, 1);
     s.st.use = false;
   }
+});
+
+test('doors: this stage has no guns, so its first room keeps nobody in: no list, and the chain is any chain (with guns: test/campaign-rules.test.js)', () => {
+  const s = stage();
+  s.start();
+  assert.equal(typeof s.ctx.weapons.unlock, 'undefined', 'nothing here could take a gun');
+  assert.ok(s.campaign.part('items').lying.some((t) => t.kind === 'gun' && t.zone === 'shelterA'), 'the gun lies on its table all the same');
+  assert.deepEqual([s.snap().items.gear, s.campaign.part('items').gear], [null, null]);
+  const p = places(s);
+  s.player.pos.set(p.a.stand.x, 0, p.a.stand.z);
+  s.step();
+  assert.deepEqual(s.of('campaign:use').map((e) => [e.id, e.blocked, e.refused]), [['shutterA', null, null]]);
 });
 
 test('doors: a chain let go half way lets the shutter fall back; a pause empties the ring', () => {
@@ -868,7 +1021,7 @@ test('gate: the loudspeaker is found by a shot the way a drum is; 60 health; out
   assert.equal(s.ctx.barrels, c.barrels, 'the context\'s drum set is the chapter\'s');
   assert.equal(c.barrels.list.length, 5, 'with its five drums');
   assert.deepEqual([speaker.kind, speaker.health, speaker.alive, speaker.pos], ['speaker', 60, true, undefined]);
-  assert.deepEqual(s.snap().gate.speaker, { alive: true, health: 60 });
+  assert.deepEqual(s.snap().gate.speaker, { alive: true, health: 60, wide: false }, 'a mouse page: the target is its box');
   // A small mark 5.5 m up the pole at (9, -229).
   const b = speaker.box;
   assert.ok(b.minY > 5 && b.maxY < 6 && b.maxX - b.minX < 2.5 && b.maxZ - b.minZ < 1 && Math.abs(speaker.x - 9) < 1e-9 && speaker.y > 5.3 && speaker.y < 5.7, JSON.stringify(b));
@@ -885,6 +1038,17 @@ test('gate: the loudspeaker is found by a shot the way a drum is; 60 health; out
   assert.ok(found.dist < range && (!wall || wall.dist > found.dist), 'nothing of the world stands before it');
   // A shot along the road passes under it; one at a drum finds the drum.
   assert.equal(s.ctx.barrels.raycast(eye, new THREE.Vector3(0, 0, 1), 60), null);
+  // A mouse page (E-7 leaves it as it was): the hold runs and the loudspeaker plays, and the target is its box and
+  // nothing more: a shot that passes a metre beside the box finds nothing, nothing is answered for an auto-fire,
+  // and a shot takes what the gun gives (here and below: 0.5, 34, 25.5, 34), however little.
+  assert.deepEqual([s.snap().gate.hold, gate.wide, gate.square({}), gate.sight(eye, dir)], [true, false, false, -1]);
+  const beside = new THREE.Vector3(speaker.x - eye.x, speaker.y - eye.y, b.maxZ + 1 - eye.z).normalize();
+  assert.equal(s.ctx.barrels.raycast(eye, beside, 60), null, 'a metre beside the box');
+  s.ctx.barrels.damage(found.barrel, 0.5);
+  s.events.emit('weapon:fire', { weaponId: 'pistol' });
+  assert.equal(speaker.health, 59.5, 'no least on a mouse page');
+  speaker.reset();
+  s.heard.splice(0, s.heard.length, ...s.heard.filter((h) => h.name !== 'campaign:speaker'));
 
   s.run(16);                                             // into step 1: one notice has been played
   assert.equal(s.snap().gate.notices, 1);
@@ -898,7 +1062,7 @@ test('gate: the loudspeaker is found by a shot the way a drum is; 60 health; out
   assert.deepEqual([speaker.health, speaker.alive], [0, false]);
   assert.ok(Math.abs(s.snap().gate.remaining - (before - 15)) < 1e-9, '15 s off the remaining time');
   assert.deepEqual(s.of('campaign:speaker').pop(), { id: 'gate', state: 'out', health: 0, saved: 15, amount: 34 });
-  assert.deepEqual(s.snap().gate.speaker, { alive: false, health: 0 });
+  assert.deepEqual(s.snap().gate.speaker, { alive: false, health: 0, wide: false });
   s.ctx.barrels.damage(found.barrel, 34);
   assert.equal(s.ctx.barrels.raycast(eye, dir, 60), null, 'what is out stops no shot');
   assert.ok(Math.abs(s.snap().gate.remaining - (before - 15)) < 1e-9, 'once');

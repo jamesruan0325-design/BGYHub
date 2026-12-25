@@ -8,7 +8,7 @@
 // again for every shot: so it misses, more often the farther the target.
 import { angleDelta } from '../../mathutil.js';
 
-const ENGAGE_RANGE = 22;       // metres: nearer than this an awake zombie in sight is shot at; farther off the bot walks on
+export const ENGAGE_RANGE = 22; // metres: nearer than this an awake zombie in sight is shot at; farther off the bot walks on
 const BACK_OFF = 6;            // metres: nearer than this it backs away while it shoots
 const BACK_OFF_EMPTY = 11;     // the same while the gun is being reloaded
 const BURSTER_CLEAR = 7;       // metres: a Burster is shot only from farther off than its blast reaches (4.6 m)

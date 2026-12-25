@@ -78,6 +78,13 @@ const sessionLanguages = [...asked.filter((lang) => lang === SWITCH_SESSION), ..
 
 const HANG_MS = 60000;      // cap on a wait that normally lasts a few frames; reaching it is a failure
 const BOOT_LOOK_MS = 100;   // pause between two looks for the game while the page starts up
+// The wave game's pause line (wave and score) is set as the released game sets it: its words as they are, with none
+// of the journey's separators, which are a little narrower (the line was 128.8 px wide with them, 131.0 px released).
+const PAUSE_AS_RELEASED = 'the wave game\'s pause line is set as released: none of the journey\'s separators in it';
+const pauseLineAsReleased = (page) => page.evaluate(() => {
+  const line = document.querySelector('#pause-sub');
+  return !!line && line.textContent.trim() !== '' && line.querySelectorAll('.sep').length === 0;
+});
 const BOOT_GRACE_MS = 5000; // what a page that has reported an error still gets to bring the game up
 const STALL_GAME_S = 150;   // the bot's run is given up after this much game time without a kill in an active wave
 const REACT_GAME_S = 1;     // game time a control gets to show its effect; the slowest, a grenade leaving the hand, takes 0.2 s
@@ -923,6 +930,22 @@ async function desktopPass(page, pass) {
   // The crate is reported when it lands, a moment of game time after the wave was cleared.
   const crate = st.cleared > 0 && await until(page, () => window.__smoke.crates > 0);
   check('a supply crate landed after a cleared wave', crate, st.cleared > 0 ? '' : 'no wave was cleared');
+  // A toast of the wave game in play is set as the released game sets it: each part in a span with the dot that
+  // ends it, a space between two spans, and none of the journey's separators (which are a little narrower and
+  // break elsewhere: with them a supply crate's toast was up to 5 px narrower than the released game's). The
+  // toast is a supply crate's own, worded by the page as a crate words it.
+  const crateParts = ['game.crate.supply', 'game.crate.ammo', 'game.crate.grenade'].map((key) => wording(session.lang, key));
+  const waveToast = await page.evaluate((keys) => {
+    const G = window.__game;
+    const word = () => keys.map((key) => G.i18n.t(key)).join(G.i18n.t('game.crate.separator'));
+    G.ctx.events.emit('pickup:collect', { kind: 'crate', position: { x: 0, y: 0.5, z: 0 }, label: word(), word });
+    const rows = Array.from(document.querySelectorAll('#hud-toasts .toast-text')).filter((el) => el.textContent === word());
+    const el = rows[rows.length - 1];
+    return el ? { seps: el.querySelectorAll('.sep').length, nodes: Array.from(el.childNodes, (n) => (n.nodeType === 3 ? `"${n.nodeValue}"` : `<${n.tagName.toLowerCase()}>${n.textContent}</>`)) } : null;
+  }, ['game.crate.supply', 'game.crate.ammo', 'game.crate.grenade']);
+  check('a toast of the wave game is set as released: the dot with the part it ends, a space between, no separator of the journey\'s',
+    !!waveToast && waveToast.seps === 0 && JSON.stringify(waveToast.nodes) === JSON.stringify([`<span>${crateParts[0]} ·</>`, '" "', `<span>${crateParts[1]} ·</>`, '" "', `<span>${crateParts[2]}</>`]),
+    `${JSON.stringify(waveToast)}`);
   // The plates now hold what a fight leaves in them: counts, notices of loot and drops, a banner.
   await checkWording(page, pass, 'play after the waves');
   await shot(page, 'desktop-after-waves');
@@ -936,6 +959,7 @@ async function desktopPass(page, pass) {
   check('Esc releases the pointer lock and pauses', st.mode === 'paused' && !st.locked && !st.lockHeld, `mode=${st.mode} locked=${st.locked}`);
   check('resume button visible while paused', await visible(page, '#btn-resume'));
   await checkWording(page, pass, 'pause');
+  check(PAUSE_AS_RELEASED, await pauseLineAsReleased(page));
   await shot(page, 'desktop-pause');
   await frames(page, 3);
   check('time stands still while paused', (await snap(page)).time === st.time);
@@ -1420,6 +1444,7 @@ async function mobilePass(page, pass) {
   check('the pause button pauses', await untilMode(page, 'paused'));
   check('touch controls hidden while paused', (await controlsShown()) === 0);
   await checkWording(page, pass, 'pause');
+  check(PAUSE_AS_RELEASED, await pauseLineAsReleased(page));
   if (session.live) {
     // The buttons are not on screen behind the menu, but they are the ones that come back: their
     // names and words are read with the rest of the page after each choice.
@@ -1505,6 +1530,20 @@ async function roadStage(page, pass) {
   /** The health a start at a stored checkpoint beyond the chapter's start gives: what was stored, and at least rules.resumeHealth (owner's decision D-2). */
   const least = await page.evaluate(() => window.__game.ctx.config.campaign.rules.resumeHealth);
   const gives = (kept) => Math.max(kept.survivors[0].health, least);
+  /**
+   * The guns such a start gives (owner's decision E-4), in the form the run's guns are read in: every gun that
+   * was carried with its magazine full and, in reserve, what was stored and at least rules.resumeAmmo.magazines
+   * magazines' worth, never more than the gun holds; an endless reserve endless; grenades and the gun in the
+   * hand as stored.
+   */
+  const gunRules = await page.evaluate(() => {
+    const c = window.__game.ctx.config;
+    const guns = {};
+    for (const id of Object.keys(c.weapons)) guns[id] = { mag: c.weapons[id].magSize, most: Number.isFinite(c.weapons[id].reserveMax) ? c.weapons[id].reserveMax : null };
+    return { magazines: c.campaign.rules.resumeAmmo.magazines, guns };
+  });
+  const loaded = (kept) => JSON.stringify({ ...kept.weapons, guns: kept.weapons.guns.map((g) => ({
+    id: g.id, mag: gunRules.guns[g.id].mag, reserve: g.reserve === null ? null : Math.max(g.reserve, Math.min(gunRules.guns[g.id].most, gunRules.magazines * gunRules.guns[g.id].mag)) })) });
 
   // --- the title, nothing stored ---------------------------------------------------------
   stage = 'road: the title';
@@ -1559,8 +1598,47 @@ async function roadStage(page, pass) {
   // --- the first shutter -------------------------------------------------------------------
   stage = 'road: the first shutter';
   const chain = await page.evaluate(() => window.__game.campaign.chapter.level.doors.shutterA.chain.stand);
+  // Nobody leaves the first room without its gun (owner's decision E-5). Beside the chain, a
+  // metre to the side of where one stands to pull it, the gun on the table is out of reach: the
+  // chain refuses, says why in the page's language, and standing there raises nothing.
+  const room = await page.evaluate(() => {
+    const C = window.__game.campaign; const c = C.chapter.level.doors.shutterA.chain;
+    const gun = C.part('items').lying.find((thing) => thing.kind === 'gun' && thing.zone === C.chapter.level.start.zone);
+    return { beside: { x: c.x - 1, z: c.stand.z }, gun: gun ? { id: gun.id, x: gun.x, z: gun.z } : null, gear: C.snapshot().items.gear };
+  });
+  check('road: the first room lists its gun first among what lies untaken', !!room.gun && !!room.gear && room.gear.gun === true && room.gear.left.length > 0 && room.gear.left[0].id === room.gun.id,
+    `gear ${JSON.stringify(room.gear)}`);
+  await stand(room.beside.x, room.beside.z);
+  const refuses = await untilRoad(() => { const u = window.__game.campaign.snapshot().use; return u.id === 'shutterA' && u.refused === 'gear' && document.querySelector('#cg-act').dataset.show === 'use'; });
+  await frames(page, 2);
+  const why = await reads(page, '#cg-how');
+  check('road: with the gun on the table the chain refuses, and the prompt says to take the gun first', refuses && why === tidied(wording(lang, 'campaign.use.gear'))
+    && await page.evaluate(() => document.querySelector('#cg-use').classList.contains('is-refused')), `the prompt reads ${quote(why)}`);
+  // One second of the run beside it: a chain that did not refuse would have begun to rise after
+  // 0.4 s of standing. (No longer than that: the first-run hint at the foot of the screen lasts ten
+  // seconds of play, and the checks of the medicine box below count on meeting it.)
+  const since = await page.evaluate(() => window.__game.campaign.snapshot().time);
+  await untilRoad((t0) => window.__game.campaign.snapshot().time >= t0 + 1, since);
+  const stuck = await page.evaluate(() => { const s = window.__game.campaign.snapshot(); return { step: s.doors.steps.shutterA, working: s.doors.working, ring: s.use.progress, refused: s.use.refused, clock: s.clock, stood: s.time }; });
+  check('road: ... and standing at it raises nothing', stuck.step === 0 && stuck.working === null && stuck.ring === 0 && stuck.refused === 'gear' && stuck.clock === 0 && stuck.stood >= since + 1,
+    `${JSON.stringify(stuck)}, beside the chain since ${fmt(since)} s`);
+  // The gun is taken by walking to it; then the chain is a chain.
+  if (room.gun) await stand(room.gun.x, room.gun.z + 0.5);
+  check('road: the gun is taken from the table', await untilRoad(() => { const g = window.__game.campaign.snapshot().items.gear; return !!g && g.gun === false; }),
+    `gear ${JSON.stringify(await page.evaluate(() => window.__game.campaign.snapshot().items.gear))}, ${fmt(await page.evaluate(() => window.__game.campaign.snapshot().time))} s into the run`);
   await stand(chain.x, chain.z);
   check('road: at the chain a prompt comes up', await untilRoad(() => window.__game.campaign.snapshot().use.id !== null && document.querySelector('#cg-act').dataset.show === 'use'));
+  check('road: with the gun taken the chain no longer refuses', await untilRoad(() => window.__game.campaign.snapshot().use.refused === null && !document.querySelector('#cg-use').classList.contains('is-refused')));
+  // The tin and the box still lie on the other table: standing at the chain raises nothing, and the prompt
+  // asks for the use control alone (a walk raised the shutter by standing there to read, and left without the box).
+  const stoodAt = await page.evaluate(() => window.__game.campaign.snapshot().time);
+  await untilRoad((t0) => window.__game.campaign.snapshot().time >= t0 + 1.5, stoodAt);
+  const waits = await page.evaluate(() => { const s = window.__game.campaign.snapshot(); return { still: s.use.still, ring: s.use.progress, by: s.use.by, step: s.doors.steps.shutterA, left: s.items.gear.left.length, speed: s.use.speed }; });
+  const how = await reads(page, '#cg-how');
+  const holdKey = pass.touch ? 'campaign.prompt.touchHold' : 'campaign.prompt.hold';
+  check('road: while things of the room lie untaken, standing at its chain raises nothing and the prompt asks for the held control',
+    waits.still === false && waits.ring === 0 && waits.by === null && waits.step === 0 && waits.left === 2 && how === tidied(wording(lang, holdKey)),
+    `${JSON.stringify(waits)}; the prompt's second line ${quote(how)}, wanted ${quote(tidied(wording(lang, holdKey)))}`);
   r = await road(page);
   const verb = await reads(page, '#cg-verb');
   check('road: the prompt is in the page\'s language', r.use !== null && verb === tidied(wording(lang, r.use)), `${r.use}: ${quote(verb)}`);
@@ -1602,9 +1680,15 @@ async function roadStage(page, pass) {
     const line = await reads(page, '#hud-coach');
     const lineOn = await page.evaluate(() => { const el = document.querySelector('#hud-coach'); return el.classList.contains('is-on') && el.classList.contains('is-line'); });
     check('road: the line is on screen in the page\'s language', lineOn && line === tidied(wording(lang, pass.touch ? 'campaign.coach.touchBox' : 'campaign.coach.box')), quote(line));
+    // A toast counts as told for its 2.8 s on the run's clock and fades on the real one, and this wait ran the run's
+    // clock at four times its pace: a toast of the wait is given the rest of its real seconds (the line stays up
+    // 6 s of the run's clock, which now runs at its own pace), and then nothing may be up beside the line.
+    const faded = await until(page, () => Array.from(document.querySelectorAll('#hud-toasts .toast-body')).every((el) => el.textContent.trim() === '' || !(getComputedStyle(el).opacity > 0.05) || !(el.getBoundingClientRect().height > 1)), null, 3200);
     const alone = await page.evaluate(() => ({ telling: window.__game.ctx.hud.telling(), covered: document.querySelector('#hud-coach').classList.contains('is-covered'),
+      still: document.querySelector('#hud-coach').classList.contains('is-on') && window.__game.campaign.snapshot().coach.line === 'box',
       toasts: Array.from(document.querySelectorAll('#hud-toasts .toast-body')).filter((el) => el.textContent.trim() !== '' && getComputedStyle(el).opacity > 0.05 && el.getBoundingClientRect().height > 1).length }));
-    check('road: ... with no toast and no new-weapon plate up beside it', alone.telling === false && !alone.covered && alone.toasts === 0, `something else is being told: ${alone.telling}; toasts on screen: ${alone.toasts}`);
+    check('road: ... with no toast and no new-weapon plate up beside it', faded && alone.telling === false && !alone.covered && alone.toasts === 0 && alone.still,
+      `something else is being told: ${alone.telling}; toasts on screen: ${alone.toasts}; the line still up: ${alone.still}`);
   }
 
   // --- a checkpoint beyond the start ---------------------------------------------------------
@@ -1766,8 +1850,14 @@ async function roadStage(page, pass) {
   r = await road(page);
   const near = (a, b) => Math.hypot(a[0] - b.x, a[1] - b.z) < 1.5;
   check('road: the retry starts at the checkpoint with what was carried there', r.resumed === true && r.reached === ROAD_CHECKPOINT && near(r.pos, market) && r.health === gives(kept)
-    && r.boxes === kept.survivors[0].boxes && r.weapons === JSON.stringify(kept.weapons) && r.clock === kept.time && r.retries === 1,
-    `${carried(kept)}, and a start there gives ${gives(kept)} health; the run: at ${fmt(r.pos[0])}, ${fmt(r.pos[1])}, health ${r.health}, medicine ${r.boxes}, ${r.weapons}, time ${r.clock}, retries ${r.retries}`);
+    && r.boxes === kept.survivors[0].boxes && r.weapons === loaded(kept) && r.clock === kept.time && r.retries === 1,
+    `${carried(kept)}, and a start there gives ${gives(kept)} health and the guns ${loaded(kept)}; the run: at ${fmt(r.pos[0])}, ${fmt(r.pos[1])}, health ${r.health}, medicine ${r.boxes}, ${r.weapons}, time ${r.clock}, retries ${r.retries}`);
+  // The guns of a retry are loaded (owner's decision E-4): the magazine that was three rounds short is full, and
+  // what is stored is still what was carried.
+  const short = kept.weapons.guns.filter((g) => g.mag < gunRules.guns[g.id].mag).map((g) => g.id);
+  const full = JSON.parse(r.weapons).guns.every((g) => g.mag === gunRules.guns[g.id].mag && (g.reserve === null || g.reserve >= Math.min(gunRules.guns[g.id].most, gunRules.magazines * gunRules.guns[g.id].mag)));
+  check('road: ... with every magazine full, while the checkpoint keeps the guns as they were carried', short.length > 0 && full && JSON.stringify(r.kept.weapons) === JSON.stringify(kept.weapons)
+    && JSON.parse(r.weapons).grenades === kept.weapons.grenades, `stored short of a full magazine: ${short.join(', ') || 'none'}; the run: ${r.weapons}; stored: ${JSON.stringify(r.kept.weapons)}`);
   await page.evaluate(() => { window.__game.debug.timeScale = 1; });
 
   // --- a chapter that is finished ----------------------------------------------------------------
@@ -1843,8 +1933,8 @@ async function roadStage(page, pass) {
   await frames(page);
   r = await road(page);
   check('road: the run goes on at the checkpoint with the health, guns, medicine, grenades and time that were stored', r.resumed === true && r.reached === ROAD_CHECKPOINT && near(r.pos, market)
-    && r.health === gives(left) && r.boxes === left.survivors[0].boxes && r.weapons === JSON.stringify(left.weapons) && r.clock === left.time,
-    `${carried(left)}, and a start there gives ${gives(left)} health; the run: at ${fmt(r.pos[0])}, ${fmt(r.pos[1])}, health ${r.health}, medicine ${r.boxes}, ${r.weapons}, time ${r.clock}`);
+    && r.health === gives(left) && r.boxes === left.survivors[0].boxes && r.weapons === loaded(left) && r.clock === left.time,
+    `${carried(left)}, and a start there gives ${gives(left)} health and the guns ${loaded(left)}; the run: at ${fmt(r.pos[0])}, ${fmt(r.pos[1])}, health ${r.health}, medicine ${r.boxes}, ${r.weapons}, time ${r.clock}`);
   check('road: what was said once is not said again after the page is loaded again', r.taught.includes('box'), `taught: ${r.taught.join(', ') || 'nothing'}`);
 
   // --- the pause screen's two ways back, and the title's way to start over -------------------------
@@ -1859,8 +1949,15 @@ async function roadStage(page, pass) {
   const retriedWants = tidied(filled(lang, 'campaign.toast.retried', { name: place, n: left.tally.retries + 1 }));
   const retriedSaid = await until(page, (words) => Array.from(document.querySelectorAll('#hud-toasts .toast-text')).some((el) => el.textContent.replace(/\s+/g, ' ').trim() === words), retriedWants, 6000);
   check('road: ... and says so, with the place and the count', retriedSaid, `expected a toast ${quote(retriedWants)}; up: ${JSON.stringify(await page.evaluate(() => Array.from(document.querySelectorAll('#hud-toasts .toast-text'), (el) => el.textContent.trim())))}`);
-  check('road: ... with what was carried there', r.resumed === true && near(r.pos, market) && r.health === gives(left) && r.weapons === JSON.stringify(left.weapons) && r.clock === left.time,
-    `a start there gives ${gives(left)} health; at ${fmt(r.pos[0])}, ${fmt(r.pos[1])}, health ${r.health}, ${r.weapons}, time ${r.clock}`);
+  // A toast of the journey is set the journey's way (owner's decision E-9): a separator between its parts, so that
+  // no dot hangs at a line's end where the toast wraps. (A wave run's toast is set as released; see above.)
+  const retriedSeps = await page.evaluate((words) => {
+    const row = Array.from(document.querySelectorAll('#hud-toasts .toast-text')).filter((el) => el.textContent.replace(/\s+/g, ' ').trim() === words).pop();
+    return row ? row.querySelectorAll('.sep').length : -1;
+  }, retriedWants);
+  check('road: ... in a toast set the journey\'s way: a separator between its parts', retriedSeps > 0 && retriedSeps === retriedWants.split(' · ').length - 1, `${retriedSeps} separator(s) in ${quote(retriedWants)}`);
+  check('road: ... with what was carried there', r.resumed === true && near(r.pos, market) && r.health === gives(left) && r.weapons === loaded(left) && r.clock === left.time,
+    `a start there gives ${gives(left)} health and the guns ${loaded(left)}; at ${fmt(r.pos[0])}, ${fmt(r.pos[1])}, health ${r.health}, ${r.weapons}, time ${r.clock}`);
   stage = 'road: restarting the chapter';
   await page.evaluate(() => window.__game.pause());
   await untilMode(page, 'paused');
@@ -1875,6 +1972,9 @@ async function roadStage(page, pass) {
   await untilMode(page, 'paused');
   const startButtons = [await visible(page, '#btn-pause-retry'), await visible(page, '#btn-chapter')];
   check('road: with only the start stored the pause screen offers no retry from a checkpoint', startButtons[0] === false && startButtons[1] === true, `retry shown: ${startButtons[0]}, restart shown: ${startButtons[1]}`);
+  const freeWanted = tidied(filled(lang, 'campaign.pause.restartFree', { name: startName }));
+  const freeSaid = await reads(page, '#pause-restart-cost');
+  check('road: ... and the restart says where it goes back to, and of nothing that would be cleared', freeSaid === freeWanted && await visible(page, '#pause-restart-cost'), `the line reads ${quote(freeSaid)}, wanted ${quote(freeWanted)}`);
   await press('#btn-chapter');
   check('road: ... and one press restarts the chapter, since nothing would be lost', await untilRoad(() => window.__game.ctx.state.mode === 'playing' && window.__game.campaign.snapshot().time < 1));
 

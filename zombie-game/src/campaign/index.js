@@ -147,10 +147,11 @@ export const PARTS = [
  *             and replaces what is stored (owner's decision B-6). retry: true with resume: the
  *             run that is on is given up for its checkpoint, which counts as a retry
  *   stored    what storage holds, for the screens: null, or {chapter, id, zh, en, beyond, time,
- *             downs, retries, health, floor}: the chapter, the checkpoint's id and its name in
- *             both languages, whether it lies beyond the chapter's start, the run's clock there,
- *             the tally so far, the health a start there gives and the least a start beyond the
- *             chapter's start gives. It reads storage; no chapter is built
+ *             downs, retries, health, floor, guns}: the chapter, the checkpoint's id and its name
+ *             in both languages, whether it lies beyond the chapter's start, the run's clock there,
+ *             the tally so far, the health a start there gives, the least a start beyond the
+ *             chapter's start gives, and the guns a start there gives ([{id, mag, reserve}],
+ *             loaded beyond the chapter's start). It reads storage; no chapter is built
  *   record    what storage holds of a chapter that was played, for the screens: null, or {done,
  *             best}: whether it was finished, and the least clock of a finished run in seconds
  *             (null when none). It reads storage; no chapter is built

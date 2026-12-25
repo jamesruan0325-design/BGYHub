@@ -562,7 +562,13 @@ export function createPacing(cfg, rng) {
       draws = { guns: info.draws.guns.slice(), standers: info.draws.standers.slice(), items: info.draws.items.slice() };
     } else if (level) {
       // The run's variety, drawn in one fixed order: the guns, the Standers, the luck items.
-      const guns = level.spots.weapon.map((w) => (w.pick.length > 1 ? w.pick[Math.min(w.pick.length - 1, Math.floor(rng() * w.pick.length))] : w.pick[0]));
+      // A spot with a gun for somebody alone (`alone`, src/campaign/level.js) lays that one in a
+      // solo run. Its draw is made all the same, so that every later draw of a run is the one
+      // the same stream gave before the spot had such a gun, and a squad's run is not another.
+      const guns = level.spots.weapon.map((w) => {
+        const drawn = w.pick.length > 1 ? w.pick[Math.min(w.pick.length - 1, Math.floor(rng() * w.pick.length))] : w.pick[0];
+        return solo && w.alone ? w.alone : drawn;
+      });
       const standers = drawStanders(level.spots.dormant.length, D.standers, rng);
       const items = itemSpots.map((it) => {
         if (it.tier === 'sure') return it.kind || 'ammo';

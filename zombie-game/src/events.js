@@ -33,7 +33,8 @@
 //                                                      keys of the string table; time: seconds to work it; still: standing
 //                                                      beside it works it; refused: null, or why it cannot be worked now, the
 //                                                      short name of `blocked`: at the last shutter 'outside' (another
-//                                                      survivor is not in yet) or 'doorway' (step further in)
+//                                                      survivor is not in yet) or 'doorway' (step further in); at the first
+//                                                      shutter 'gear' (the room's found gun lies untaken)
 //  campaign:ring     { id, kind, by:'use'|'still', state:'begin'|'break'|'done', progress }   the ring on that thing began
 //                                                      to fill, emptied before it was full, or is full (the thing is done)
 //  campaign:gate     { id, state:'start'|'step'|'end'|'open', step, steps, elapsed, remaining, seconds, why? }   the gate's
@@ -74,12 +75,13 @@
 //                                                      and stored (refused: storage would not take it), or a run began
 //                                                      at the stored one
 //  campaign:goal     { id, key, place, from }           what the player is to do next has changed, or the named place
-//                                                      it lies at: id 'raise'|'go'|'start'|'hold'|'pass'|'end'|'close'|
+//                                                      it lies at: id 'gear'|'raise'|'go'|'start'|'hold'|'pass'|'end'|'close'|
 //                                                      'none' (src/campaign/guide.js), key: the objective line's key in
 //                                                      the string table, place: the id of the next named place ahead
 //  campaign:coach    { id, args }                       a coach line came up: id 'take'|'box'|'cap'|'sleeper'|'saved'|
 //                                                      'gate'|'speaker' (src/campaign/coach.js), args: what its sentence is
-//                                                      filled with. Once for a save
+//                                                      filled with; 'sleeper' also has metres: how far the sleeper it
+//                                                      was said of stood. Once for a save
 //  game:pause        {}        game:resume {}
 //  resize            { width, height }                   viewport size in CSS pixels
 //  quality:change    { quality }                         ctx.quality was replaced/mutated

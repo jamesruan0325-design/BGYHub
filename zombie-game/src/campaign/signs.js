@@ -12,7 +12,8 @@
 // the same on both pages. The English is short and plain and says what the Chinese says, with
 // the names the interface already uses (Red Star Auto, Waiting hall, Wet market, Old Street).
 // Shop names are plain trades; the notices are plain civil notices in this game's own words. No
-// brand, no company, no place and no person of the real world is named.
+// real brand, company, place or person is meant: 红星 (Red Star) is used as the common name it is,
+// borne by many towns and works.
 //
 // The page's language is asked when a chapter is built, and again at every start of a run: a
 // language changed in the middle of a run shows on the signs from the next start (the regions
@@ -26,6 +27,9 @@
 // sign() maps a rectangle of TOWN_SIGN the way it maps one of SIGN.
 import { mulberry32 } from '../mathutil.js';
 import { ATLAS_SIZE, CJK_FONT, SIGN, makeCanvas, softBlob } from '../world.js';
+
+/** The cross of the clinic's board and of a medicine box's lid: the green of the box that is carried. */
+const CROSS_GREEN = '#1faa55';
 
 /** The letters of the English lines: a plain bold sans, whatever the device has. */
 const LATIN_FONT = '"Helvetica Neue",Arial,"Liberation Sans","Noto Sans",sans-serif';
@@ -130,7 +134,7 @@ export const SIGN_WORDS = [
   { id: 'clinic', kind: 'name', zh: '卫生所', en: 'CLINIC' },
   { id: 'checkpoint', kind: 'name', zh: '检查站', en: 'CHECKPOINT' },
   { id: 'archName', kind: 'name', zh: '红星镇', en: 'RED STAR TOWN' },
-  { id: 'scale', kind: 'name', zh: '公平秤', en: 'FAIR SCALE' },
+  { id: 'scale', kind: 'name', zh: '公平秤', en: 'PUBLIC SCALE' },
   { id: 'ticket', kind: 'name', zh: '售票处', en: 'TICKETS' },
   { id: 'stop', kind: 'name', zh: '汽车站', en: 'BUS STATION' },
   { id: 'stop', kind: 'notice', zh: '13路 / 开往 县城 / 末班 17:40', en: '13 / to County town / last bus 17:40' },
@@ -145,7 +149,8 @@ export const SIGN_WORDS = [
   { id: 'door', kind: 'kept', zh: '福', en: '福' },
   { id: 'survivors', atlas: 'arena', kind: 'notice', zh: '有幸存者 →', en: 'SURVIVORS →' },
   { id: 'quarantine', atlas: 'arena', kind: 'notice', zh: '隔离区 · 禁止入内', en: 'QUARANTINE · KEEP OUT' },
-  { id: 'keepShut', atlas: 'arena', kind: 'notice', zh: '别开门 它们在外面', en: "DON'T OPEN · THEY ARE OUTSIDE" },
+  // Not "don't open": with those two words the line read as a play on a door writing of a television series.
+  { id: 'keepShut', atlas: 'arena', kind: 'notice', zh: '别开门 它们在外面', en: 'KEEP IT SHUT · THEY ARE OUTSIDE' },
   { id: 'busDest', atlas: 'arena', kind: 'notice', zh: '13路  末班车', en: '13 · LAST BUS' },
 ];
 const EN = Object.fromEntries(SIGN_WORDS.filter((s) => s.kind === 'name' || !['redStar', 'stop'].includes(s.id)).map((s) => [s.id, s.en]));
@@ -270,8 +275,10 @@ export function townSigns(lang = 'zh', canvas = null) {
 
   region(TOWN_SIGN.clinic, (w, h) => {
     fill('#ebe8dc', 0, 0, w, h);
-    fill('#c0281f', 22, h / 2 - 9, 50, 18);
-    fill('#c0281f', 38, h / 2 - 25, 18, 50);
+    // The cross is green, as the one on the game's medicine box is (src/campaign/items.js): a red
+    // cross on white is the reserved emblem of a real organisation, and is not painted here.
+    fill(CROSS_GREEN, 22, h / 2 - 9, 50, 18);
+    fill(CROSS_GREEN, 38, h / 2 - 25, 18, 50);
     if (en) {                     // a name
       ['卫', '生', '所'].forEach((ch, i) => text(ch, 124 + i * 72, 37, 50, '#c0281f'));
       latin(EN.clinic, 196, 76, 23, '#c0281f', 800, 200);
@@ -477,8 +484,8 @@ export function townSigns(lang = 'zh', canvas = null) {
 
   region(TOWN_SIGN.cross, (w, h) => {
     fill('#eceae2', 0, 0, w, h);
-    fill('#c0281f', w / 2 - 6, 12, 12, 26);
-    fill('#c0281f', w / 2 - 13, 19, 26, 12);
+    fill(CROSS_GREEN, w / 2 - 6, 12, 12, 26);
+    fill(CROSS_GREEN, w / 2 - 13, 19, 26, 12);
     if (en) latin(EN.cross, w / 2, h - 13, 11.5, '#c0281f', 800, w - 6);          // what the box holds: a notice
     else text('药箱', w / 2, h - 13, 15, '#c0281f', 900);
   });

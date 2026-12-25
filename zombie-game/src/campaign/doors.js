@@ -7,6 +7,12 @@
 //   the shutter of the shelter a chapter starts in   is shut when a chapter begins from its start.
 //       It opens only when the player works its chain. Opening it starts the chapter's clock and
 //       wakes the director, which rests until then (src/campaign/road.js hears 'campaign:door').
+//       Its chain refuses while the room's found gun lies untaken (owner's decision E-5: nobody
+//       leaves the first room without the gun), and says so. Which gun that is, the level says
+//       and the items part knows (src/campaign/items.js, `gear`); with the gun taken, in a
+//       chapter that marks none and in a run that began beyond the room, the chain is any chain.
+//       And while any thing of the room lies untaken, standing still does not work it: only the
+//       use control does, held, so that the shutter is not raised by somebody who reads the screen.
 //   the shutter of the shelter at the end of the way  stands open. It closes only from inside:
 //       every living survivor must stand inside the shelter, or the chain refuses and says why.
 //       Closing it finishes the chapter.
@@ -31,6 +37,7 @@ const VERB_OPEN = 'campaign.use.open';
 const VERB_CLOSE = 'campaign.use.close';
 const WHY_OUTSIDE = 'campaign.use.outside';       // somebody else is still on the road
 const WHY_DOORWAY = 'campaign.use.doorway';       // the one who pulls stands in the way of the shutter
+const WHY_GEAR = 'campaign.use.gear';             // the first room's gun still lies on its table
 
 /**
  * @param {object} ctx   the shared context (events, player)
@@ -73,6 +80,23 @@ export function createDoors(ctx, host) {
     return doorway ? WHY_DOORWAY : null;
   }
 
+  /**
+   * Why the first shutter cannot go up yet, as a key of the string table, or null when it can:
+   * the room's found gun lies untaken (E-5). The items part says so; nothing is measured here.
+   */
+  function whyNotYet() {
+    const items = host.part('items');
+    const gear = items ? items.gear : null;
+    return gear && gear.gun ? WHY_GEAR : null;
+  }
+
+  /** Does a thing of the first room still lie untaken (the items part's own list)? */
+  function roomLeft() {
+    const items = host.part('items');
+    const gear = items ? items.gear : null;
+    return !!gear && gear.left.length > 0;
+  }
+
   function moved(door, more) {
     events.emit('campaign:door', { id: door.id, kind: door.kind, step: door.step, open: door.step > 0, ...more });
   }
@@ -103,8 +127,16 @@ export function createDoors(ctx, host) {
         chapter.world.setDoorTravel(id, progress);
       };
       chain.thing = role === 'open' ? {
-        id, kind: 'chain', x: chain.x, z: chain.z, time: rules.chainTime, still: true, verb: VERB_OPEN,
+        id, kind: 'chain', x: chain.x, z: chain.z, time: rules.chainTime, verb: VERB_OPEN,
+        // Standing still works a chain. The chain of the shelter the chapter starts in is the one
+        // exception, while a thing of its room lies untaken: its standing place is a step from the
+        // gun's table, and a player who stood there reading the objective had the shutter up and
+        // walked out without the medicine box. Until the room is empty that chain is worked by the
+        // use control alone, held; whoever means to leave the rest behind still can.
+        get still() { return !(chain.start && roomLeft()); },
         on: () => mine() && door.step === 0,
+        // Only the chain of the shelter the chapter starts in has a reason to refuse.
+        blocked: chain.start ? whyNotYet : undefined,
         work: show,
         done() {
           working = null;

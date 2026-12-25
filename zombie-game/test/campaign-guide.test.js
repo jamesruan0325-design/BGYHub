@@ -4,11 +4,14 @@
 // and the part in the real campaign with the real chapter, walked from the first shelter to the
 // last by a player whom the test puts where it wants them.
 //
-// What it pins: the eight goals and what changes one into the next; that a line never reads
+// What it pins: the nine goals and what changes one into the next; that a line never reads
 // "0 m" and does not flicker on a threshold; the numbers each line is given; that the arrow points
 // straight at a chain or the control box within 30 m and along the way anywhere else; that
-// 'campaign:goal' is said once for every change; and that every line exists in both languages
-// with the parameters the part gives it.
+// 'campaign:goal' is said once for every change; that every line exists in both languages
+// with the parameters the part gives it; and the first objective (owner's decision E-5): while
+// something lies on the tables of the first room and its shutter is down the goal is 'gear', with
+// its mark on the first thing of the items part's list (the gun first) and on the next when that
+// one is taken, and the chain's as before once the tables are empty or the shutter is up.
 // Run: npm test
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -37,7 +40,7 @@ const MATERIALS = ['concrete', 'metal', 'wood', 'paint', 'matte', 'glow', 'signG
 
 /** The facts of a moment: a chapter with a gate, the player shut in the first shelter, and what a case changes. */
 const facts = (change) => ({
-  opened: false, lastUp: true, closed: false, atGate: false, inEnd: false,
+  opened: false, gear: false, lastUp: true, closed: false, atGate: false, inEnd: false,
   gate: 'idle', hold: false, passable: false, beyond: false, dead: false, ...change,
 });
 
@@ -45,7 +48,8 @@ test('goal: the rows of the objective table, in the order a chapter comes past t
   const road = { opened: true };
   const rows = [
     // what has just changed                                   the facts                                                        the goal
-    ['shut in the first shelter',                              {},                                                              'raise'],
+    ['shut in the first shelter, things on its tables',        { gear: true },                                                  'gear'],
+    ['the tables are empty',                                   {},                                                              'raise'],
     ['the first shutter is up',                                road,                                                            'go'],
     ['into the zone of the control box',                       { ...road, atGate: true },                                       'start'],
     ['back out of it, the gate untouched',                     road,                                                            'go'],
@@ -60,8 +64,8 @@ test('goal: the rows of the objective table, in the order a chapter comes past t
   ];
   for (const [what, change, goal] of rows) assert.equal(goalOf(facts(change)), goal, what);
   // Every row of the owner's table is in the list, and nothing else but the end of it all.
-  assert.deepEqual([...new Set(rows.map((r) => r[2]))], ['raise', 'go', 'start', 'hold', 'pass', 'end', 'close', 'none']);
-  assert.deepEqual(Object.keys(GOALS).sort(), ['close', 'end', 'go', 'hold', 'none', 'pass', 'raise', 'start']);
+  assert.deepEqual([...new Set(rows.map((r) => r[2]))], ['gear', 'raise', 'go', 'start', 'hold', 'pass', 'end', 'close', 'none']);
+  assert.deepEqual(Object.keys(GOALS).sort(), ['close', 'end', 'gear', 'go', 'hold', 'none', 'pass', 'raise', 'start']);
 });
 
 test('goal: what each fact decides, one at a time', () => {
@@ -73,6 +77,12 @@ test('goal: what each fact decides, one at a time', () => {
   }
   // Behind the first shutter nothing else is asked.
   assert.equal(goalOf(facts({ atGate: true, inEnd: true, beyond: true, gate: 'over' })), 'raise');
+  assert.equal(goalOf(facts({ gear: true, atGate: true, inEnd: true, beyond: true, gate: 'over' })), 'gear');
+  // What lies on the tables is the goal only behind that shutter: with the shutter up the road's line stands,
+  // whatever was left lying, and the dead are asked nothing.
+  assert.equal(goalOf(facts({ ...road, gear: true })), 'go');
+  assert.equal(goalOf(facts({ ...road, gear: true, atGate: true })), 'start');
+  assert.equal(goalOf(facts({ gear: true, dead: true })), 'none');
   // The hold comes before the place: a player who is in the hall while it lasts still holds.
   assert.equal(goalOf(facts({ ...road, gate: 'running', hold: true, inEnd: true })), 'hold');
   assert.equal(goalOf(facts({ ...road, gate: 'running', hold: true, passable: true, inEnd: true })), 'pass');
@@ -137,7 +147,7 @@ test('lines: every goal has its line in both languages, with the parameters the 
   // What snapshot().guide.args carries for each goal, with `seconds` shown as {time} and the
   // place's name added by the HUD.
   const given = {
-    raise: [], go: ['n', 'place'], start: [], hold: ['step', 'steps', 'time'], pass: ['time'], end: ['n'], close: [],
+    gear: [], raise: [], go: ['n', 'place'], start: [], hold: ['step', 'steps', 'time'], pass: ['time'], end: ['n'], close: [],
   };
   for (const [id, params] of Object.entries(given)) {
     const key = id === 'end' ? `${GOALS.end}c1` : GOALS[id];
@@ -149,6 +159,8 @@ test('lines: every goal has its line in both languages, with the parameters the 
   }
   assert.equal(GOALS.none, null);
   // The owner's words.
+  assert.equal(zh['campaign.goal.gear'], '拿上桌上的东西');
+  assert.equal(en['campaign.goal.gear'], 'Take what is on the tables');
   assert.equal(zh['campaign.goal.go'], '去{place} · {n} 米');
   assert.equal(en['campaign.goal.go'], 'To {place} · {n} m');
   assert.equal(zh['campaign.goal.hold'], '守住 · 伸缩门 {step}/{steps} · {time}');
@@ -190,7 +202,12 @@ function stage() {
     barrels: { name: 'arena barrels', setActive() {}, reset() {}, overlaps: () => false },
     player, explode: () => {},
     input: { state: { moveX: 0, moveY: 0, lookX: 0, lookY: 0, fire: false, ads: false, sprint: false, use: false, heal: false, reloadPressed: false } },
-    weapons: { current: { id: 'pistol', mag: 12, reserve: Infinity, reloading: false, def: CONFIG.weapons.pistol } },
+    // The guns, as far as the items part asks them: a found gun and ammunition can be taken.
+    weapons: {
+      current: { id: 'pistol', mag: 12, reserve: Infinity, reloading: false, def: CONFIG.weapons.pistol },
+      slots: [{ unlocked: true, def: { reserveMax: 100 }, reserve: 0 }], grenades: 0,
+      unlock: () => true, addAmmo: () => true, addGrenades: () => 0,
+    },
     debug: { noSpawn: true },
   };
   ctx.arena = { world: arenaWorld, nav: ctx.nav, barrels: ctx.barrels };
@@ -207,7 +224,16 @@ function stage() {
   const guide = () => campaign.snapshot().guide;
   /** Put the player somewhere and let one step see it. */
   const stand = (x, z) => { player.pos.set(x, 0, z); step(); return guide(); };
-  return { ctx, events, goals, player, campaign, start, step, runUntil, guide, stand, st: ctx.input.state };
+  const items = campaign.parts.find((p) => p.name === 'items');
+  /** What the items part says is left on the tables of the first room. */
+  const gear = () => campaign.snapshot().items.gear;
+  /** Take everything off the tables of the first room, the thing the guide marks each time, and come back to the start. */
+  const clearTables = () => {
+    for (let i = 0; i < 12 && guide().id === 'gear'; i++) stand(guide().target.x, guide().target.z);
+    const at = campaign.chapter.level.start;
+    return stand(at.x, at.z);
+  };
+  return { ctx, events, goals, player, campaign, start, step, runUntil, guide, stand, items, gear, clearTables, st: ctx.input.state };
 }
 
 const turn = (a, b) => Math.abs(Math.atan2(Math.sin(a - b), Math.cos(a - b)));
@@ -229,17 +255,21 @@ test('part: a chapter from the first shelter to the last, line by line', () => {
   const box = level.events.find((e) => e.kind === 'gate');
   const place = (id) => level.route.find((p) => p.id === id);
 
-  // Shut in: the goal is the chain, and the arrow points straight at where a hand reaches it.
+  // Shut in with things on the tables: they come first (the test of the first objective, below, walks them).
   let g = s.guide();
+  assert.deepEqual([g.id, g.key, g.args], ['gear', 'campaign.goal.gear', {}]);
+  assert.deepEqual(g.place, { id: 'arch', zh: '镇口牌坊', en: 'Town arch' }, 'the place ahead is known before the road is');
+  s.step();
+  assert.deepEqual(s.goals, [{ id: 'gear', key: 'campaign.goal.gear', place: 'arch', from: null }], 'the first step says the first goal');
+  // The tables are empty: the goal is the chain, and the arrow points straight at where a hand reaches it.
+  g = s.clearTables();
   assert.deepEqual([g.id, g.key, g.args], ['raise', 'campaign.goal.raise', {}]);
   // ... and the target names the thing for the HUD's mark: the use part's id of it (the prompt of the chain
   // carries the same), and the point of the chain itself, beside the shutter and above a hand's height.
   assert.deepEqual(g.target, { x: chainA.stand.x, z: chainA.stand.z, id: 'shutterA', mark: { x: chainA.x, y: H.markChain, z: chainA.z } });
   assert.ok(H.markChain > 0.95 && H.markChain < level.doors.shutterA.h, 'the mark stands on the chain\'s loop (0.95 m to the top of the shutter)');
   assert.ok(turn(g.bearing, yawAlong(chainA.stand.x - s.player.pos.x, chainA.stand.z - s.player.pos.z)) < 1e-9);
-  assert.deepEqual(g.place, { id: 'arch', zh: '镇口牌坊', en: 'Town arch' }, 'the place ahead is known before the road is');
-  s.step();
-  assert.deepEqual(s.goals, [{ id: 'raise', key: 'campaign.goal.raise', place: 'arch', from: null }], 'the first step says the first goal');
+  assert.deepEqual(s.goals[1], { id: 'raise', key: 'campaign.goal.raise', place: 'arch', from: 'gear' });
 
   // The chain is worked by standing beside it: the road.
   s.player.pos.set(chainA.stand.x, 0, chainA.stand.z);
@@ -251,7 +281,7 @@ test('part: a chapter from the first shelter to the last, line by line', () => {
   assert.deepEqual(g.args, { n: Math.round(g.metres) });
   assert.equal(g.target, null);
   assert.ok(turn(g.bearing, 0) < 0.2, `on the county road the way goes north: ${g.bearing}`);
-  assert.deepEqual(s.goals[1], { id: 'go', key: 'campaign.goal.go', place: 'arch', from: 'raise' });
+  assert.deepEqual(s.goals[2], { id: 'go', key: 'campaign.goal.go', place: 'arch', from: 'raise' });
 
   // The places of the way, each named until it is reached. The clinic is a place to visit, not one the way leads to.
   const named = [];
@@ -328,7 +358,7 @@ test('part: a chapter from the first shelter to the last, line by line', () => {
     assert.equal(b.key, b.id === 'end' ? 'campaign.goal.end.c1' : GOALS[b.id]);
   }
   assert.deepEqual(s.goals.map((e) => e.id).filter((id, i, all) => id !== all[i - 1]),
-    ['raise', 'go', 'start', 'go', 'start', 'hold', 'pass', 'end', 'close']);
+    ['gear', 'raise', 'go', 'start', 'go', 'start', 'hold', 'pass', 'end', 'close']);
 });
 
 test('part: within thirty metres the arrow points at the goal\'s own thing, farther off along the way', () => {
@@ -337,6 +367,7 @@ test('part: within thirty metres the arrow points at the goal\'s own thing, fart
   const level = s.campaign.chapter.level;
   const box = level.events.find((e) => e.kind === 'gate');
   const chainA = level.doors.shutterA.chain;
+  s.clearTables();
   s.player.pos.set(chainA.stand.x, 0, chainA.stand.z);
   assert.ok(s.runUntil(() => s.guide().id === 'go', 5) > 0);
   // The far corner of the checkpoint's zone is more than thirty metres from the box.
@@ -365,5 +396,75 @@ test('part: a run that is left says nothing, and the next one begins with its fi
   s.goals.length = 0;
   s.start();
   s.step();
-  assert.deepEqual(s.goals, [{ id: 'raise', key: 'campaign.goal.raise', place: 'arch', from: null }]);
+  assert.deepEqual(s.goals, [{ id: 'gear', key: 'campaign.goal.gear', place: 'arch', from: null }]);
+});
+
+// ---- the first objective: what lies on the tables (owner's decision E-5) -------------------------------------
+
+test('first objective: while things lie on the tables and the shutter is down the goal is theirs, its mark on the first of the list and on the next when one is taken', () => {
+  const s = stage();
+  s.start();
+  const level = s.campaign.chapter.level;
+  const chainA = level.doors.shutterA.chain;
+  const left = () => s.gear().left;
+  // The room as the items part lists it: the found gun first, then the nearest to where the player starts.
+  const first = left();
+  assert.ok(first.length >= 2, `the first room has things on its tables: ${JSON.stringify(first)}`);
+  assert.equal(first[0].kind, 'gun');
+  assert.equal(s.gear().gun, true);
+  const far = (t) => Math.hypot(t.x - level.start.x, t.z - level.start.z);
+  for (let i = 2; i < first.length; i++) assert.ok(far(first[i - 1]) <= far(first[i]), 'after the gun, the nearer thing first');
+  assert.ok(H.markThing > 0.15 && H.markThing < 0.8, 'the mark stands a hand over the thing, clear of it');
+
+  // The goal names no number, and its thing is the first of the list: where it lies, the id the items part
+  // knows it by, and the mark a little over what it lies on.
+  const seen = [];
+  const order = first.map((t) => t.id);
+  for (let i = 0; i < first.length && left().length > 0; i++) {
+    const g = s.guide();
+    const next = left()[0];
+    const lies = s.items.lying.find((t) => t.id === next.id);
+    assert.deepEqual([g.id, g.key, g.args], ['gear', 'campaign.goal.gear', {}]);
+    assert.deepEqual(g.target, { x: next.x, z: next.z, id: next.id, mark: { x: next.x, y: lies.y + H.markThing, z: next.z } });
+    assert.ok(turn(g.bearing, yawAlong(next.x - s.player.pos.x, next.z - s.player.pos.z)) < 1e-9, 'the arrow points straight at it');
+    seen.push(next.id);
+    // Walking into it takes it (and whatever lies within the same reach): the mark is on the next one in the same step.
+    s.stand(next.x, next.z);
+    assert.ok(!left().some((t) => t.id === next.id), `${next.kind} taken`);
+    assert.deepEqual(left().map((t) => t.id), order.filter((id) => left().some((t) => t.id === id)), 'the list keeps its order as things are taken');
+    if (left().length > 0) assert.equal(s.guide().target.id, left()[0].id, 'the mark has moved to the next');
+  }
+  assert.equal(left().length, 0, 'everything was taken');
+  assert.ok(seen.length >= 2 && seen[0] === order[0], `the gun, then the rest: ${seen}`);
+  assert.equal(s.gear().gun, false);
+  // The tables are empty: the chain's goal as before, with the chain's mark.
+  const g = s.guide();
+  assert.deepEqual([g.id, g.key], ['raise', 'campaign.goal.raise']);
+  assert.deepEqual(g.target, { x: chainA.stand.x, z: chainA.stand.z, id: 'shutterA', mark: { x: chainA.x, y: H.markChain, z: chainA.z } });
+  // One 'campaign:goal' for the tables however many things lay there, and one for the chain.
+  assert.deepEqual(s.goals.map((e) => [e.id, e.from]), [['gear', null], ['raise', 'gear']]);
+});
+
+test('first objective: with the shutter up the goal is the road\'s, whatever is left on the tables; a run that begins beyond the room is never asked', () => {
+  const s = stage();
+  s.start();
+  const gun = s.gear().left[0];
+  s.stand(gun.x, gun.z);
+  assert.equal(s.guide().id, 'gear', 'the gun is taken and things are left: still the tables');
+  assert.ok(s.gear().left.length > 0);
+  // The shutter goes up with things left lying: the road.
+  s.campaign.setDoor('shutterA', 1);
+  s.step();
+  let g = s.guide();
+  assert.deepEqual([g.id, g.target], ['go', null]);
+  assert.ok(s.gear() === null || s.gear().left.length > 0, 'what was left is still listed, or the room is not spoken of any more');
+  assert.deepEqual(s.goals.map((e) => [e.id, e.from]), [['gear', null], ['go', 'gear']]);
+  // A snapshot that was read keeps its mark when the thing of the goal changes.
+  const s2 = stage();
+  s2.start();
+  const before = s2.guide();
+  const kept = JSON.parse(JSON.stringify(before));
+  s2.stand(before.target.x, before.target.z);
+  assert.notEqual(s2.guide().target.id, kept.target.id);
+  assert.deepEqual(before, kept);
 });

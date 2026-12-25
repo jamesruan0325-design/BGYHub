@@ -1,5 +1,6 @@
-// Does a screen fit? (design 8.6) Opens the built page at eight sizes in both languages, puts a
-// screen up, and measures every part of it: no part may cross another, and no text may be cut.
+// Does a screen fit? (design 8.6) Opens the built page at eight sizes in both languages (the title at
+// four more: three low upright phones and one low window), puts a screen up, and measures every part of it: no part may cross
+// another, and no text may be cut.
 //
 //   node tools/hudfit.mjs [--screen title|play|pause|result|all] [--root <built page>] [--shots <dir>]
 //        [--json out.json] [--both] [--size 390x844] [--lang zh|en] [--state <name>]
@@ -10,13 +11,17 @@
 //              play-<state>-1280x720-mouse-zh.png)
 //   --both     every size on the mouse page and on the touch page (32 cases), not only on the
 //              page a screen of that size normally is (16)
-//   --size, --lang, --state   only that size, language or state: for the edit loop
+//   --size, --lang, --state   only that size, language or state: for the edit loop (a size that is not in the
+//              list is measured too: on the mouse page, or with --touch on the touch page)
 //
 // A part is one thing the player reads or presses: a line, a button, the card. Two parts cross
 // when their rectangles share more than half a pixel each way. A text is cut when a piece of it
 // lies outside the window, outside the button or card it belongs to, in a line that hides what
 // does not fit, or in a column that has to be scrolled to see it (how a text is measured: see
-// MEASURE). Exits 1 if any case has a crossing or a cut text, or the page an error.
+// MEASURE). And no separator dot may stand at a line break (owner's decision E-9): where a line
+// of phrases ("A · B · C") wraps, a dot that is shown has something to read on both sides of it
+// in its own line; one that ends a line or begins the next is a fault. Exits 1 if any case has a
+// crossing, a cut text or such a dot, or the page an error.
 //
 // A menu screen has forms (the title with and without a stored checkpoint, the result of a chapter
 // that was lost and of one that was finished, ...): each is put up in turn on one page, from a
@@ -26,12 +31,22 @@
 // each is put up in turn on one page, at its longest wording, and measured like a screen. A
 // touch page has two more rectangles, which no part of the HUD may enter: the stick's (the left
 // 30 % of the width, the lower half) and the buttons' (the right 28 %, from 35 % of the height
-// down). What is drawn and not read (the tide's arc, the loudspeaker's bracket) is a mark: it is
-// measured against those two rectangles and not against the parts, which lie over it. One mark more:
+// down; on an upright page from half the height, where its buttons begin: owner's decision
+// E-10). What is drawn and not read (the tide's arc, the loudspeaker's bracket, the objective's
+// mark on its thing) is a mark: it is measured against the rectangles the HUD keeps marks out of
+// (src/hud.js underThumb: the stick's, the buttons' from 31 % of the height on a wide page, and
+// on an upright one the foot of the screen from 73 % of the height) and against the stick and
+// every button themselves, not against the parts, which lie over it. And the stick and every
+// button but the pause button must stand inside those rectangles: then no mark is drawn under
+// one, wherever the thing it marks stands on the screen. One mark more:
 // the tide's arc, which turns on a ring, may not reach the corner parts that are read all the time
 // (the gun strip, the ammo counter, the radar, health), on any page. And the sign to a loudspeaker
 // that is off the screen, which the HUD places, may lie on none of those, nor on the objective, nor
-// (on a mouse page) on a toast.
+// (on a mouse page) on a toast. On a touch page the loudspeaker's bracket is a thumb's target while the gate is
+// held (owner's decision E-7): where it is up it is at least 44 px wide and high and lies on none of the
+// corner parts, nor on the objective, nor on a control of the touch layer; and at the end of the play screen
+// the run's own gate is started and the bracket that is drawn is held against the square the gate part takes
+// a shot in (src/campaign/events.js `square`), with rays half a pixel inside and outside its edges.
 // On a touch page every state is measured with every button the layer can show at once: the two
 // held buttons of a campaign run (用 / USE and 药 / MED, the input layer's own holdButtons) and
 // the scope button (a gun with a scope in hand). A part that meets one of them is a crossing.
@@ -49,6 +64,18 @@ export const SIZES = [
   { width: 390, height: 844, touch: true },
   { width: 340, height: 720, touch: true },
   { width: 1024, height: 768, touch: true },
+];
+/**
+ * Three low upright phones more, for the title alone: the title has to hold two games' buttons there, and under
+ * 700 px of height it did not (at 568 px its pitch lay under the first button). And one low window wider than a
+ * phone, where the controls card is set under the menu: at 500 x 600 the English pitch lay under the first
+ * button. The other screens are measured at the eight sizes.
+ */
+export const TITLE_SIZES = [
+  { width: 320, height: 568, touch: true },
+  { width: 360, height: 568, touch: true },
+  { width: 360, height: 640, touch: true },
+  { width: 500, height: 600, touch: false },   // a low window wider than a phone, with the card set under the menu
 ];
 
 // ---- the menu screens -----------------------------------------------------------------------
@@ -167,6 +194,7 @@ const REACH_BOX = { box: { x: 0, z: 0, metres: 118, bearing: 2.2 }, giveUp: { of
 const REACH_NONE = { box: null, giveUp: { offered: true, ring: 0.5 } };
 const RAISE = { id: 'raise', key: 'campaign.goal.raise', args: {}, place: PLACE, metres: 0, bearing: 0.6, way: 0.6, target: null };
 const START = { id: 'start', key: 'campaign.goal.start', args: {}, place: PLACE, metres: 0, bearing: 0.6, way: 0.6, target: null };
+const GEAR = { id: 'gear', key: 'campaign.goal.gear', args: {}, place: PLACE, metres: 0, bearing: 0.6, way: 0.6, target: null };
 const GATE_IDLE = { id: 'gate', state: 'idle', hold: false, step: 0, steps: 4, speaker: { alive: true, health: 1 } };
 const GATE_HELD = { id: 'gate', state: 'running', hold: true, step: 2, steps: 4, speaker: { alive: true, health: 1 } };
 const CHECKPOINT = { id: 'market', zh: '农贸市场北门', en: 'Market north door', time: 200, stored: true };
@@ -184,6 +212,12 @@ export const PLAY_STATES = [
   { name: 'mark-chain', stage: { guide: RAISE }, mark: 'chain', coach: true },
   { name: 'mark-box', stage: { guide: START, gate: GATE_IDLE }, mark: 'box', at: 'gate' },
   { name: 'mark-close', stage: { guide: { ...RAISE, id: 'close', key: 'campaign.goal.close' } }, mark: 'chain', tip: true },
+  // The first objective (owner's decision E-5): what lies on the tables, with the mark on a thing (the found
+  // gun of the first room, on its table); and the chain's refusal while that gun lies there, the objective and
+  // its mark still up.
+  { name: 'mark-gear', stage: { guide: GEAR }, mark: 'gear', coach: true },
+  // (The reason's key is the use part's, 'campaign.use.' and the refusal's short name, as the HUD words it.)
+  { name: 'prompt-gear', stage: { guide: GEAR, use: { ...SHUTTER, id: 'shutterA', verb: 'campaign.use.open', blocked: `campaign.use.${GEAR.id}`, refused: GEAR.id, progress: 0 } }, mark: 'gear' },
   // The mode's own first-run hint with nothing else up, and with what a first minute puts beside it: a gun
   // found (its plate) and a box taken (its toast).
   { name: 'hint', stage: { guide: RAISE }, coach: true },
@@ -220,6 +254,19 @@ export const PLAY_STATES = [
     events: [['campaign:gate', { state: 'start', step: 0, steps: 4, elapsed: 0, remaining: 60, seconds: 60 }], ['campaign:notice', { id: 'gate', n: 1, runners: 3, elapsed: 5 }]] },
   { name: 'edge-up-left', stage: { guide: HOLD, gate: GATE_HELD }, at: 'pole', yaw: 0.5,
     events: [['campaign:gate', { state: 'start', step: 0, steps: 4, elapsed: 0, remaining: 60, seconds: 60 }], ['campaign:notice', { id: 'gate', n: 1, runners: 3, elapsed: 5 }]] },
+  // The crosshair in the loudspeaker's bracket (E-7): from beside the control box, where the bracket is as large
+  // as it gets, with the hold's first toasts; from before the gate with the line that says to shoot it out; from
+  // the far end of the yard with the tip of an empty gun; and with the crosshair at each edge of the bracket.
+  { name: 'bracket-box', stage: { guide: HOLD, gate: GATE_HELD }, sight: { from: 'box' }, bracket: true,
+    events: [['campaign:gate', { state: 'start', step: 0, steps: 4, elapsed: 0, remaining: 60, seconds: 60 }], ['campaign:notice', { id: 'gate', n: 1, runners: 3, elapsed: 5 }]] },
+  { name: 'bracket-gate', stage: { guide: HOLD, gate: GATE_HELD, coach: { line: 'speaker', args: { n: 15 } } }, sight: { from: 'gate' }, bracket: true,
+    events: [['campaign:notice', { id: 'gate', n: 1, runners: 3, elapsed: 15 }]] },
+  { name: 'bracket-far', stage: { guide: HOLD, gate: GATE_HELD }, sight: { from: 'far' }, bracket: true, tip: true },
+  { name: 'bracket-edge-left', stage: { guide: HOLD, gate: GATE_HELD }, sight: { from: 'box', off: [30, 0] }, bracket: true },
+  { name: 'bracket-edge-right', stage: { guide: HOLD, gate: GATE_HELD, use: SHUTTER }, sight: { from: 'box', off: [-30, 0] }, bracket: true },
+  { name: 'bracket-edge-top', stage: { guide: HOLD, gate: GATE_HELD }, sight: { from: 'box', off: [0, 30] }, bracket: true, tip: true },
+  { name: 'bracket-edge-bottom', stage: { guide: HOLD, gate: GATE_HELD }, sight: { from: 'box', off: [0, -30] }, bracket: true,
+    events: [['campaign:notice', { id: 'gate', n: 2, runners: 3, elapsed: 20 }], ['campaign:notice', { id: 'gate', n: 3, runners: 3, elapsed: 35 }]] },
   { name: 'hold-speaker', stage: { guide: HOLD, gate: { ...GATE_HELD, speaker: { alive: false, health: 0 } } }, at: 'gate',
     events: [['campaign:notice', { id: 'gate', n: 1, runners: 3, elapsed: 5 }], ['campaign:speaker', { state: 'out', saved: 10 }], ['campaign:tide', { index: 5, side: 'behind', seconds: 6 }]] },
   { name: 'opening', stage: { guide: PASS, gate: { ...GATE_HELD, step: 3, passable: true } }, at: 'gate',
@@ -284,6 +331,18 @@ const PLAY_SHOW = ({ state, touch }) => {
     player.yaw = state.yaw || 0;
   }
   player.pitch = 0;
+  // The view on the loudspeaker itself (E-7): from beside the control box, from before the gate or from the far
+  // end of the yard, the bracket's middle `off` CSS pixels to the right of and under the crosshair.
+  if (state.sight) {
+    const at = gate.speaker.at;
+    const from = { box: [gate.x, gate.z + 1.1], gate: [at[0] - 7, at[1] + 15], far: [0, at[1] + 26] }[state.sight.from];
+    const off = state.sight.off || [0, 0];
+    player.pos.set(from[0], 0, from[1]);
+    const dx = at[0] - from[0]; const dy = gate.speaker.height - ctx.config.player.eyeHeight; const dz = at[1] - from[1];
+    const perRadian = ctx.camera.projectionMatrix.elements[5] * window.innerHeight / 2;
+    player.yaw = Math.atan2(-dx, -dz) + off[0] / perRadian;
+    player.pitch = Math.atan2(dy, Math.hypot(dx, dz)) + off[1] / perRadian;
+  }
   // On a touch page the two held buttons are up whatever the stand-in snapshot carries (the gun with the scope
   // is in hand since PLAY_OPEN): the layout is measured with every button the layer can show. PLAY_EVENTS asks
   // again, because the run's own touch part answers the run and not the stand-in.
@@ -292,17 +351,25 @@ const PLAY_SHOW = ({ state, touch }) => {
   const cur = ctx.weapons.current;
   if (cur && cur.def) cur.mag = state.tip ? 0 : cur.def.magSize;
   const full = { use: { id: null, progress: 0 }, gate: { id: 'gate', hold: false, speaker: { alive: true } }, ...state.stage };
-  // The goal's own thing, as the guide names it (src/campaign/guide.js `target`): the first shelter's chain or
-  // the gate's control box, with the view turned so that it stands a little off the middle.
+  // The goal's own thing, as the guide names it (src/campaign/guide.js `target`): the first shelter's chain,
+  // the gate's control box, or the found gun on its table in the first room, with the view turned so that it
+  // stands a little off the middle.
   if (state.mark) {
     const H = G.ctx.config.campaign.hud;
     const chain = level.doors.shutterA.chain;
-    const mark = state.mark === 'box' ? { x: gate.x, y: H.markBox, z: gate.z } : { x: chain.x, y: H.markChain, z: chain.z };
-    full.guide = { ...full.guide, target: { x: mark.x, z: mark.z, id: state.mark === 'box' ? gate.id : 'shutterA', mark } };
+    const far = (t) => Math.hypot(t.x - level.start.x, t.z - level.start.z);
+    const gun = state.mark === 'gear' ? G.campaign.snapshot().items.lying.filter((t) => t.kind === 'gun').sort((a, b) => far(a) - far(b))[0] : null;
+    let mark = { x: chain.x, y: H.markChain, z: chain.z };
+    if (state.mark === 'box') mark = { x: gate.x, y: H.markBox, z: gate.z };
+    if (gun) mark = { x: gun.x, y: gun.y + H.markThing, z: gun.z };
+    full.guide = { ...full.guide, target: { x: mark.x, z: mark.z, id: gun ? gun.id : state.mark === 'box' ? gate.id : 'shutterA', mark } };
     if (state.mark === 'box') player.pos.set(gate.x - 2, 0, gate.z + 9);
     player.yaw = Math.atan2(-(mark.x - player.pos.x), -(mark.z - player.pos.z)) + 0.12;
   }
   if (!full.survivor) full.survivor = { health: 100, regenCap: 60, down: false, dead: false, bar: 0, barMax: 20, boxes: 1, carry: 1, healing: false, heal: 0, reach: null };
+  // On a touch page the gate part says the loudspeaker's bracket is its target while the hold runs and the
+  // loudspeaker plays (its snapshot's speaker.wide, E-7): the stand-in says what the part would.
+  if (touch && full.gate.hold === true && full.gate.speaker && full.gate.speaker.alive === true) full.gate = { ...full.gate, speaker: { ...full.gate.speaker, wide: true } };
   G.debug.hudStage = full;
   // The first-run hint at the foot of the screen, which reset() has taken down: up in the states that say so.
   document.getElementById('hud-coach').classList.toggle('is-on', !!state.coach);
@@ -326,8 +393,82 @@ const PLAY_EVENTS = () => {
   }
 };
 
+/**
+ * Runs in the page: the stand-in snapshot is taken down and the run's own gate started, the player beside its
+ * control box. The page's auto-fire is off from here on: it would shoot the loudspeaker out while it is measured.
+ */
+const BRACKET_OPEN = () => {
+  const G = window.__game; const ctx = G.ctx;
+  G.debug.hudStage = null;
+  ctx.hud.reset();
+  ctx.settings.autoFire = false;
+  const gate = G.campaign.chapter.level.events.find((e) => e.kind === 'gate');
+  ctx.player.pos.set(gate.x, 0, gate.z + 1.1);
+  return G.campaign.part('gate').start();
+};
+/** ... the player stood at a place of the yard, the bracket's middle `off` CSS pixels to the right of and under the crosshair. */
+const BRACKET_POSE = ({ from, off }) => {
+  const G = window.__game; const ctx = G.ctx; const player = ctx.player;
+  const gate = G.campaign.chapter.level.events.find((e) => e.kind === 'gate');
+  const at = gate.speaker.at;
+  const place = { box: [gate.x, gate.z + 1.1], gate: [at[0] - 7, at[1] + 15], far: [0, at[1] + 26] }[from];
+  player.pos.set(place[0], 0, place[1]);
+  const dx = at[0] - place[0]; const dy = gate.speaker.height - ctx.config.player.eyeHeight; const dz = at[1] - place[1];
+  const perRadian = ctx.camera.projectionMatrix.elements[5] * window.innerHeight / 2;
+  player.yaw = Math.atan2(-dx, -dz) + off[0] / perRadian;
+  player.pitch = Math.atan2(dy, Math.hypot(dx, dz)) + off[1] / perRadian;
+};
+/** ... and what is wrong with the bracket there, a line each: nothing when it is the target's own square. */
+const BRACKET_READ = () => {
+  const G = window.__game; const ctx = G.ctx; const camera = ctx.camera;
+  const part = G.campaign.part('gate');
+  const wrong = [];
+  const own = { x: 0, y: 0, size: 0, depth: 0 };
+  if (!part.wide || !part.square(own)) return ['the gate part does not say the bracket is the target'];
+  const el = document.getElementById('cg-mark');
+  if (getComputedStyle(el).display === 'none') return ['the bracket is not up'];
+  const box = { x0: Infinity, y0: Infinity, x1: -Infinity, y1: -Infinity };
+  for (const c of el.children) { const b = c.getBoundingClientRect(); box.x0 = Math.min(box.x0, b.left); box.y0 = Math.min(box.y0, b.top); box.x1 = Math.max(box.x1, b.right); box.y1 = Math.max(box.y1, b.bottom); }
+  const half = own.size / 2;
+  const drawn = [box.x0, box.y0, box.x1, box.y1].map((n) => +n.toFixed(2));
+  const target = [own.x - half, own.y - half, own.x + half, own.y + half];
+  if (own.size < 44) wrong.push(`the target's square is ${own.size} px`);
+  if (drawn.some((n, i) => Math.abs(n - target[i]) > 0.01)) wrong.push(`drawn ${drawn.join(' ')}, the target's square ${target.join(' ')}`);
+  // A ray from the eye through a point of the screen, as a gun asks the chapter's drum set: half a pixel inside
+  // each edge the loudspeaker; half a pixel outside nothing, but where the horns' own box reaches past the
+  // bracket (a slab test against the target's box says where that is).
+  const V = camera.position.constructor;
+  const hw = window.innerWidth / 2; const hh = window.innerHeight / 2;
+  const ray = (x, y) => new V(x / hw - 1, 1 - y / hh, 0.5).unproject(camera).sub(camera.position).normalize();
+  const found = (dir) => { const hit = ctx.barrels.raycast(camera.position, dir, 200); return !!hit && hit.barrel === part.speaker; };
+  const meetsBox = (dir) => {
+    const o = camera.position; const b = part.speaker.box;
+    let near = 0; let far = Infinity;
+    for (const [axis, low, high] of [['x', b.minX, b.maxX], ['y', b.minY, b.maxY], ['z', b.minZ, b.maxZ]]) {
+      if (Math.abs(dir[axis]) < 1e-12) { if (o[axis] < low || o[axis] > high) return false; continue; }
+      const t0 = (low - o[axis]) / dir[axis]; const t1 = (high - o[axis]) / dir[axis];
+      near = Math.max(near, Math.min(t0, t1)); far = Math.min(far, Math.max(t0, t1));
+    }
+    return near <= far;
+  };
+  for (const [sx, sy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+    if (!found(ray(own.x + sx * (half - 0.5), own.y + sy * (half - 0.5)))) wrong.push(`a shot half a pixel inside its edge (${sx}, ${sy}) finds nothing`);
+    const beside = ray(own.x + sx * (half + 0.5), own.y + sy * (half + 0.5));
+    if (found(beside) !== meetsBox(beside)) wrong.push(`a shot half a pixel outside its edge (${sx}, ${sy}) ${meetsBox(beside) ? 'misses the horns\' own box' : 'finds the loudspeaker where neither the bracket nor its box is'}`);
+  }
+  return wrong;
+};
+
 SCREENS.play = {
   open: PLAY_OPEN,
+  bracket: {
+    open: BRACKET_OPEN, pose: BRACKET_POSE, read: BRACKET_READ,
+    poses: [
+      { from: 'box', off: [0, 0] }, { from: 'box', off: [29, 0] }, { from: 'box', off: [0, -29] },
+      { from: 'gate', off: [0, 0] }, { from: 'gate', off: [-19, 0] }, { from: 'gate', off: [0, 19] },
+      { from: 'far', off: [0, 0] }, { from: 'far', off: [19, 0] }, { from: 'far', off: [0, -19] },
+    ],
+  },
   states: PLAY_STATES,
   scope: '#hud-root',
   parts: ['#hud-radar', '#hud-vitals', '#hud-slots', '#hud-ammo', '.powerups .chip', '#cg-goal .wave-plate', '#cg-act > *', '.toast-body', '#hud-tip', '#hud-coach', '#hud-unlock',
@@ -381,12 +522,12 @@ const MEASURE = ({ parts, inside, scope = '#menu', marks = [], told = [], contro
       if (by) crossings.push(`${a.name} x ${b.name}: ${by}`);
     }
   }
-  // The thumbs' two rectangles on a touch page. The controls themselves live there; every other part, and
-  // every mark, keeps out. A mark is measured by its ink: a round one (the tide's arc, which turns) as the
-  // circle it turns in, any other as the box of its pieces.
+  // The thumbs' two rectangles on a touch page. The controls themselves live there; every other part keeps
+  // out. On an upright page the buttons' begins at half the height, where the buttons begin there.
+  const upright = H > W;
   const areas = zones && touch ? [
     { name: 'the stick\'s area', x0: 0, y0: H * 0.5, x1: W * 0.3, y1: H },
-    { name: 'the buttons\' area', x0: W * 0.72, y0: H * 0.35, x1: W, y1: H },
+    { name: 'the buttons\' area', x0: W * 0.72, y0: H * (upright ? 0.5 : 0.35), x1: W, y1: H },
   ] : [];
   for (const area of areas) {
     for (const p of list) {
@@ -394,6 +535,34 @@ const MEASURE = ({ parts, inside, scope = '#menu', marks = [], told = [], contro
       const by = over(p, area);
       if (by) (p.told ? notes : crossings).push(`${p.name} in ${area.name}: ${by}`);
     }
+  }
+  // What the HUD keeps its marks out of (src/hud.js underThumb, the same numbers): the stick's rectangle, the
+  // buttons' (on a wide page from 31 % of the height, where the scope button begins), and on an upright page
+  // the foot of the screen, where the stick and the lower buttons stand side by side. A mark is measured by its
+  // ink: a round one (the tide's arc, which turns) as the circle it turns in, any other as the box of its pieces.
+  const keepOut = zones && touch ? [
+    { name: 'the stick\'s area', x0: 0, y0: H * 0.5, x1: W * 0.3, y1: H },
+    { name: 'the buttons\' area', x0: W * 0.72, y0: H * (upright ? 0.5 : 0.31), x1: W, y1: H },
+    ...(upright ? [{ name: 'the foot of the screen', x0: 0, y0: H * 0.73, x1: W, y1: H }] : []),
+  ] : [];
+  // ... and the stick and the buttons themselves, as they stand: a mark's ink may meet none of them.
+  const thumbed = [];
+  if (zones && touch) for (const el of document.querySelectorAll('#touch-root .tc-btn, #touch-root .tc-stick')) {
+    if (!shown(el)) continue;
+    const b = el.getBoundingClientRect();
+    if (b.width > 0 && b.height > 0) thumbed.push({ name: `.${String(el.className).trim().split(/\s+/).filter((c) => c !== 'tc-btn' && c !== 'tc-hold').join('.')}`, x0: b.left, y0: b.top, x1: b.right, y1: b.bottom, pause: el.classList.contains('tc-pause') });
+  }
+  // Every one of them but the pause button (in its corner over the play, where no thumb rests) stands inside
+  // the rectangles: the HUD draws no mark there, so none is drawn under a button or the stick wherever the
+  // marked thing stands.
+  const kept = (x, y) => keepOut.some((a) => x >= a.x0 - EPS && x <= a.x1 + EPS && y >= a.y0 - EPS && y <= a.y1 + EPS);
+  for (const c of thumbed) {
+    if (c.pause) continue;
+    let out = 0;
+    for (let i = 0; i <= 8; i++) for (let k = 0; k <= 8; k++) if (!kept(c.x0 + (c.x1 - c.x0) * i / 8, c.y0 + (c.y1 - c.y0) * k / 8)) out += 1;
+    if (out) crossings.push(`${c.name} stands outside what the HUD keeps its marks out of (${c.x0.toFixed(1)}..${c.x1.toFixed(1)} by ${c.y0.toFixed(1)}..${c.y1.toFixed(1)} px): a mark could be drawn under it`);
+  }
+  for (const area of [...keepOut, ...thumbed]) {
     for (const sel of marks) for (const el of document.querySelectorAll(sel)) {
       if (!shown(el) && !el.children.length) continue;
       if (getComputedStyle(el).display === 'none' || faint(el)) continue;
@@ -433,6 +602,20 @@ const MEASURE = ({ parts, inside, scope = '#menu', marks = [], told = [], contro
       // keeps out of. On a touch page they stand in a column left of the crosshair, or across an upright
       // screen, and there is no room to clear them at every size: a toast lies over the sign's corner.)
       if (p.control || !['#hud-slots', '#hud-ammo', '#hud-radar', '#hud-vitals', 'div.wave-plate', ...(touch ? [] : ['div.toast-body'])].includes(p.name)) continue;
+      const by = over(box, p);
+      if (by) crossings.push(`${name(el)} x ${p.name}: ${by}`);
+    }
+  }
+  // The loudspeaker's bracket on a touch page is a thumb's target (E-7): where it is up it is at least 44 px
+  // wide and high, and it lies on none of the parts that are read all the time, nor on the objective, nor on
+  // a control of the touch layer.
+  for (const el of touch && marks.includes('#cg-mark') ? document.querySelectorAll('#cg-mark') : []) {
+    if (getComputedStyle(el).display === 'none' || faint(el) || !el.children.length) continue;
+    const box = { x0: Infinity, y0: Infinity, x1: -Infinity, y1: -Infinity };
+    for (const c of el.children) { const b = c.getBoundingClientRect(); box.x0 = Math.min(box.x0, b.left); box.y0 = Math.min(box.y0, b.top); box.x1 = Math.max(box.x1, b.right); box.y1 = Math.max(box.y1, b.bottom); }
+    if (box.x1 - box.x0 < 44 - EPS || box.y1 - box.y0 < 44 - EPS) crossings.push(`${name(el)}: ${(box.x1 - box.x0).toFixed(1)} by ${(box.y1 - box.y0).toFixed(1)} px, under 44`);
+    for (const p of list) {
+      if (!p.control && !['#hud-slots', '#hud-ammo', '#hud-radar', '#hud-vitals', 'div.wave-plate'].includes(p.name)) continue;
       const by = over(box, p);
       if (by) crossings.push(`${name(el)} x ${p.name}: ${by}`);
     }
@@ -507,7 +690,63 @@ const MEASURE = ({ parts, inside, scope = '#menu', marks = [], told = [], contro
   }
   const col = document.querySelector('#menu-col');
   if (col && col.scrollHeight > col.clientHeight + 1) cuts.push(`the column scrolls: ${col.scrollHeight} px of content in ${col.clientHeight} px`);
-  return { parts: list.map((p) => ({ name: p.name, x: +p.x0.toFixed(1), y: +p.y0.toFixed(1), w: +(p.x1 - p.x0).toFixed(1), h: +(p.y1 - p.y0).toFixed(1) })), marks: markList, texts, crossings, cuts, notes };
+  // No separator dot at a line break. A dot is the character itself where it is shown, or the one the style
+  // sheet draws behind a separator's space (.sep; at the end of a line that space has no width and shows none).
+  // Its line is what can be read beside it in the box that sets the line (the nearest one above it that is not
+  // inline): a dot with nothing to read on its left begins a line, one with nothing on its right ends one.
+  const dots = [];
+  const DOT = '\u00b7';
+  const lineBox = (el) => { let e = el; while (e && e !== menu && ['inline', 'contents'].includes(getComputedStyle(e).display)) e = e.parentElement; return e || menu; };
+  const readable = new Map();          // a box -> the rectangle of every character in it that is shown and no space
+  const charsOf = (box) => {
+    if (readable.has(box)) return readable.get(box);
+    const out = [];
+    const w = document.createTreeWalker(box, NodeFilter.SHOW_TEXT);
+    const r = document.createRange();
+    for (let node = w.nextNode(); node; node = w.nextNode()) {
+      const text = node.nodeValue;
+      if (!text.trim() || !node.parentElement || !shown(node.parentElement) || faint(node.parentElement)) continue;
+      for (let i = 0; i < text.length; i++) {
+        if (!text[i].trim()) continue;
+        r.setStart(node, i); r.setEnd(node, i + 1);
+        const b = r.getBoundingClientRect();
+        if (b.width > 0 && b.height > 0) out.push({ c: text[i], l: b.left, r: b.right, t: b.top, b: b.bottom });
+      }
+    }
+    readable.set(box, out);
+    return out;
+  };
+  const judge = (dot, box) => {
+    if (getComputedStyle(box).writingMode.startsWith('vertical')) return;
+    let left = false; let right = false;
+    const mid = (dot.l + dot.r) / 2;
+    for (const c of charsOf(box)) {
+      if (c === dot) continue;
+      if (Math.min(c.b, dot.b) - Math.max(c.t, dot.t) < Math.min(c.b - c.t, dot.b - dot.t) / 2) continue;      // another line
+      if ((c.l + c.r) / 2 < mid) left = true; else right = true;
+    }
+    if (left && right) return;
+    const said = (box.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 28);
+    dots.push(`"${said}": a dot ${left ? 'ends a line' : right ? 'begins a line' : 'stands alone in a line'} (${name(box)})`);
+  };
+  const scopeEl = document.querySelector(scope);
+  if (scopeEl) {
+    const seenBoxes = new Set();
+    const w = document.createTreeWalker(scopeEl, NodeFilter.SHOW_TEXT);
+    for (let node = w.nextNode(); node; node = w.nextNode()) {
+      if (node.nodeValue.indexOf(DOT) < 0 || !node.parentElement) continue;
+      const box = lineBox(node.parentElement);
+      if (seenBoxes.has(box) || !shown(box) || faint(box) || !seenBox(box, box.getBoundingClientRect())) continue;
+      seenBoxes.add(box);
+      for (const c of charsOf(box)) if (c.c === DOT) judge(c, box);
+    }
+    for (const el of scopeEl.querySelectorAll('.sep')) {
+      const box = lineBox(el.parentElement);
+      if (!shown(box) || faint(box) || !seenBox(box, box.getBoundingClientRect())) continue;
+      for (const b of el.getClientRects()) if (b.width > 0.5 && b.height > 0) judge({ l: b.left, r: b.right, t: b.top, b: b.bottom }, box);
+    }
+  }
+  return { parts: list.map((p) => ({ name: p.name, x: +p.x0.toFixed(1), y: +p.y0.toFixed(1), w: +(p.x1 - p.x0).toFixed(1), h: +(p.y1 - p.y0).toFixed(1) })), marks: markList, texts, crossings, cuts, dots, notes };
 };
 
 export async function fitCase({ root, screen = 'title', width, height, touch, lang, shots = '', only = '' }) {
@@ -523,7 +762,7 @@ export async function fitCase({ root, screen = 'title', width, height, touch, la
     const tag = `${width}x${height}-${touch ? 'touch' : 'mouse'}-${lang}`;
     if (!def.states) {
       // A menu screen: one page, every form in turn. The case's result is the sum of its forms'.
-      const sum = { screen, width, height, touch, lang, parts: [], marks: [], texts: 0, crossings: [], cuts: [], notes: [], states: [], shot: '' };
+      const sum = { screen, width, height, touch, lang, parts: [], marks: [], texts: 0, crossings: [], cuts: [], dots: [], notes: [], states: [], shot: '' };
       for (const form of def.forms) {
         if (only && form.name !== only) continue;
         await g.page.evaluate(MENU_RESET);
@@ -537,6 +776,7 @@ export async function fitCase({ root, screen = 'title', width, height, touch, la
         if (m.parts.length > sum.parts.length) sum.parts = m.parts;
         for (const line of m.crossings) sum.crossings.push(`[${form.name}] ${line}`);
         for (const line of m.cuts) sum.cuts.push(`[${form.name}] ${line}`);
+        for (const line of m.dots) sum.dots.push(`[${form.name}] ${line}`);
       }
       sum.errors = realErrors(g.errors);
       return sum;
@@ -545,7 +785,7 @@ export async function fitCase({ root, screen = 'title', width, height, touch, la
     await g.page.evaluate(def.open);
     await g.page.waitForTimeout(700);
     await g.page.evaluate(PLAY_HOLD);
-    const sum = { screen, width, height, touch, lang, parts: [], marks: [], texts: 0, crossings: [], cuts: [], notes: [], states: [], shot: '' };
+    const sum = { screen, width, height, touch, lang, parts: [], marks: [], texts: 0, crossings: [], cuts: [], dots: [], notes: [], states: [], shot: '' };
     for (const state of def.states) {
       if (only && state.name !== only) continue;
       await g.page.evaluate(PLAY_SHOW, { state, touch });
@@ -560,7 +800,23 @@ export async function fitCase({ root, screen = 'title', width, height, touch, la
       if (m.parts.length > sum.parts.length) sum.parts = m.parts;
       for (const line of m.crossings) sum.crossings.push(`[${state.name}] ${line}`);
       for (const line of m.cuts) sum.cuts.push(`[${state.name}] ${line}`);
+      for (const line of m.dots) sum.dots.push(`[${state.name}] ${line}`);
       for (const line of m.notes) if (!sum.notes.includes(line)) sum.notes.push(line);
+      // A state that looks at the loudspeaker has its bracket up, not the sign at the edge.
+      if (state.bracket && !m.marks.some((k) => k.name === '#cg-mark')) sum.crossings.push(`[${state.name}] the loudspeaker's bracket is not up`);
+    }
+    // The bracket and the target (E-7), on a touch page, last: the run's own gate is started, and from three
+    // places with the crosshair in the bracket's middle and near each edge the bracket that is drawn is held
+    // against the square the gate part takes a shot in.
+    if (touch && def.bracket && !only) {
+      const started = await g.page.evaluate(def.bracket.open);
+      if (!started) sum.crossings.push('[bracket] the run\'s gate did not start');
+      for (const pose of started ? def.bracket.poses : []) {
+        await g.page.evaluate(def.bracket.pose, pose);
+        await g.page.waitForTimeout(120);
+        for (const line of await g.page.evaluate(def.bracket.read)) sum.crossings.push(`[bracket from ${pose.from}, ${pose.off}] ${line}`);
+        sum.brackets = (sum.brackets || 0) + 1;
+      }
     }
     sum.errors = realErrors(g.errors);
     return sum;
@@ -577,37 +833,44 @@ if (shots) fs.mkdirSync(shots, { recursive: true });
 const onlySize = arg('size', '');
 const onlyLang = arg('lang', '');
 const onlyState = arg('state', '');
-const cases = [];
-for (const lang of ['zh', 'en']) {
-  if (onlyLang && lang !== onlyLang) continue;
-  for (const size of SIZES) {
-    if (onlySize && `${size.width}x${size.height}` !== onlySize) continue;
-    cases.push({ ...size, lang });
-    if (both) cases.push({ ...size, touch: !size.touch, lang });
-  }
-}
 if (screen !== 'all' && !SCREENS[screen]) { console.error(`unknown screen "${screen}": ${Object.keys(SCREENS).join(', ')} or all`); process.exit(2); }
 const screens = screen === 'all' ? Object.keys(SCREENS) : [screen];
+/** The cases of a screen: the eight sizes (the title: and its two more), or the one size asked for. */
+function casesOf(name) {
+  const sizes = name === 'title' ? [...SIZES, ...TITLE_SIZES] : SIZES;
+  const asked = /^(\d+)x(\d+)$/.exec(onlySize);
+  const list = !onlySize ? sizes : sizes.some((size) => `${size.width}x${size.height}` === onlySize) ? sizes.filter((size) => `${size.width}x${size.height}` === onlySize)
+    : asked ? [{ width: Number(asked[1]), height: Number(asked[2]), touch: process.argv.includes('--touch') }] : [];
+  const cases = [];
+  for (const lang of ['zh', 'en']) {
+    if (onlyLang && lang !== onlyLang) continue;
+    for (const size of list) {
+      cases.push({ ...size, lang });
+      if (both) cases.push({ ...size, touch: !size.touch, lang });
+    }
+  }
+  return cases;
+}
 const results = [];
 let bad = 0;
 let total = 0;
 const told = new Set();
 for (const name of screens) {
-  for (const c of cases) {
+  for (const c of casesOf(name)) {
     const r = await fitCase({ root: arg('root', undefined), screen: name, shots, only: onlyState, ...c });
     results.push(r);
     total += 1;
-    const ok = r.crossings.length === 0 && r.cuts.length === 0 && r.errors.length === 0;
+    const ok = r.crossings.length === 0 && r.cuts.length === 0 && r.dots.length === 0 && r.errors.length === 0;
     if (!ok) bad += 1;
     console.log(`${name} ${String(r.width).padStart(4)} x ${String(r.height).padEnd(3)} ${r.touch ? 'touch' : 'mouse'} ${r.lang}: ${r.states.length} ${SCREENS[name].states ? 'states' : 'forms'}, ${r.parts.length} parts, ${r.texts} texts, ` +
-      `${r.crossings.length} crossings, ${r.cuts.length} cut texts${r.errors.length ? `, ${r.errors.length} page errors` : ''}`);
-    for (const line of [...r.crossings, ...r.cuts, ...r.errors.map((e) => e.split('\n')[0].slice(0, 200))]) console.log(`    ${line}`);
+      `${r.crossings.length} crossings, ${r.cuts.length} cut texts, ${r.dots.length} dots at a line break${r.brackets ? `, the bracket against its target from ${r.brackets} views` : ''}${r.errors.length ? `, ${r.errors.length} page errors` : ''}`);
+    for (const line of [...r.crossings, ...r.cuts, ...r.dots, ...r.errors.map((e) => e.split('\n')[0].slice(0, 200))]) console.log(`    ${line}`);
     for (const line of r.notes || []) told.add(`${r.width} x ${r.height}: ${line}`);
   }
 }
 if (told.size) console.log(`told, not judged (${told.size}):`);
 for (const line of told) console.log(`    ${line}`);
-console.log(`${total} cases, ${bad} with a crossing, a cut text or a page error`);
+console.log(`${total} cases, ${bad} with a crossing, a cut text, a dot at a line break or a page error`);
 const json = arg('json', '');
 if (json) fs.writeFileSync(json, JSON.stringify(results, null, 1));
 process.exit(bad ? 1 : 0);

@@ -4,13 +4,14 @@
 //
 //   take      a thing to take lies within 6 m, and       "Anything that glows: walk into it to take it"
 //             nothing has been taken yet
-//   box       a medicine box was taken                  "You carry one medicine box. Hold F to use it"
+//   box       a medicine box was taken                  "One medicine box at a time. Hold F to heal. If you go down, it gets you up"
 //   cap       health has stood at the cap for 3 s       "Health comes back only to 25. The rest takes medicine"
-//   sleeper   a sleeping infected is in view            "The ones standing still under a lamp are asleep. ..."
-//   saved     a checkpoint beyond the start was stored  "If you fall you start again here, with at least 60 health"
+//   sleeper   a sleeping infected stands near, in the   "The ones standing still under a lamp are asleep. ..."
+//             middle of the view, and nothing is awake
+//   saved     a checkpoint beyond the start was stored  "If you fall you start again here: at least 60 health, magazines full"
 //   gate      the gate's control box is in view,        "Once started it cannot be stopped: hold for 60 s"
 //             the gate not started
-//   speaker   the loudspeaker played a notice           "The loudspeaker calls them. Shoot it out: 15 s less"
+//   speaker   the loudspeaker played a notice           "The loudspeaker calls them. Shoot it and you hold out 15 s less"
 //
 // ('gate' was 'box-at-gate' in the preview: a save that holds the old id as taught has the new one.)
 // The words are in src/lang/campaign.js ('campaign.coach.…'); src/hud.js shows the line this part
@@ -24,8 +25,13 @@
 //     something else: a toast, the new-weapon plate or the first-run hint is up (ctx.hud.telling(),
 //     src/hud.js; where there is no HUD, in a test, nothing is).
 //   - A line that is no longer true where the player stands is not said (the box has been used, the
-//     sleeper is awake, the gate runs, the loudspeaker is out or nothing on the screen points at
-//     it, the thing to take is out of view): it waits on.
+//     sleeper is awake or no longer in the middle of the view, the gate runs, the loudspeaker is out
+//     or nothing on the screen points at it, the thing to take is out of view): it waits on.
+//   - `sleeper` is a sentence about a figure, and is said only while the screen shows that figure
+//     (owner's decision E-8): a sleeping infected within `sleeper` metres, the middle of its body
+//     inside the middle `sleeperShare` of the view from side to side and from top to bottom, no
+//     wall between, and nothing that is awake within `sleeperCalm` metres of the player: said
+//     with an awake one coming, "the ones standing still" was read of the one that ran.
 //   - A line that has waited `drop` seconds since its occasion was last there is dropped, untold: it
 //     will have its occasion again.
 //   - A line that came up is taught: the save's `taught` list keeps its id (src/campaign/save.js),
@@ -102,13 +108,49 @@ export function capSeconds(held, dt, s) {
   return there ? held + dt : 0;
 }
 
-/** `sleeper`: one of `zombies` ({alive, dormant, pos: {x, z}}) sleeps in view within `within` metres. */
-export function sleeperInView(eye, zombies, within, half, sees) {
+/**
+ * `sleeper`: how far the nearest of `zombies` ({alive, dormant, pos: {x, z}, height}) stands that
+ * sleeps where the sentence can be read off it, or -1 when none does: no farther than `within`
+ * metres from `eye` {x, y, z, yaw, pitch}, the middle of its body inside the middle `share` of the
+ * view both ways (`view` {tanX, tanY}: the tangents of half the view's angle from side to side and
+ * from top to bottom; share 0.5 is the middle half), and seen (sees(ax, az, bx, bz) of
+ * src/campaign/sight.js: no wall between; left out, nothing is in the way).
+ */
+export function sleeperShown(eye, zombies, within, share, view, sees) {
+  // The view looks along (-sin yaw cos pitch, sin pitch, -cos yaw cos pitch) (src/player.js); its
+  // right hand is (cos yaw, 0, -sin yaw), and up is what stands on both.
+  const sy = Math.sin(eye.yaw);
+  const cy = Math.cos(eye.yaw);
+  const sp = Math.sin(eye.pitch || 0);
+  const cp = Math.cos(eye.pitch || 0);
+  let nearest = -1;
   for (let i = 0; i < zombies.length; i++) {
     const z = zombies[i];
-    if (z.alive && z.dormant && inView(eye, z.pos.x, z.pos.z, within, half, sees)) return true;
+    if (!z.alive || !z.dormant) continue;
+    const dx = z.pos.x - eye.x;
+    const dz = z.pos.z - eye.z;
+    const d = Math.hypot(dx, dz);
+    if (d > within || (nearest >= 0 && d >= nearest)) continue;
+    const dy = (z.height > 0 ? z.height / 2 : 0) - eye.y;
+    const ahead = -sy * cp * dx + sp * dy - cy * cp * dz;
+    if (ahead <= 1e-6) continue;
+    const across = cy * dx - sy * dz;
+    const up = sy * sp * dx + cp * dy + cy * sp * dz;
+    if (Math.abs(across) > ahead * view.tanX * share || Math.abs(up) > ahead * view.tanY * share) continue;
+    if (sees && !sees(z.pos.x, z.pos.z, eye.x, eye.z)) continue;
+    nearest = d;
   }
-  return false;
+  return nearest;
+}
+
+/**
+ * `sleeper`, the moment: the line speaks of the ones that do not move, so it is not said while the
+ * road sends the others at the player. `state` is the director's (src/campaign/pacing.js): false in
+ * a tide, from its warning on, and while the gate is held; true in every other state and where
+ * there is no director to ask.
+ */
+export function roadCalm(state) {
+  return state !== 'tide' && state !== 'hold';
 }
 
 /** `gate`: the control box at `at` [x, z] is in view within `within` metres and nobody has started the gate. */
@@ -228,7 +270,9 @@ export function createCoach(ctx, host) {
   let noticed = false;            // a notice was played since the last step
   let saved = false;              // a checkpoint beyond the start was stored since the last step
   let floor = 0;                  // the least health a start at the stored checkpoint gives, as that checkpoint's part said it
-  const eye = { x: 0, z: 0, yaw: 0 };
+  let sleeperAt = -1;             // metres to the sleeper the screen shows (sleeperShown), -1 while it shows none
+  const eye = { x: 0, y: 0, z: 0, yaw: 0, pitch: 0 };
+  const view = { tanX: 0, tanY: 0 };
   const there = {};
 
   /** Line `id` needs saying no more, on this save and in this page. */
@@ -240,7 +284,9 @@ export function createCoach(ctx, host) {
 
   const turns = createCoachTurns(C, (id) => known.has(id), (id) => {
     keep(id);
-    events.emit('campaign:coach', { id, args: argsOf(id) });
+    // The sleeper's line says how far the figure it was said of stood: the harness counts it.
+    if (id === 'sleeper') events.emit('campaign:coach', { id, args: argsOf(id), metres: Math.round(sleeperAt * 10) / 10 });
+    else events.emit('campaign:coach', { id, args: argsOf(id) });
   });
 
   /**
@@ -265,10 +311,17 @@ export function createCoach(ctx, host) {
 
   /** Half of what the view takes in from side to side, less a margin: what is at its very edge is not yet seen. */
   function halfView() {
+    return Math.atan(readView().tanX) * C.viewShare;
+  }
+
+  /** The view's two half angles as tangents, from the camera of the page (a scope narrows both). */
+  function readView() {
     const cam = ctx.camera;
     const fov = ((cam && cam.fov) || ctx.config.player.fov) * Math.PI / 360;
     const aspect = (cam && cam.aspect) || 16 / 9;
-    return Math.atan(Math.tan(fov) * aspect) * C.viewShare;
+    view.tanY = Math.tan(fov);
+    view.tanX = view.tanY * aspect;
+    return view;
   }
 
   function build(chapter) {
@@ -287,6 +340,7 @@ export function createCoach(ctx, host) {
     noticed = false;
     saved = false;
     floor = 0;
+    sleeperAt = -1;
   }
 
   events.on('campaign:take', (e) => { if (host.playing) { tookAny = true; if (boxTaken(e)) took = true; } });
@@ -339,8 +393,10 @@ export function createCoach(ctx, host) {
     const down = !!(s && s.down);
     const zombies = ctx.zombies ? ctx.zombies.list : [];
     eye.x = player.pos.x;
+    eye.y = (player.pos.y || 0) + ctx.config.player.eyeHeight;
     eye.z = player.pos.z;
     eye.yaw = player.yaw;
+    eye.pitch = player.pitch || 0;
     held = capSeconds(held, dt, { health: player.health, regenCap: player.regenCap, maxHealth: player.maxHealth, down, alive: player.alive });
     // Only what a line that is still open needs is looked for: a save that was taught everything costs nothing.
     // Taken before it was told: learned by doing, kept as taught, never said (no 'campaign:coach').
@@ -349,7 +405,12 @@ export function createCoach(ctx, host) {
     there.take = turns.open('take') && thingNear(eye, lying(), C.take, sees);
     there.box = took;
     there.cap = turns.open('cap') && held >= C.cap;
-    there.sleeper = turns.open('sleeper') && sleeperInView(eye, zombies, C.sleeper, halfView(), sees);
+    // A sleeper the screen shows, with nothing awake near enough to be taken for it (E-8), and
+    // not in a tide or the gate's hold: a walk met the line with a tide three seconds away.
+    const road = host.part('road');
+    sleeperAt = turns.open('sleeper') && roadCalm(road && road.director ? road.director.state : null) && !fightNear(eye.x, eye.z, zombies, C.sleeperCalm)
+      ? sleeperShown(eye, zombies, C.sleeper, C.sleeperShare, readView(), sees) : -1;
+    there.sleeper = sleeperAt >= 0;
     there.saved = saved;
     there.gate = turns.open('gate') && !!gate && gateBoxInView(eye, gateState(), gate.at, C.gateBox, halfView(), sees);
     there.speaker = noticeHeard(noticed, speakerAlive());

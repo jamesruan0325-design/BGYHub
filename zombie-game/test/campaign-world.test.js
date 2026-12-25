@@ -106,7 +106,7 @@ test('level world: its colliders are the compiled level\'s own records, and its 
   world.colliders.forEach((c, i) => assert.equal(c, level.colliders[i], `collider ${i} is the level's record itself`));
   assert.notEqual(world.colliders, level.colliders, 'a list of its own: the drums add theirs without the path grid seeing them');
   assert.deepEqual(world.bounds, level.bounds);
-  assert.deepEqual(world.playerStart, { x: 0, z: 13, yaw: 0 });
+  assert.deepEqual(world.playerStart, { x: 0, z: 13, yaw: -Math.PI / 4 });
   assert.deepEqual(world.crateSpots, []);
   assert.deepEqual(world.barrelSpots, level.spots.drum.map((p) => ({ x: p.x, z: p.z })));
   assert.equal(world.barrelSpots.length, 5);
@@ -560,12 +560,25 @@ function wordsOf(calls) {
 }
 const HAN = /[\u3400-\u9fff]/;
 
-test('signs: the Chinese page is painted call for call as the preview painted it, whatever the page was before', () => {
+test('signs: the Chinese page is painted call for call as the preview painted it, but for the colour of two crosses, whatever the page was before', () => {
   // The digest of every canvas call of the whole atlas, taken from the tree of the preview
   // (commit b75bf60, src/campaign/signs.js) with this same recorder: 2 996 calls and sets.
   const PREVIEW = { entries: 2996, sha256: '7886be711a7f01f0e9ae31b447c242c98cdbff97c843617ef43dba6b96f80a66' };
-  const digest = (log) => createHash('sha256').update(JSON.stringify(log)).digest('hex');
+  // The cross of the clinic's board and of the medicine box's lid is the green of the box that is carried, where
+  // the preview painted a red cross on white (the reserved emblem of a real organisation): two bars each, and
+  // nothing else of the atlas has that green. With the preview's red in those four places the digest is the preview's.
+  const GREEN = '#1faa55';
+  const isCross = (e) => e[0] === 'set' && e[1] === 'fillStyle' && e[2] === GREEN;
+  const digest = (log) => createHash('sha256').update(JSON.stringify(log.map((e) => (isCross(e) ? ['set', 'fillStyle', '#c0281f'] : e)))).digest('hex');
   const zh = paintedIn('zh');
+  assert.deepEqual(Object.keys(zh.byRegion).filter((name) => zh.byRegion[name].some(isCross)).sort(), ['clinic', 'cross']);
+  assert.deepEqual([zh.byRegion.clinic.filter(isCross).length, zh.byRegion.cross.filter(isCross).length, zh.log.filter(isCross).length], [2, 2, 4]);
+  for (const name of ['clinic', 'cross']) {
+    const calls = zh.byRegion[name];
+    const bars = calls.filter((e, i) => e[0] === 'call' && e[1] === 'fillRect' && i > 0 && isCross(calls[i - 1]));
+    assert.equal(bars.length, 2, `${name}: each green is the colour of one bar of the cross`);
+  }
+  assert.ok(!zh.byRegion.clinic.slice(0, 8).some((e) => e[0] === 'set' && e[1] === 'fillStyle' && e[2] === '#c0281f'), 'no red bar is painted on the clinic\'s white before its name');
   assert.deepEqual({ entries: zh.log.length, sha256: digest(zh.log) }, PREVIEW);
   assert.equal(digest(paintedIn(undefined).log), PREVIEW.sha256, 'no language given: the Chinese page');
   assert.equal(digest(paintedIn('fr').log), PREVIEW.sha256, 'a language there is no page for: the Chinese page');
@@ -652,6 +665,11 @@ test('signs: the arena\'s four regions are painted in English and put back exact
   assert.deepEqual(kept.map((k) => [k.x, k.y, ...k.pixels.rect.slice(2)]), ARENA_WORDS.map((id) => SIGN[id]));
   assert.deepEqual(ARENA_WORDS, SIGN_WORDS.filter((x) => x.atlas === 'arena').map((x) => x.id));
   for (const sign of SIGN_WORDS.filter((x) => x.atlas === 'arena')) assert.ok(said.includes(sign.en), `${sign.id} says "${sign.en}"`);
+  // Two English lines as the originality check left them: the sprayed line is nobody else's door writing, and the
+  // scale is the market's public one.
+  const english = (id) => SIGN_WORDS.find((x) => x.id === id).en;
+  assert.equal(english('keepShut'), 'KEEP IT SHUT · THEY ARE OUTSIDE');
+  assert.equal(english('scale'), 'PUBLIC SCALE');
   assert.ok(said.every((str) => !HAN.test(str)));
   putBack(g, kept);
   assert.deepEqual(calls, ARENA_WORDS.map((id) => ['put', SIGN[id], SIGN[id][0], SIGN[id][1]]), 'each region has its own pixels back, where they were');

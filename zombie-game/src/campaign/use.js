@@ -15,7 +15,10 @@
 //   by the control  the ring fills while the use control is held
 //   by standing     the ring begins when the ground speed has been under still.speed (0.5 m/s) for
 //                   still.delay (0.4 s), and fills until the player has moved still.leave (1.0 m)
-//                   from where they stood when it began. Aiming and firing are not asked about
+//                   from where they stood when it began. Aiming and firing are not asked about.
+//                   A thing says in every step whether standing works it (`still`): the first
+//                   shutter's chain does not while a thing of its room lies untaken
+//                   (src/campaign/doors.js), so that nobody raises it by reading the screen
 //   one ring        the two ways fill the same ring: letting go of the control while standing
 //                   still, or pressing it during a ring begun by standing, empties nothing
 //   broken          a ring that nothing fills in a step is empty again; so is every ring after a
@@ -142,6 +145,7 @@ const out = { thing: null, by: null, progress: 0, done: null };
  * @returns the part {name: 'use', enter, leave, step, snapshot} and, for the other parts:
  *   offer(thing)   make a thing known, once, at any time before the run that needs it. A thing is
  *     {id, kind (one of USE_ORDER), x, z, time, still, verb, on(), blocked?(), work?(progress, by), done()}:
+ *       still     standing beside it works it; read in every step, so a thing may answer with a getter
  *       verb      the key of the words on the prompt ('campaign.use.…', src/lang/campaign.js)
  *       on()      true while the thing can be in reach at all (a chain of a door that is still to
  *                 be worked); asked every step of a run
@@ -151,8 +155,9 @@ const out = { thing: null, by: null, progress: 0, done: null };
  *       done()    its time is up: do it. Called once for every full ring
  *   Snapshot `use`: {id, kind, verb, time, still, blocked, refused, by, progress, speed}
  *   (blocked: the key of the string that says why the thing refuses, refused: its short name, as
- *   'outside' or 'doorway' at the last shutter; both null when it does not refuse): the thing in
- *   reach (id null when none) and how the ring stands.
+ *   'outside' or 'doorway' at the last shutter and 'gear' at the first while the room's gun lies
+ *   untaken; both null when it does not refuse): the thing in reach (id null when none) and how
+ *   the ring stands.
  */
 export function createUse(ctx, host) {
   const rules = CONFIG.campaign.rules;
@@ -163,7 +168,7 @@ export function createUse(ctx, host) {
   const records = new Map();      // thing -> its plain record, kept so that a step allocates nothing
   const ring = createRing();
   const me = { x: 0, z: 0, speed: 0, use: false };
-  const shown = { id: null, blocked: null };      // what the last 'campaign:use' said
+  const shown = { id: null, blocked: null, still: false };      // what the last 'campaign:use' said
   const state = { id: null, kind: null, verb: null, time: 0, still: false, blocked: null, refused: null, by: null, progress: 0, speed: 0 };
   /** The short name of a refusal: the last word of its key ('campaign.use.outside' is 'outside'), or null. */
   const refusal = (key) => (typeof key === 'string' && key ? key.slice(key.lastIndexOf('.') + 1) : null);
@@ -189,9 +194,11 @@ export function createUse(ctx, host) {
 
   /** What is in reach, for the prompt: said when it changes, and kept for the snapshot. */
   function show(thing, blocked) {
-    if ((thing ? thing.id : null) !== shown.id || blocked !== shown.blocked) {
+    const still = thing ? !!thing.still : false;
+    if ((thing ? thing.id : null) !== shown.id || blocked !== shown.blocked || still !== shown.still) {
       shown.id = thing ? thing.id : null;
       shown.blocked = blocked;
+      shown.still = still;
       events.emit('campaign:use', thing
         ? { id: thing.id, kind: thing.kind, verb: thing.verb || null, time: thing.time, still: !!thing.still, blocked, refused: refusal(blocked) }
         : { id: null, kind: null, verb: null, time: 0, still: false, blocked: null, refused: null });
@@ -210,6 +217,7 @@ export function createUse(ctx, host) {
     working = null;
     shown.id = null;
     shown.blocked = null;
+    shown.still = false;
     state.id = null; state.kind = null; state.verb = null; state.time = 0; state.still = false;
     state.blocked = null; state.refused = null; state.by = null; state.progress = 0; state.speed = 0;
   }
@@ -254,6 +262,7 @@ export function createUse(ctx, host) {
         record.x = thing.x;
         record.z = thing.z;
         record.time = thing.time;
+        record.still = !!thing.still;
         record.blocked = null;
         now.push(record);
       }

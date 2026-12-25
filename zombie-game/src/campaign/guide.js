@@ -1,13 +1,14 @@
 // A part of a campaign run (src/campaign/index.js): what the player is to do next, and which
 // way that lies. The play HUD's objective line shows it (src/hud.js); nothing is drawn here.
 //
-// The goal is decided by one pure function, goalOf(facts), from four things: the doors (is the
+// The goal is decided by one pure function, goalOf(facts), from five things: the doors (is the
 // first shutter up, is the last one still up, has it come down), the zone the survivor stands
-// in, the gate's event, and the survivor (beyond the gate, dead). Its rows, in the order they
-// are tried:
+// in, the gate's event, the survivor (beyond the gate, dead), and what still lies on the tables
+// of the room the run begins in. Its rows, in the order they are tried:
 //
 //   none    the last shutter is down, or the survivor is dead: nothing is left to do
-//   raise   behind the first shutter                          "Raise the shutter"
+//   gear    behind the first shutter, things on the tables    "Take what is on the tables"
+//   raise   behind the first shutter, the tables empty        "Raise the shutter"
 //   hold    the gate's hold, before the opening counts        "Hold · Gate 1/4 · 0:44"
 //   pass    the hold, from the step at which passing ends it  "Get through the gate · 0:29"
 //   close   in the last shelter with its shutter up           "Pull the shutter down"
@@ -44,7 +45,11 @@
 //            the hand must go (the chain's standing place, the control box); id: the id the use
 //            part knows the thing by (its prompt carries it); mark {x, y, z}: the point of the
 //            thing itself that a mark on the screen stands on (the chain's loop beside the
-//            shutter, the box's button)
+//            shutter, the box's button). For 'gear' the thing is the first of what is left on
+//            the tables, as the items part lists it (its snapshot's `gear.left`: the gun first,
+//            then the nearest to the start): x, z where it lies, id the items part's id of it,
+//            and the mark `markThing` metres over what it lies on. When it is taken the next of
+//            the list is the thing; when the list is empty the goal is the chain's.
 //
 // The part creates no three.js object and takes no random draw.
 import { CONFIG } from '../config.js';
@@ -52,6 +57,7 @@ import { CONFIG } from '../config.js';
 /** The rows of the objective line: the key of each in src/lang/campaign.js. */
 export const GOALS = {
   none: null,
+  gear: 'campaign.goal.gear',
   raise: 'campaign.goal.raise',
   go: 'campaign.goal.go',
   start: 'campaign.goal.start',
@@ -64,21 +70,22 @@ export const GOALS = {
 /**
  * What the player is to do next.
  * @param {{
- *   opened: boolean, lastUp: boolean, closed: boolean,
+ *   opened: boolean, gear: boolean, lastUp: boolean, closed: boolean,
  *   atGate: boolean, inEnd: boolean,
  *   gate: 'none'|'idle'|'running'|'over', hold: boolean, passable: boolean,
  *   beyond: boolean, dead: boolean,
  * }} facts
  *   The doors: `opened`, the first shutter is up or the run began beyond it; `lastUp`, the last
- *   shutter stands open; `closed`, it has come down. The zone: `atGate`, the survivor is in the
+ *   shutter stands open; `closed`, it has come down. `gear`: something still lies on the tables
+ *   of the room behind the first shutter (owner's decision E-5). The zone: `atGate`, the survivor is in the
  *   zone the gate's control box stands in; `inEnd`, in the shelter the way ends in. The gate:
  *   its clock's state ('none' in a chapter without one), `hold` while the hold is on, `passable`
  *   from the step at which passing ends the hold. The survivor: `beyond` the gate; `dead`.
- * @returns {'none'|'raise'|'go'|'start'|'hold'|'pass'|'end'|'close'} a key of GOALS
+ * @returns {'none'|'gear'|'raise'|'go'|'start'|'hold'|'pass'|'end'|'close'} a key of GOALS
  */
 export function goalOf(facts) {
   if (facts.dead || facts.closed) return 'none';
-  if (!facts.opened) return 'raise';
+  if (!facts.opened) return facts.gear ? 'gear' : 'raise';
   if (facts.hold) return facts.passable ? 'pass' : 'hold';
   if (facts.inEnd && facts.lastUp) return 'close';
   // A gate whose clock runs without a hold has been passed: its leaves only finish their way.
@@ -116,7 +123,7 @@ export function yawAlong(dx, dz) {
 
 /**
  * @param {object} ctx   the shared context (events, player)
- * @param {object} host  the frame of the run; the parts 'doors', 'gate' and 'survivor' are asked
+ * @param {object} host  the frame of the run; the parts 'doors', 'gate', 'survivor' and 'items' are asked
  * @returns the part {name: 'guide', build, enter, leave, step, snapshot}
  */
 export function createGuide(ctx, host) {
@@ -132,10 +139,12 @@ export function createGuide(ctx, host) {
   let toldGoal = 'none';
   let toldPlace = null;
   const facts = {
-    opened: false, lastUp: false, closed: false, atGate: false, inEnd: false,
+    opened: false, gear: false, lastUp: false, closed: false, atGate: false, inEnd: false,
     gate: 'none', hold: false, passable: false, beyond: false, dead: false,
   };
   const dir = { x: 0, z: 0 };         // scratch of the route field's answer
+  // The thing of the goal 'gear': the first of what is left on the tables, read anew each step.
+  const gearThing = { x: 0, z: 0, id: null, mark: { x: 0, y: 0, z: 0 } };
 
   function build(chapter) {
     const level = chapter.level;
@@ -170,6 +179,24 @@ export function createGuide(ctx, host) {
     // The doors' own rule (src/campaign/doors.js): the road is open when the first shutter is
     // up, when the run began beyond it, and in a chapter that has none.
     facts.opened = !now.first || now.first.door.step > 0 || zone !== now.startZone;
+    // What lies on the tables is asked only while the shutter is down: the items part lists it as `gear`
+    // (null in a chapter that has no such room), the gun first.
+    facts.gear = false;
+    if (!facts.opened) {
+      const items = host.part('items');
+      const gear = items ? items.snapshot().gear : null;
+      if (gear && gear.left.length > 0) {
+        const next = gear.left[0];
+        const lies = items.lying.find((t) => t.id === next.id);
+        facts.gear = true;
+        gearThing.x = next.x;
+        gearThing.z = next.z;
+        gearThing.id = next.id;
+        gearThing.mark.x = next.x;
+        gearThing.mark.y = (lies ? lies.y : 0) + H.markThing;
+        gearThing.mark.z = next.z;
+      }
+    }
     facts.lastUp = !!now.last && now.last.door.step > 0;
     facts.closed = !!now.last && now.last.door.step === 0;
     facts.atGate = now.gateZone !== null && zone === now.gateZone;
@@ -227,6 +254,7 @@ export function createGuide(ctx, host) {
 
   /** The goal's own thing: where the hand must go. */
   function thingOf(id) {
+    if (id === 'gear') return gearThing;
     if (id === 'raise') return now.first ? now.first.thing : null;
     if (id === 'close') return now.last ? now.last.thing : null;
     if (id === 'start') return now.box;
@@ -264,7 +292,7 @@ export function createGuide(ctx, host) {
       id, key: keyOf(id), args,
       place: place ? { id: place.id, zh: place.zh, en: place.en } : null,
       metres, bearing, way,
-      target: thing ? { x: thing.x, z: thing.z, id: thing.id, mark: thing.mark } : null,
+      target: thing ? { x: thing.x, z: thing.z, id: thing.id, mark: { x: thing.mark.x, y: thing.mark.y, z: thing.mark.z } } : null,
     };
   }
 

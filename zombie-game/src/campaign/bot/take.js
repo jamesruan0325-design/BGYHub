@@ -4,6 +4,9 @@
 // no room for, and nothing while there is somebody to fight (the fight habit is tried first).
 // What it has seen once it remembers: the box at the other end of the table is not forgotten
 // while it picks up the gun. On the ground it crawls for a medicine box and for nothing else.
+// The things of the chapter's first room it need not see: the first objective names them and its
+// mark stands on each in turn (the items part's `gear`, src/campaign/guide.js), and a person who
+// follows the mark finds them whichever way the first view looks.
 //
 // Taking itself is the game's: whoever walks over a thing takes it (src/campaign/items.js),
 // which is all the idle bot ever does.
@@ -51,6 +54,8 @@ export function createTake(ctx, me) {
     const cosView = Math.cos(VIEW_HALF_ANGLE);
     let best = null;
     let bestD = Infinity;
+    // What the first objective tells of (null beyond the first room, or where a chapter marks nothing).
+    const told = items.gear ? items.gear.left : null;
     for (const thing of items.lying) {
       if (left.has(thing.id)) continue;
       if (p.downed && thing.kind !== 'box') continue;
@@ -59,8 +64,12 @@ export function createTake(ctx, me) {
       const d = Math.hypot(dx, dz);
       if (d > NOTICE) continue;
       if (!known.has(thing.id)) {
-        if (d > CLOSE_BY && (dx * fx + dz * fz) / d < cosView) continue;
-        if (!sees(thing)) continue;
+        let marked = false;
+        if (told) for (let i = 0; i < told.length; i++) if (told[i].id === thing.id) { marked = true; break; }
+        if (!marked) {
+          if (d > CLOSE_BY && (dx * fx + dz * fz) / d < cosView) continue;
+          if (!sees(thing)) continue;
+        }
         known.add(thing.id);
       }
       if (d >= bestD || !items.roomFor(thing)) continue;
