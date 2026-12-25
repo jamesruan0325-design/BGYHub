@@ -30,12 +30,28 @@
 // tide reach the player, how soon, and how it ends) and the variety row of design 8.5 (the start
 // guns, the overlap of the Stander sets, the spread of each tide's start along the way).
 //
+// The director's two rules beside the states have rows of their own (firstTides and passed below):
+// no tide in the first steps (no first tide warned before tide.firstAfter, the dwell rule's
+// breaks counted apart; 0, always), where and when the first tide was warned (mean and standard
+// deviation), and the Dreads that passed without a tide, with where they fell: before a run's
+// first tide, between two tides, or after its last (only one between two tides lengthens a gap
+// between tide starts). The first is judged against the numbers
+// the runs were held to; when an experiment (--set) changed them, a second line counts the same
+// against the game's own. The tides of which nobody came within 3 m of the player are marked when
+// they are more than one in five.
+//
+// "Not a clock" is the coefficient of variation of the gaps between tide starts, pooled over the
+// runs, and it comes with its standard error: the spread of the same number over 2 000 tables
+// drawn again from the runs at hand (gapsVariation below), because two gaps of one run are not
+// two independent values.
+//
 // A run's time, in every row and band, is the chapter's clock at its end (snapshot().clock; owner's
 // decision B-18): it stands at 0 until the first shutter is up.
 // A run that the player does not survive is a failed run: "completes" here is "completes without
 // a retry", which with --retries is "arrived at the first try".
 // Exit code 0 when every run kept the things that hold always: nothing was created in view, the
-// page logged no error, and, with the phone player, no touch went beyond a thumb's limits.
+// page logged no error, no first tide was warned before the wait it was held to was over (but by
+// the dwell rule), and, with the phone player, no touch went beyond a thumb's limits.
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -47,7 +63,9 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 
 // The limits a run is read against (CONFIG.campaign and design 8.3; the harness reports, this
 // table marks what is over).
-export const LIMITS = { drawCalls: 48, triangles: 78000, fieldMeanMs: 0.40, alive: 24 };
+// firstAfter: the game's own wait of the first tide (CONFIG.campaign.director.tide.firstAfter; a
+// test holds the two together). unmet: per cent of tides of which nobody came within 3 m.
+export const LIMITS = { drawCalls: 48, triangles: 78000, fieldMeanMs: 0.40, alive: 24, firstAfter: { metres: 45, clock: 40 }, unmet: 20 };
 
 /** "1-3,7" -> [1, 2, 3, 7] */
 export function seedList(text) {
@@ -90,6 +108,58 @@ export function variation(values) {
   if (values.length < 2) return null;
   const m = mean(values);
   return m.mean > 0 ? m.sd / m.mean : null;
+}
+
+/**
+ * The coefficient of variation of the gaps between tide starts, pooled over a list of rows, with
+ * its standard error. Two gaps of one run are not two independent draws (a run that is slow is
+ * slow twice), so the error is not the books' formula for a sample: it is the spread of the same
+ * number over `draws` tables made by drawing the runs again, with replacement, from the runs at
+ * hand. The draws follow a small generator of their own from a fixed seed, so a table reads the
+ * same every time it is made. `se` is null with fewer than two gaps.
+ */
+export function gapsVariation(rows, draws = 2000, seed = 20261) {
+  const gaps = rows.flatMap((r) => r.gaps || []);
+  const out = { n: gaps.length, cv: variation(gaps), mean: gaps.length ? mean(gaps).mean : null, se: null };
+  if (out.cv === null) return out;
+  let a = seed >>> 0;
+  const next = () => {
+    a = (a + 0x6D2B79F5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+  const found = [];
+  for (let i = 0; i < draws; i++) {
+    const again = [];
+    for (let k = 0; k < rows.length; k++) for (const g of rows[Math.floor(next() * rows.length)].gaps || []) again.push(g);
+    const v = variation(again);
+    if (v !== null) found.push(v);
+  }
+  out.se = found.length > 1 ? mean(found).sd : null;
+  return out;
+}
+
+const known = (v) => (v === undefined ? null : v);
+
+/**
+ * Where a run's passed Dreads fell: before its first tide (they move where and when the first
+ * tide begins), between two tides (the only ones that lengthen a gap between tide starts), or
+ * after its last tide (the gate or the end came before another tide could). Read from the run's
+ * events; null for a run that tells no state changes.
+ */
+export function passPlaces(res) {
+  const events = res.events;
+  if (!Array.isArray(events)) return null;
+  const tides = events.filter((e) => e[1] === 'campaign:tide').map((e) => e[0]);
+  const where = { before: 0, between: 0, after: 0 };
+  for (const e of events) {
+    if (e[1] !== 'campaign:state' || !e[2] || e[2].why !== 'pass') continue;
+    if (!tides.length || e[0] < tides[0]) where.before += 1;
+    else if (e[0] > tides[tides.length - 1]) where.after += 1;
+    else where.between += 1;
+  }
+  return where;
 }
 
 /** One run's row of the table, from the JSON of tools/campaign-sim.mjs. */
@@ -137,7 +207,16 @@ export function rowOf(res) {
     // failed try ended.
     tries: res.tries || 1, retries: res.retries || 0,
     ownRetries: e.checkpoint && Number.isFinite(e.checkpoint.retries) ? e.checkpoint.retries : null,
-    attempts: (res.attempts || []).map((a) => ({ metres: a.metres, zone: a.zone, clock: a.clock, state: a.death ? a.death.state : null, down: a.death && a.death.down ? { zone: a.death.down.zone, metres: a.death.down.metres } : null, from: a.again ? a.again.metres : null })),
+    attempts: (res.attempts || []).map((a) => ({
+      metres: a.metres, zone: a.zone, clock: a.clock, state: a.death ? a.death.state : null, down: a.death && a.death.down ? { zone: a.death.down.zone, metres: a.death.down.metres } : null, from: a.again ? a.again.metres : null,
+      passes: known(a.passes), firstTide: a.firstTide || null, breaks: known(a.breaks), held: known(a.held),
+    })),
+    // The director's two rules in the run's last try: Dreads that passed, the first tide's
+    // warning {clock, metres}, whether the dwell rule broke its wait, whether the try was held to
+    // the wait at all (null: a page from before the rules); and the rules' numbers as the page ran them.
+    passes: known(d.passes), firstTide: d.firstTide || null, breaks: known(d.breaks), held: known(d.held),
+    passWhere: passPlaces(res),
+    rules: (res.start && res.start.rules) || null,
     // Every tide with what became of its own creatures (tideRows of the harness), where each
     // began, and what the run drew at its start.
     tideRows: res.tides || [], tideMetres: d.tides.map((t) => t.metres),
@@ -181,6 +260,63 @@ export function tideBands(rows) {
     ends,
     unended: rate(tides.filter((t) => t.end === 'time' || t.end === null || t.end === undefined).length, n),
   };
+}
+
+/**
+ * No tide in the first steps (owner's decision D-7 a), over every try of a list of runs: the
+ * failed tries of a run with retries and its last one. A try is counted when it was held to the
+ * wait (it began in the first shelter) and had a first tide.
+ *
+ *   tries     tries the rule held, with or without a tide
+ *   n         of them, those with a first tide
+ *   early     first tides warned before the wait was over and not by the dwell rule: 0, always
+ *   breaks    first tides warned before it was over because the squad gained no ground (the dwell
+ *             rule, the one thing that may break the wait): counted apart
+ *   clock, metres   mean and standard deviation of where and when the first tide was warned
+ *   free      tries that were not held (from a checkpoint beyond the start)
+ *   unknown   tries of a page that does not tell (from before the rule)
+ *   against   the wait the tries were judged by: `against` when given, else each run's own
+ *             numbers (start.rules of its JSON), else the game's (LIMITS.firstAfter); `mixed`
+ *             says the runs did not all have the same
+ */
+export function firstTides(rows, against = null) {
+  const out = { tries: 0, n: 0, early: 0, breaks: 0, free: 0, unknown: 0, clocks: [], metres: [], against: null, mixed: false, list: [] };
+  for (const r of rows) {
+    const F = against || (r.rules && r.rules.firstAfter) || LIMITS.firstAfter;
+    if (out.against && (out.against.metres !== F.metres || out.against.clock !== F.clock)) out.mixed = true;
+    out.against = out.against || { metres: F.metres, clock: F.clock };
+    for (const t of [...(r.attempts || []), r]) {
+      if (t.held === null || t.held === undefined) { out.unknown += 1; continue; }
+      if (!t.held) { out.free += 1; continue; }
+      out.tries += 1;
+      if (!t.firstTide) continue;
+      out.n += 1;
+      out.clocks.push(t.firstTide.clock);
+      out.metres.push(t.firstTide.metres);
+      if (!(t.firstTide.clock < F.clock || t.firstTide.metres < F.metres)) continue;
+      // Sooner than the wait: by the dwell rule (the director counted the break), or a fault.
+      const broke = (t.breaks || 0) > 0;
+      if (broke) out.breaks += 1; else out.early += 1;
+      out.list.push({ page: r.page, seed: r.seed, clock: t.firstTide.clock, metres: t.firstTide.metres, dwell: broke });
+    }
+  }
+  out.clock = mean(out.clocks);
+  out.metre = mean(out.metres);
+  delete out.clocks; delete out.metres;
+  return out;
+}
+
+/**
+ * The Dreads that passed without a tide (owner's decision D-18), over the last tries of a list of
+ * runs: how many a run, and their share of the Dreads that ended in a tide or passed.
+ */
+export function passed(rows) {
+  const mine = rows.filter((r) => r.passes !== null && r.passes !== undefined);
+  const k = mine.reduce((a, r) => a + r.passes, 0);
+  // Where they fell, over the runs that tell it (passPlaces): only one between two tides lengthens a gap.
+  const told = mine.filter((r) => r.passWhere);
+  const where = told.length ? told.reduce((a, r) => ({ before: a.before + r.passWhere.before, between: a.between + r.passWhere.between, after: a.after + r.passWhere.after }), { before: 0, between: 0, after: 0 }) : null;
+  return { runs: mine.length, total: k, perRun: mean(mine.map((r) => r.passes)), share: rate(k, k + mine.reduce((a, r) => a + r.tides, 0)), where };
 }
 
 /**
@@ -252,8 +388,7 @@ export function bands(rows) {
   out.medianTime = median(times);
   out.times = mean(times);
   // Not a clock (B-9): the gaps between tide starts, pooled over all runs.
-  const gaps = rows.flatMap((r) => r.gaps);
-  out.gaps = { n: gaps.length, cv: variation(gaps), mean: gaps.length ? mean(gaps).mean : null };
+  out.gaps = gapsVariation(rows);
   const three = rows.filter((r) => r.tides >= 3);
   out.gapsPerRun = rate(three.filter((r) => variation(r.gaps) >= 0.25).length, three.length);
   const lifts = rows.flatMap((r) => r.lifts);
@@ -293,6 +428,12 @@ export function bands(rows) {
   out.heals = mean(rows.map((r) => r.heals));
   out.tides = tideBands(rows);
   out.variety = variety(rows);
+  // The director's two rules beside the states. The first tide is judged against the wait the
+  // runs were held to, and counted against the game's own beside it (the same, but in an experiment).
+  out.firstTide = firstTides(rows);
+  out.firstTideGame = firstTides(rows, LIMITS.firstAfter);
+  out.passed = passed(rows);
+  out.tidesPerRun = mean(rows.map((r) => r.tides));
   return out;
 }
 
@@ -319,13 +460,28 @@ export function table(rows, bot) {
   }
   if (b.pagesApart) lines.push(`  touch against desktop               ${b.pagesApart.points.toFixed(1)} points ± ${b.pagesApart.se.toFixed(1)}`);
   lines.push(`  median clock of completed runs      ${b.medianTime === null ? 'no completed run' : `${b.medianTime.toFixed(1)} s (${(b.medianTime / 60).toFixed(2)} min); mean ${b.times.text} s`}`);
-  lines.push(`  not a clock: gaps between tides     ${b.gaps.n} gaps pooled, coefficient of variation ${b.gaps.cv === null ? 'not defined' : b.gaps.cv.toFixed(2)}${b.gaps.mean === null ? '' : `, mean gap ${b.gaps.mean.toFixed(1)} s`}; runs with 3 or more tides at 0.25 or more: ${b.gapsPerRun.text}`);
+  lines.push(`  not a clock: gaps between tides     ${b.gaps.n} gaps pooled, coefficient of variation ${b.gaps.cv === null ? 'not defined' : `${b.gaps.cv.toFixed(2)}${b.gaps.se === null ? '' : ` ± ${b.gaps.se.toFixed(2)}`}`}${b.gaps.mean === null ? '' : `, mean gap ${b.gaps.mean.toFixed(1)} s`}; runs with 3 or more tides at 0.25 or more: ${b.gapsPerRun.text}`);
   lines.push(`  tides that lift strain by 20        ${b.lifts.text}`);
   lines.push(`  Quiet plus Lull, outside holds      ${b.calm.pooled === null ? 'no time outside' : `${b.calm.pooled.toFixed(1)} % of all seconds; run by run ${b.calm.perRun.text} %`}`);
   lines.push(`  deaths in a Lull                    ${b.deathsInLull.text}; deaths by state ${JSON.stringify(b.deathStates)}`);
   lines.push(`  created in view                     ${b.inView} of ${b.created} by the line to the middle of the body; ${b.edgeInView} with the middle or an edge`);
   lines.push(`  page errors                         ${b.errors}`);
+  const ft = b.firstTide; const fg = b.firstTideGame;
+  if (ft.tries > 0) {
+    const same = !ft.mixed && ft.against.metres === fg.against.metres && ft.against.clock === fg.against.clock;
+    const count = (f) => `${f.early} of ${f.n} first tides${f.early > 0 ? ' !' : ''}; by the dwell rule, counted apart: ${f.breaks}`;
+    lines.push(`  no tide in the first steps          ${count(ft)}  (warned before the ${ft.mixed ? 'wait each run was held to' : `${ft.against.metres} m and ${ft.against.clock} s the runs were held to`}; ${ft.tries} tries from the start${ft.free ? `, ${ft.free} from a checkpoint beyond it and not held` : ''})`);
+    if (!same) lines.push(`  the same against the game's wait    ${count(fg)}  (warned before ${fg.against.metres} m or ${fg.against.clock} s; these runs were not held to it)`);
+    for (const x of fg.list) lines.push(`  in the first steps: ${x.page} seed ${x.seed}`.padEnd(38) + `the first tide was warned with ${x.clock.toFixed(1)} s on the clock at ${x.metres.toFixed(1)} m${x.dwell ? ', by the dwell rule' : ''}`);
+  }
   lines.push('  not a band, told for the reading of the bands:');
+  if (ft.n > 0) {
+    const sd = (m, unit) => `${m.mean.toFixed(1)} ${unit}, standard deviation ${m.n > 1 ? `${m.sd.toFixed(1)} ${unit}` : 'not defined'}`;
+    lines.push(`  the first tide, where and when      on the clock ${sd(ft.clock, 's')}; along the way ${sd(ft.metre, 'm')} (n ${ft.n})`);
+  }
+  lines.push(`  tides in a run                      ${b.tidesPerRun.text}`);
+  if (b.passed.runs > 0) lines.push(`  Dreads that passed without a tide   ${b.passed.perRun.text} a run; ${b.passed.share.text} of the Dreads that ended in a tide or passed`);
+  if (b.passed.runs > 0 && b.passed.where) lines.push(`  where the passed Dreads fell        before the run's first tide ${b.passed.where.before}, between two tides ${b.passed.where.between}, after its last tide ${b.passed.where.after} (only one between two tides lengthens a gap)`);
   lines.push(`  health left on arrival              ${b.healthLeft.text}`);
   lines.push(`  times down in a run                 ${b.downs.text}; runs in which the player went down: ${b.wentDown.text}`);
   lines.push(`  medicine boxes used in a run        ${b.heals.text}`);
@@ -343,7 +499,7 @@ export function table(rows, bot) {
     lines.push(`  what a tide is like (${t.n} tides; ${t.own} of them not cut off by a hold or a shutter):`);
     lines.push(`  ordered, and created                ${t.size.text} ordered a tide, ${t.made.text} created`);
     lines.push(`  of a tide within 3 m of the player  ${t.near3.text} a tide (${t.near3Share.text} of all created); within 10 m ${t.near10.text}`);
-    lines.push(`  tides of which nobody came so near  ${t.unmet.text}; without those cut off ${t.unmetOwn.text}`);
+    lines.push(`  tides of which nobody came so near  ${t.unmet.text}${t.unmet.share !== null && t.unmet.share > LIMITS.unmet ? ' !' : ''} (at most ${LIMITS.unmet} %, the phone player); without those cut off ${t.unmetOwn.text}`);
     lines.push(`  lift of strain                      ${t.lift.text}; by 20 or more ${t.lifts.text}; without those cut off ${t.liftsOwn.text}`);
     lines.push(`  warning to the first within 10 m    median ${s(t.first10.median)} s (n ${t.first10.n}); never: ${t.first10.never.text}; to the first within 3 m: median ${s(t.first3.median)} s (n ${t.first3.n})`);
     lines.push(`  warning to the director's end       median ${s(t.seconds.median)} s, longest ${s(t.seconds.max)} s (n ${t.seconds.n}); how they ended: ${Object.keys(t.ends).sort().map((k) => `${k} ${t.ends[k]}`).join(', ')}`);
@@ -431,5 +587,5 @@ if (invoked) {
   const json = arg('json', '');
   if (json) fs.writeFileSync(json, JSON.stringify({ options, rows, bands: bands(rows), lost }, null, 1));
   const b = bands(rows);
-  process.exit(lost.length === 0 && b.inView === 0 && b.errors === 0 && b.breaches === 0 ? 0 : 1);
+  process.exit(lost.length === 0 && b.inView === 0 && b.errors === 0 && b.breaches === 0 && b.firstTide.early === 0 ? 0 : 1);
 }

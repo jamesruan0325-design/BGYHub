@@ -40,7 +40,11 @@
 //   way      the way's own direction where the player stands, in the same measure, whatever the
 //            goal is (a tide comes from ahead or from behind along it); null where no path leads
 //            to the chapter's end
-//   target   {x, z} of the goal's own thing, or null when the goal has none
+//   target   {x, z, id, mark} of the goal's own thing, or null when the goal has none: x, z where
+//            the hand must go (the chain's standing place, the control box); id: the id the use
+//            part knows the thing by (its prompt carries it); mark {x, y, z}: the point of the
+//            thing itself that a mark on the screen stands on (the chain's loop beside the
+//            shutter, the box's button)
 //
 // The part creates no three.js object and takes no random draw.
 import { CONFIG } from '../config.js';
@@ -148,10 +152,15 @@ export function createGuide(ctx, host) {
       startZone: level.start.zone,
       endZone: end.zone,
       gateZone: event ? event.zone : null,
-      first: first ? { door: level.doors[first.id], thing: { x: first.stand.x, z: first.stand.z } } : null,
-      last: last ? { door: level.doors[last.id], thing: { x: last.stand.x, z: last.stand.z } } : null,
-      box: event ? { x: event.x, z: event.z } : null,
+      first: first ? { door: level.doors[first.id], thing: thingAt(first.stand, first.id, first.x, H.markChain, first.z) } : null,
+      last: last ? { door: level.doors[last.id], thing: thingAt(last.stand, last.id, last.x, H.markChain, last.z) } : null,
+      box: event ? thingAt(event, event.id, event.x, H.markBox, event.z) : null,
     });
+  }
+
+  /** A goal's own thing: where the hand goes, the use part's id of it, and the point a mark stands on. */
+  function thingAt(hand, id, x, y, z) {
+    return { x: hand.x, z: hand.z, id, mark: { x, y, z } };
   }
 
   /** The facts of this moment, read where they live: nothing is copied and nothing is made. */
@@ -255,7 +264,7 @@ export function createGuide(ctx, host) {
       id, key: keyOf(id), args,
       place: place ? { id: place.id, zh: place.zh, en: place.en } : null,
       metres, bearing, way,
-      target: thing ? { x: thing.x, z: thing.z } : null,
+      target: thing ? { x: thing.x, z: thing.z, id: thing.id, mark: thing.mark } : null,
     };
   }
 

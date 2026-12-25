@@ -19,7 +19,9 @@ import { createEvents } from '../src/events.js';
 import { createGames } from '../src/games.js';
 import { compileLevel } from '../src/campaign/level.js';
 import { LEVEL } from '../src/campaign/levels/c1-oldstreet.js';
-import { TOWN_SIGN, SHOP_SIGNS, townSigns } from '../src/campaign/signs.js';
+import { createHash } from 'node:crypto';
+import { TOWN_SIGN, SHOP_SIGNS, townSigns, SIGN_WORDS, ARENA_WORDS, arenaInEnglish, putBack } from '../src/campaign/signs.js';
+import { setLanguage, getLanguage } from '../src/i18n.js';
 import { SIGN, ATLAS_SIZE } from '../src/world.js';
 import { createFields } from '../src/campaign/fields.js';
 import { createBot } from '../src/campaign/bot.js';
@@ -508,6 +510,233 @@ test('signs: the atlas is painted region by region; a chapter paints its first r
   let last = atlas.version;
   for (let i = 0; i < 60; i++) { world.update(0.016); if (atlas.version !== last) { frames += 1; last = atlas.version; } }
   assert.equal(frames, Math.ceil((all - 5) / W.signsPerFrame), 'the atlas is sent again once for each frame that painted, then never');
+});
+
+// ---- the signs' words on the two pages (owner's decision D-14) ------------------------------------------
+
+/**
+ * Runs `fn` with a canvas that writes down every call and every property set of its 2D context,
+ * in order: ['call', name, ...arguments] and ['set', name, value]. A gradient is written as the
+ * word 'gradient'; its colour stops are calls like any other.
+ */
+function recorded(fn) {
+  const log = [];
+  const plain = (v) => (v === g ? 'gradient' : typeof v === 'number' ? Math.round(v * 1000) / 1000 : v);
+  const g = new Proxy({}, {
+    get: (o, k) => (k in o ? o[k] : (...args) => { log.push(['call', String(k), ...args.map(plain)]); return g; }),
+    set: (o, k, v) => { log.push(['set', String(k), plain(v)]); o[k] = v; return true; },
+  });
+  const real = globalThis.document.createElement;
+  globalThis.document.createElement = () => ({ width: 0, height: 0, style: {}, getContext: () => g });
+  try { fn(); } finally { globalThis.document.createElement = real; }
+  return log;
+}
+
+/** The whole atlas in a language, as the calls of each region: {name: [call, ...]}, and every call in order. */
+function paintedIn(lang) {
+  const log = lang === undefined ? recorded(() => townSigns().next(Infinity)) : recorded(() => townSigns(lang).next(Infinity));
+  const names = Object.keys(TOWN_SIGN);
+  const byRegion = {};
+  let at = null;
+  for (const entry of log) {
+    if (entry[0] === 'call' && entry[1] === 'translate') {
+      const name = names.find((n) => TOWN_SIGN[n][0] === entry[2] && TOWN_SIGN[n][1] === entry[3]);
+      if (name) { at = name; byRegion[at] = []; continue; }
+    }
+    if (at) byRegion[at].push(entry);
+  }
+  return { log, byRegion };
+}
+
+/** Every piece of text a region paints: [string, px of its font], the font read from the last one set. */
+function wordsOf(calls) {
+  const out = [];
+  let px = 0;
+  for (const c of calls) {
+    if (c[0] === 'set' && c[1] === 'font') px = Number(/ ([\d.]+)px /.exec(c[2])[1]);
+    if (c[0] === 'call' && c[1] === 'fillText') out.push([c[2], px]);
+  }
+  return out;
+}
+const HAN = /[\u3400-\u9fff]/;
+
+test('signs: the Chinese page is painted call for call as the preview painted it, whatever the page was before', () => {
+  // The digest of every canvas call of the whole atlas, taken from the tree of the preview
+  // (commit b75bf60, src/campaign/signs.js) with this same recorder: 2 996 calls and sets.
+  const PREVIEW = { entries: 2996, sha256: '7886be711a7f01f0e9ae31b447c242c98cdbff97c843617ef43dba6b96f80a66' };
+  const digest = (log) => createHash('sha256').update(JSON.stringify(log)).digest('hex');
+  const zh = paintedIn('zh');
+  assert.deepEqual({ entries: zh.log.length, sha256: digest(zh.log) }, PREVIEW);
+  assert.equal(digest(paintedIn(undefined).log), PREVIEW.sha256, 'no language given: the Chinese page');
+  assert.equal(digest(paintedIn('fr').log), PREVIEW.sha256, 'a language there is no page for: the Chinese page');
+  assert.equal(Object.keys(zh.byRegion).length, Object.keys(TOWN_SIGN).length);
+  // Not one Latin letter on it, and no Chinese sign lost a character: the list of both wordings is the atlas's own.
+  for (const sign of SIGN_WORDS.filter((x) => !x.atlas)) {
+    const said = wordsOf(zh.byRegion[sign.id]).map((x) => x[0]).join('');
+    for (const ch of sign.zh.replace(/[\s\/·]/g, '')) assert.ok(said.includes(ch), `${sign.id} says ${ch}`);
+  }
+  for (const name of Object.keys(zh.byRegion)) for (const [str] of wordsOf(zh.byRegion[name])) assert.ok(!/[A-Za-z]{2}/.test(str), `${name} paints "${str}"`);
+});
+
+test('signs: on the English page a name keeps its Chinese over a smaller English line, and a sentence or a notice is in English', () => {
+  const zh = paintedIn('zh');
+  const en = paintedIn('en');
+  const kinds = {};
+  for (const sign of SIGN_WORDS.filter((x) => !x.atlas)) (kinds[sign.id] || (kinds[sign.id] = [])).push(sign);
+  // Every region that paints a word in Chinese is in the list, with both wordings.
+  for (const name of Object.keys(zh.byRegion)) {
+    const words = wordsOf(zh.byRegion[name]).filter(([str]) => HAN.test(str));
+    assert.equal(words.length > 0, !!kinds[name], `${name} ${words.length ? 'has words and is listed' : 'has no words and is not listed'}`);
+  }
+  for (const id of Object.keys(kinds)) {
+    const said = wordsOf(en.byRegion[id]);
+    const text = said.map((x) => x[0]).join(' | ');
+    const name = kinds[id].find((x) => x.kind === 'name');
+    const notices = kinds[id].filter((x) => x.kind === 'notice');
+    if (kinds[id][0].kind === 'kept') {
+      assert.deepEqual(en.byRegion[id], zh.byRegion[id], `${id} is the same on both pages`);
+      continue;
+    }
+    if (name) {
+      // The Chinese stays, every character of it; the English line is there, and smaller.
+      const han = said.filter(([str]) => HAN.test(str));
+      for (const ch of name.zh.replace(/[\s·]/g, '')) assert.ok(han.some(([str]) => str.includes(ch)), `${id} keeps ${ch}: ${text}`);
+      const line = said.find(([str]) => str === name.en);
+      assert.ok(line, `${id} says "${name.en}": ${text}`);
+      const hanPx = Math.max(...han.map((x) => x[1]));
+      assert.ok(line[1] <= hanPx * 0.62, `${id}: the English line is ${line[1]} px under characters of ${hanPx} px`);
+      // What else the board says is a notice: nothing else of it is Chinese.
+      for (const [str] of han) assert.ok(name.zh.replace(/\s/g, '').includes(str.replace(/\s/g, '')) || str === '★', `${id} still paints "${str}"`);
+    } else {
+      for (const [str] of said) assert.ok(!HAN.test(str) || str === '★', `${id} is a notice and still paints "${str}"`);
+    }
+    for (const notice of notices) {
+      // Every word of the English wording is painted (the list joins lines with spaces and strokes).
+      for (const word of notice.en.split(/[\s\/]+/).filter((w) => /[A-Za-z0-9]/.test(w))) assert.ok(text.includes(word), `${id} says "${word}": ${text}`);
+    }
+    assert.ok(said.every(([str]) => str.length > 0));
+  }
+  // English is plain capitals or plain sentences: no letter outside the Latin alphabet's plain ones.
+  for (const sign of SIGN_WORDS) if (sign.kind !== 'kept') assert.match(sign.en, /^[A-Za-z0-9 .,:'&·→—\/-]+$/, sign.id);
+  // What has no words is painted the same on both pages.
+  for (const name of Object.keys(TOWN_SIGN)) if (!kinds[name]) assert.deepEqual(en.byRegion[name], zh.byRegion[name], name);
+  // Nothing new in the atlas: the same regions, the same rectangles.
+  assert.deepEqual(Object.keys(en.byRegion).sort(), Object.keys(zh.byRegion).sort());
+});
+
+test('signs: an atlas painted over in the other language wipes each region as its turn comes', () => {
+  const log = recorded(() => {
+    const first = townSigns('zh');
+    first.next(Infinity);
+    const again = townSigns('en', first.canvas);
+    assert.equal(again.canvas, first.canvas);
+    assert.deepEqual([first.lang, again.lang, again.left], ['zh', 'en', Object.keys(TOWN_SIGN).length]);
+    again.paint(['banner']);
+  });
+  const wipes = log.filter((c) => c[0] === 'call' && c[1] === 'clearRect');
+  assert.deepEqual(wipes, [['call', 'clearRect', 0, 0, TOWN_SIGN.banner[2], TOWN_SIGN.banner[3]]], 'a first painting wipes nothing; a second wipes the region it paints');
+  const said = log.filter((c) => c[0] === 'call' && c[1] === 'fillText').map((c) => c[2]);
+  assert.deepEqual(said.slice(-1), ['TEMPORARY SHELTER · PLEASE REGISTER']);
+});
+
+test('signs: the arena\'s four regions are painted in English and put back exactly; a canvas that keeps its pixels to itself is left alone', () => {
+  // A canvas that hands out what it holds: a region read is a token of its rectangle.
+  const calls = [];
+  const said = [];
+  const g = new Proxy({
+    getImageData: (x, y, w, h) => ({ data: [x, y, w, h], rect: [x, y, w, h] }),
+    putImageData: (pixels, x, y) => { calls.push(['put', pixels.rect, x, y]); },
+    fillText: (str) => { said.push(str); },
+  }, { get: (o, k) => (k in o ? o[k] : () => g), set: (o, k, v) => { o[k] = v; return true; } });
+  const kept = arenaInEnglish(g);
+  assert.deepEqual(kept.map((k) => [k.x, k.y, ...k.pixels.rect.slice(2)]), ARENA_WORDS.map((id) => SIGN[id]));
+  assert.deepEqual(ARENA_WORDS, SIGN_WORDS.filter((x) => x.atlas === 'arena').map((x) => x.id));
+  for (const sign of SIGN_WORDS.filter((x) => x.atlas === 'arena')) assert.ok(said.includes(sign.en), `${sign.id} says "${sign.en}"`);
+  assert.ok(said.every((str) => !HAN.test(str)));
+  putBack(g, kept);
+  assert.deepEqual(calls, ARENA_WORDS.map((id) => ['put', SIGN[id], SIGN[id][0], SIGN[id][1]]), 'each region has its own pixels back, where they were');
+  // No pixels to keep: nothing is painted.
+  const mute = [];
+  const closed = new Proxy({ fillText: (str) => mute.push(str) }, { get: (o, k) => (k in o ? o[k] : undefined) });
+  assert.equal(arenaInEnglish(closed), null);
+  assert.deepEqual(mute, []);
+});
+
+test('level world: the signs follow the page\'s language at every showing, and the arena has its own signs back when the chapter is hidden', () => {
+  const before = getLanguage();
+  const real = globalThis.document.createElement;
+  try {
+    // A town atlas that says what is painted on it, and an arena atlas that hands out its pixels.
+    const town = [];
+    const townG = new Proxy({ fillText: (str) => town.push(str) }, { get: (o, k) => (k in o ? o[k] : () => townG), set: (o, k, v) => { o[k] = v; return true; } });
+    globalThis.document.createElement = () => ({ width: 0, height: 0, style: {}, getContext: () => townG });
+    const arena = [];
+    const arenaG = new Proxy({
+      getImageData: (x, y, w, h) => ({ data: [0], rect: [x, y, w, h] }),
+      putImageData: (pixels) => { arena.push(['put', ...pixels.rect]); },
+      fillText: (str) => { arena.push(str); },
+    }, { get: (o, k) => (k in o ? o[k] : () => arenaG), set: (o, k, v) => { o[k] = v; return true; } });
+    const s = stage();
+    const map = { image: { getContext: () => arenaG }, needsUpdate: false };
+    s.ctx.arena.world.shared.materials.signLit.map = map;
+    setLanguage('zh', { remember: false });
+    const world = createLevelWorld(s.ctx, compileLevel(LEVEL));
+    const atlas = world.materials.town.map;
+    assert.ok(town.includes('临时安置点 · 请登记') && !town.some((str) => /SHELTER/.test(str)), 'built on the Chinese page: the first room\'s signs in Chinese');
+    world.setVisible(true);
+    for (let i = 0; i < 30; i++) world.update(0.016);
+    assert.deepEqual(arena, [], 'on the Chinese page the arena\'s atlas is not touched');
+    assert.equal(map.needsUpdate, false);
+    // The language is changed in the middle of the run: nothing moves until the next showing.
+    const said = town.length;
+    const version = atlas.version;
+    setLanguage('en', { remember: false });
+    for (let i = 0; i < 30; i++) world.update(0.016);
+    assert.deepEqual([town.length, atlas.version, arena.length], [said, version, 0]);
+    // The next start: the first room's signs at once, the rest over the next frames; the arena's four in English.
+    world.setVisible(false);
+    world.setVisible(true);
+    assert.ok(town.slice(said).includes('TEMPORARY SHELTER · PLEASE REGISTER'));
+    assert.ok(atlas.version > version);
+    assert.ok(!town.slice(said).includes('WAITING HALL'), 'the station\'s name is not of the first room');
+    for (let i = 0; i < 30; i++) world.update(0.016);
+    assert.ok(town.slice(said).includes('WAITING HALL'));
+    // (a sprayed line is three passes of the can: each wording once or three times)
+    assert.deepEqual([...new Set(arena.filter((x) => typeof x === 'string'))].sort(), SIGN_WORDS.filter((x) => x.atlas === 'arena').map((x) => x.en).sort());
+    assert.equal(map.needsUpdate, true);
+    // Shown again without having been hidden (a retry): nothing is painted twice.
+    const twice = [town.length, arena.length];
+    world.setVisible(true);
+    assert.deepEqual([town.length, arena.length], twice);
+    // Hidden: the arena has its four regions back; the town's atlas waits as it is.
+    map.needsUpdate = false;
+    world.setVisible(false);
+    assert.deepEqual(arena.slice(twice[1]), ARENA_WORDS.map((id) => ['put', ...SIGN[id]]));
+    assert.equal(map.needsUpdate, true);
+    assert.equal(town.length, twice[0]);
+    // Back on the Chinese page, the next showing paints the Chinese again and leaves the arena alone.
+    setLanguage('zh', { remember: false });
+    const puts = arena.length;
+    world.setVisible(true);
+    for (let i = 0; i < 30; i++) world.update(0.016);
+    assert.ok(town.slice(twice[0]).includes('临时安置点 · 请登记') && town.slice(twice[0]).includes('候'));
+    assert.equal(arena.length, puts);
+    // A chapter built on the English page is English from its first frame, and dispose gives the arena its own back.
+    setLanguage('en', { remember: false });
+    const from = town.length;
+    const mark = arena.length;
+    const second = createLevelWorld(s.ctx, compileLevel(LEVEL));
+    assert.ok(town.slice(from).includes('TEMPORARY SHELTER · PLEASE REGISTER') && !town.slice(from).includes('临时安置点 · 请登记'));
+    assert.equal(arena.length, mark, 'not shown yet: the arena is the arena\'s');
+    second.setVisible(true);
+    assert.ok(arena.length > mark);
+    second.dispose();
+    assert.deepEqual(arena.slice(-ARENA_WORDS.length), ARENA_WORDS.map((id) => ['put', ...SIGN[id]]));
+    world.dispose();
+  } finally {
+    globalThis.document.createElement = real;
+    setLanguage(before, { remember: false });
+  }
 });
 
 test('dressing: every entry of the level has a builder and a sign, and the shelters hold what a shelter holds', () => {

@@ -416,10 +416,16 @@ export const LEVEL = {
   },
 
   // Where a failed run starts again. `at` is the place that counts as reached once the last
-  // living survivor has passed it; `spawn` is where the four stand afterwards.
+  // living survivor has passed it; `spawn` is where the four stand afterwards. `door`: the
+  // checkpoint lies behind that door, which an event opens, and counts only when the event says
+  // a body is through it (src/campaign/events.js, through()); a run that starts there finds the
+  // event over and the door open.
   checkpoints: [
     { id: 'start', at: [0, 13], zh: '红星汽修', en: 'Red Star Auto', spawn: [[0, 13], [-2, 14.5], [2, 14.5], [0, 16]] },
     { id: 'market', at: [18, -161.5], zh: '农贸市场北门', en: 'Market north door', spawn: [[17, -162], [19, -162], [17, -164.5], [19, -164.5]] },
+    // The far side of the gate (owner's decision D-1): whoever has held the gate and got through
+    // does not hold it again. The four stand in the open between the gate and the notice wall.
+    { id: 'beyond', at: [0, -234], door: 'gate', zh: '伸缩门北侧', en: 'North of the gate', spawn: [[0, -236], [-2, -237.5], [2, -237.5], [0, -239]] },
   ],
 
   // at: the thing the player uses to start the event. The gate's control box stands by the gate

@@ -232,7 +232,10 @@ test('part: a chapter from the first shelter to the last, line by line', () => {
   // Shut in: the goal is the chain, and the arrow points straight at where a hand reaches it.
   let g = s.guide();
   assert.deepEqual([g.id, g.key, g.args], ['raise', 'campaign.goal.raise', {}]);
-  assert.deepEqual(g.target, { x: chainA.stand.x, z: chainA.stand.z });
+  // ... and the target names the thing for the HUD's mark: the use part's id of it (the prompt of the chain
+  // carries the same), and the point of the chain itself, beside the shutter and above a hand's height.
+  assert.deepEqual(g.target, { x: chainA.stand.x, z: chainA.stand.z, id: 'shutterA', mark: { x: chainA.x, y: H.markChain, z: chainA.z } });
+  assert.ok(H.markChain > 0.95 && H.markChain < level.doors.shutterA.h, 'the mark stands on the chain\'s loop (0.95 m to the top of the shutter)');
   assert.ok(turn(g.bearing, yawAlong(chainA.stand.x - s.player.pos.x, chainA.stand.z - s.player.pos.z)) < 1e-9);
   assert.deepEqual(g.place, { id: 'arch', zh: '镇口牌坊', en: 'Town arch' }, 'the place ahead is known before the road is');
   s.step();
@@ -269,7 +272,8 @@ test('part: a chapter from the first shelter to the last, line by line', () => {
   // The checkpoint: the control box, straight at it.
   g = s.stand(0, box.z + 12);
   assert.deepEqual([g.id, g.key, g.args], ['start', 'campaign.goal.start', {}]);
-  assert.deepEqual(g.target, { x: box.x, z: box.z });
+  assert.deepEqual(g.target, { x: box.x, z: box.z, id: box.id, mark: { x: box.x, y: H.markBox, z: box.z } });
+  assert.equal(box.id, 'gate', 'the id the gate\'s prompt carries');
   assert.ok(turn(g.bearing, yawAlong(box.x - 0, -12)) < 1e-9);
   assert.equal(g.place.id, 'gate');
   // Out on the bridge again the line is the road's.
@@ -308,7 +312,7 @@ test('part: a chapter from the first shelter to the last, line by line', () => {
   // In the hall: the chain, straight at it. Pulled down, the chapter is finished and nothing is left to say.
   g = s.stand(0, chainB.stand.z - 3);
   assert.deepEqual([g.id, g.key], ['close', 'campaign.goal.close']);
-  assert.deepEqual(g.target, { x: chainB.stand.x, z: chainB.stand.z });
+  assert.deepEqual(g.target, { x: chainB.stand.x, z: chainB.stand.z, id: 'shutterB', mark: { x: chainB.x, y: H.markChain, z: chainB.z } });
   assert.ok(turn(g.bearing, yawAlong(chainB.stand.x, 3)) < 1e-9);
   s.player.pos.set(chainB.stand.x, 0, chainB.stand.z);
   assert.ok(s.runUntil(() => s.campaign.snapshot().state === 'done', 5) > 0, 'the last shutter comes down');

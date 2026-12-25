@@ -11,6 +11,12 @@
 //   lull   息  nothing is ordered until the squad has had its rest
 //   hold   守  an event runs (the gate): the count of awake infected is kept at a rising target
 //
+// Two rules stand beside the states. The first tide of a run that begins at the chapter's start
+// waits for the player's first steps (tide.firstAfter: so many metres of the way and so many
+// seconds on the chapter's clock); until then the first Dread goes on. And a Dread that would
+// turn into a tide now and then passes instead (dread.pass): it ends in a Quiet with no warning,
+// so that the tides do not come round like a clock. Never twice without a tide between.
+//
 // Every number is read from the `director` key of the config passed in (CONFIG.campaign), and
 // every random draw from the generator passed in, so a run can be repeated from its seed.
 import { clamp, clamp01, lerp } from '../mathutil.js';
@@ -71,7 +77,8 @@ export function gaugeThreat(cfg, survivors, zombies, pathMetres) {
  * What the director has to know about the gate event while it runs (design 3.5): pass the result
  * as `inputs.hold`. Infected come from the bridge side (behind the squad) for `bridgeShare` of
  * the refills and from the side yards for the rest; once the gate stands wide enough to pass,
- * the forecourt beyond it (ahead) takes half of the yards' share.
+ * the forecourt beyond it (ahead) takes half of the yards' share. `runners` of a refill run: the
+ * gate's own share (events.gate.solo.runners, .squad.runners), not the tide's.
  *
  * @param {object} cfg  CONFIG.campaign
  * @param {object} event
@@ -91,6 +98,7 @@ export function gateHold(cfg, event) {
     rise: event.seconds > 0 ? clamp01(event.elapsed / event.seconds) : 1,
     awake: size.awake,
     refill: size.refill,
+    runners: size.runners,
     sides: { behind: G.bridgeShare, entry: open ? yards / 2 : yards, ahead: open ? yards / 2 : 0 },
     notices: event.notices || 0,
     perNotice: size.notice,
@@ -109,8 +117,10 @@ export function gateHold(cfg, event) {
  *     info.solo      true (the default): one survivor, the solo sizes; false: the squad's
  *     info.touch     true on the touch page: tide totals are multiplied by cfg.touch.tideMul
  *     info.metres    where the leader stands, in metres of the way (a checkpoint's `metres`); default 0
- *     info.shelter   true (the default): the director rests until a shutter opens. false, for a
- *                    start in the open (a restart at a checkpoint): a Quiet begins at once
+ *     info.shelter   true (the default): the director rests until a shutter opens, and the
+ *                    run's first tide waits for tide.firstAfter. false, for a start in the open
+ *                    (a restart at a checkpoint beyond the start): a Quiet begins at once, and
+ *                    nothing holds the first tide back
  *     info.draws     the draws of an earlier reset, from the save: nothing is drawn again
  *     info.taken     indices of item spots already taken: they are never filled
  *     Returns the run's draws, plain data that can be stored:
@@ -123,6 +133,9 @@ export function gateHold(cfg, event) {
  *     inputs.survivors  [{alive, down, held, health, near, hunt}], the human first; `near` and
  *                       `hunt` as gaugeThreat() writes them
  *     inputs.metres     metres of the way behind the leading survivor
+ *     inputs.clock      the chapter's clock, seconds (it starts with the first shutter). Left out,
+ *                       the director counts the seconds since it stopped resting, which is the
+ *                       same clock one step ahead
  *     inputs.zone       the leading survivor's zone record (its id, mood and rush are read), or null
  *     inputs.awake      infected that are awake;  inputs.alive: all that are alive, Standers included
  *     inputs.pending    spawn orders that still wait for a place (spawns.pending)
@@ -136,7 +149,14 @@ export function gateHold(cfg, event) {
  *       {kind: 'warn', side, seconds}       a tide's first pulse comes from `side` in `seconds`
  *       {kind: 'drop', why}                 orders of that kind that still wait are given up
  *       {kind: 'item', spot, item}          put a 'box' or 'ammo' on item spot number `spot`
- *       {kind: 'state', state, from, why}   the state changed
+ *       {kind: 'state', state, from, why}   the state changed; why 'pass': a Dread ended in a
+ *                                           Quiet where its tide would have begun (dread.pass)
+ *
+ *   snapshot() carries, beside the states' own numbers: `passes` (Dreads that passed in this
+ *   run), `firstTide` ({clock, metres} of the first tide's warning, or null while there has been
+ *   none), `breaks` (1 when that tide was warned before tide.firstAfter because the squad had
+ *   gained no ground for quiet.dwell seconds, the one thing that may break the rule; else 0) and
+ *   `held` (this run began in the first shelter, so its first tide is one that waits).
  */
 export function createPacing(cfg, rng) {
   const D = cfg.director;
@@ -185,6 +205,13 @@ export function createPacing(cfg, rng) {
   let pauseLeft = 0;
   let noticesSeen = 0;
   let owed = 0;
+  // The first tide's wait, and the Dreads that pass.
+  let clock = 0;              // the chapter's clock as the director knows it
+  let firstHeld = false;      // this run began at the chapter's start: its first tide waits (tide.firstAfter)
+  let firstTide = null;       // {clock, metres} of the first tide's warning
+  let breaks = 0;             // first tides warned before tide.firstAfter, by the dwell rule
+  let passCount = 0;
+  let passedLast = false;     // a Dread has passed and no tide has begun since: the next one does not pass
 
   const draw = (range) => range[0] + (range[1] - range[0]) * rng();
 
@@ -241,12 +268,52 @@ export function createPacing(cfg, rng) {
     sameSide = 0;
     const side = nextSide();
     pulseTimer = D.tide.warn;
+    passedLast = false;
+    if (tides.length === 0) {
+      firstTide = { clock, metres };
+      if (early()) breaks += 1;                 // tooSoon() let it through: the dwell rule broke the wait
+    }
     tide = {
-      index: tides.length, at: time, metres, progress, total, out: 0, pulses: 0, firstSide: side, nextSide: side,
+      index: tides.length, at: time, clock, metres, progress, total, out: 0, pulses: 0, firstSide: side, nextSide: side,
       strainBefore: team, strainPeak: team, end: null, seconds: null,
     };
     tides.push(tide);
     orders.push({ kind: 'warn', side, seconds: D.tide.warn });
+  }
+
+  /** A first tide that began now would begin before the player's first steps (tide.firstAfter). */
+  function early() {
+    const F = D.tide.firstAfter;
+    return firstHeld && tides.length === 0 && !!F && (metres < F.metres || clock < F.clock);
+  }
+
+  /**
+   * The Dread goes on in the place of its tide: the first tide of a run is not warned before
+   * the player has gone tide.firstAfter.metres of the way and tide.firstAfter.clock seconds are
+   * on the chapter's clock. One rule alone breaks this, the one for a squad that gains no ground
+   * (quiet.dwell seconds without quiet.dwellMetres): nobody waits the horde out in a doorway.
+   */
+  function tooSoon() {
+    return early() && dwell < D.quiet.dwell;
+  }
+
+  /**
+   * A Dread that would turn into a tide passes instead, with the chance dread.pass, and never
+   * twice without a tide between. The draw is made only where the chance is above nought, so a
+   * run with the rule switched off takes from the stream exactly what it took before the rule.
+   */
+  function passes() {
+    const chance = D.dread.pass;
+    if (!(chance > 0) || passedLast) return false;
+    return rng() < chance;
+  }
+
+  /** The Dread ends in a Quiet: no warning, no pulse, and no wanderer that still waited for a place. */
+  function pass() {
+    passedLast = true;
+    passCount += 1;
+    orders.push({ kind: 'drop', why: 'dread' });
+    toQuiet('pass', D.quiet.length);
   }
 
   /** The fight is over. A Lull begins as soon as the crowd around the squad lets it. */
@@ -383,7 +450,9 @@ export function createPacing(cfg, rng) {
     if (!due) return;
     const target = Math.round(lerp(hold.awake[0], hold.awake[1], clamp01(hold.rise)));
     const count = Math.min(hold.refill, target - inputs.awake - inputs.pending - countSpawns(), room);
-    for (let i = 0; i < count; i++) spawn(rng() < D.tide.runners ? 'runner' : 'walker', holdSide(hold.sides), 'hold');
+    // Who refills: the event's own share of runners; an event that names none has the tide's.
+    const runners = Number.isFinite(hold.runners) ? hold.runners : D.tide.runners;
+    for (let i = 0; i < count; i++) spawn(rng() < runners ? 'runner' : 'walker', holdSide(hold.sides), 'hold');
   }
 
   function update(dt, inputs) {
@@ -413,6 +482,7 @@ export function createPacing(cfg, rng) {
       toQuiet('shutter', D.quiet.afterShutter);
     }
     if (resting) return orders;
+    clock = Number.isFinite(inputs.clock) ? inputs.clock : clock + dt;
 
     if (inputs.hold && (state !== 'hold' || ebbing)) {
       if (state === 'tide' || state === 'dread') orders.push({ kind: 'drop', why: state });
@@ -457,8 +527,13 @@ export function createPacing(cfg, rng) {
           spawnTimer = draw(R.every);
         }
         if (stateTime >= stateLength || team >= R.toTide) {
-          // Pressed that hard already, the squad gets its rest instead of the tide.
-          if (team >= R.mercy) ebb('mercy', 'dread'); else toTide(team >= R.toTide ? 'strain' : 'time');
+          // Pressed that hard already, the squad gets its rest instead of the tide. Otherwise the
+          // tide begins, unless it would be the run's first and comes too soon (the Dread goes
+          // on), or this Dread passes. A hold never comes here: its state is its own.
+          if (team >= R.mercy) ebb('mercy', 'dread');
+          else if (tooSoon()) { /* wanderers go on coming; the tide waits */ }
+          else if (passes()) pass();
+          else toTide(team >= R.toTide ? 'strain' : 'time');
         }
       }
     } else if (state === 'tide') {
@@ -523,7 +598,13 @@ export function createPacing(cfg, rng) {
     tide = null;
     mercyTime = 0;
     owed = 0;
+    clock = 0;
+    firstTide = null;
+    breaks = 0;
+    passCount = 0;
+    passedLast = false;
     resting = info.shelter !== false;
+    firstHeld = resting;
     if (!resting) stateLength = draw(D.quiet.afterShutter);
     return draws;
   }
@@ -532,7 +613,8 @@ export function createPacing(cfg, rng) {
   function snapshot() {
     return {
       state, time, stateTime, stateLength, resting, ebbing, strain: team, strains: strains.slice(),
-      progress, metres, dwell, solo,
+      progress, metres, dwell, solo, clock,
+      passes: passCount, firstTide: firstTide ? { ...firstTide } : null, breaks, held: firstHeld,
       tide: tide ? { ...tide } : null,
       tides: tides.map((t) => ({ ...t })),
       hold: state === 'hold' ? { pauses: holdPauses, pauseLeft: Math.max(0, pauseLeft), owed } : null,
@@ -548,7 +630,7 @@ export function createPacing(cfg, rng) {
     get strains() { return strains; },
     get progress() { return progress; },
     get draws() { return draws; },
-    /** Every tide of the run so far: {index, at, metres, progress, total, out, pulses, firstSide, strainBefore, strainPeak, end, seconds}. */
+    /** Every tide of the run so far: {index, at, clock, metres, progress, total, out, pulses, firstSide, strainBefore, strainPeak, end, seconds}. */
     get tides() { return tides; },
     get time() { return time; },
     get resting() { return resting; },

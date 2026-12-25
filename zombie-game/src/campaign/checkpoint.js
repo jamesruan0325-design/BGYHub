@@ -6,8 +6,11 @@
 // draws with what the director has laid since, each survivor's health, medicine and bar, every
 // gun's magazine and reserve, the grenades, the item spots that were emptied, the doors as they
 // stood, and what the result counts. The chapter's checkpoints are the level's list: the start,
-// written when a run begins there, and each later one when the player has passed it (the
-// market's north door in the prologue).
+// written when a run begins there, and each later one when the player has passed it (in the
+// prologue the market's north door, and the far side of the gate). A player who is down writes
+// one too, crawling past its place (owner's decision D-3). A checkpoint that names a door lies
+// behind a door an event opens: it counts as passed only when that event says a body is through
+// (the gate: beyond its line once the hold is over, or from the step at which passing ends it).
 //
 //   start({game: 'campaign'})                 begins the chapter and replaces what is stored
 //   start({game: 'campaign', resume: true})   begins at the stored checkpoint, or at the beginning
@@ -17,10 +20,12 @@
 //                                             the stored tally gets one more retry first, as it
 //                                             does when a run fails
 //
-// A start at a checkpoint has what was carried there and at least rules.liftHealth health, the
-// same draws (the same gun on the table, the same Standers, the same things), what was taken
-// still taken, the doors as they stood and the clock where it was. The infected are placed
-// afresh by the director. The drums stand again: a checkpoint does not keep them.
+// A start at a checkpoint has what was carried there, the same draws (the same gun on the table,
+// the same Standers, the same things), what was taken still taken, the doors as they stood and
+// the clock where it was. The player stands, whatever they did when it was written, with at
+// least rules.resumeHealth health beyond the chapter's start (D-2) and with all of it at the
+// start; what is stored stays the health as it was. The infected are placed afresh by the
+// director. The drums stand again: a checkpoint does not keep them.
 //
 // This part is the first of the run's parts, so that in enter() the others find `resume` set:
 // each restores what is its own (the survivor part health, medicine, bar and guns; the items
@@ -30,10 +35,15 @@
 // the checkpoint and records the chapter as done with its time. The run's result carries
 // `retries` (and `downs` from the survivor part, `time` from the frame): the time and the times
 // down of the line of play that got there, and how often it was taken up again after failing.
+// It carries `downsAll` as well: the times down in every try since the chapter was begun (D-10).
+// The times down of a try that fails after its checkpoint would go with that try; they are kept
+// on the stored checkpoint's tally instead, and every later checkpoint carries them on. A failed
+// run's result says in `next` where the next try starts and with what.
 //
 // What leaves this part (src/events.js): 'campaign:checkpoint'; snapshot(), which
-// campaign.snapshot() carries as `checkpoint`; stored() for the title screen.
-import { writeCheckpoint, readCheckpoint, readSave, finishChapter, countRetry } from './save.js';
+// campaign.snapshot() carries as `checkpoint`; stored() and record() for the screens.
+import { CONFIG } from '../config.js';
+import { writeCheckpoint, readCheckpoint, readSave, finishChapter, countRetry, chapterRecord } from './save.js';
 
 const PAST = 0.5;      // metres of the way beyond a checkpoint's place at which it counts as passed
 
@@ -42,17 +52,23 @@ const PAST = 0.5;      // metres of the way beyond a checkpoint's place at which
  * @param {object} host  the frame of the run (src/campaign/index.js)
  * @returns the part {name: 'checkpoint', enter, ready, step, end, snapshot} and:
  *     resume      null, or the stored checkpoint this run started at (src/campaign/save.js)
+ *     beyond      true when this run started at a checkpoint beyond the chapter's start
  *     reached     the id of the last checkpoint of this run
  *     retries     how often this line of play failed and was taken up again
- *     stored()    for the screens: null, or {chapter, id, zh, en, beyond, time, downs, retries}:
- *                 the chapter, the checkpoint's id and its two names, whether it lies beyond the
- *                 chapter's start (the start is stored too, and going on from it is beginning
- *                 again), the run's clock there and the tally so far
+ *     stored()    for the screens: null, or {chapter, id, zh, en, beyond, time, downs, retries,
+ *                 health, floor}: the chapter, the checkpoint's id and its two names, whether it
+ *                 lies beyond the chapter's start (the start is stored too, and going on from it
+ *                 is beginning again), the run's clock there, the tally so far, the health a
+ *                 start there gives, and the least a start beyond the chapter's start ever gives
+ *                 (rules.resumeHealth)
+ *     record(id)  for the screens: null when the save holds nothing of chapter `id`, or
+ *                 {done, best}: whether it was finished, and the least clock of a finished run
  *     write(id)   stores the run as it stands as the checkpoint `id` of the level. Returns true
  *                 when storage took it. The part calls it itself; a tool may
  */
 export function createCheckpoint(ctx, host) {
   const events = ctx.events;
+  const R = CONFIG.campaign.rules;
   let chapter = null;
   let resume = null;
   let reached = null;         // the level's checkpoint record that was reached last
@@ -60,8 +76,14 @@ export function createCheckpoint(ctx, host) {
   let retries = 0;
   let wrote = 0;              // checkpoints stored in this run
   let refused = 0;            // writes storage would not take
+  let lost = 0;               // times down in tries that failed, after the checkpoint this line of play went on from
+  let live = false;           // a run was entered and has neither ended nor been left
 
   const named = (level, id) => level.checkpoints.find((cp) => cp.id === id) || null;
+  /** The checkpoint a chapter begins at: the one called 'start', or the first of the list. */
+  const startOf = (list) => list.find((cp) => cp.id === 'start') || list[0] || null;
+  /** Times the player has gone down in this run, as the survivor part counts them. */
+  const downsNow = () => { const s = host.part('survivor'); return s ? s.downs : 0; };
 
   function enter(c, payload) {
     chapter = c;
@@ -70,10 +92,15 @@ export function createCheckpoint(ctx, host) {
     wrote = 0;
     refused = 0;
     const level = c.level;
-    reached = named(level, 'start') || level.checkpoints[0] || null;
+    reached = startOf(level.checkpoints);
+    // A run given up for its checkpoint counts as one that failed: one more retry on the stored
+    // tally, and its times down are kept there (the survivor part, which enters after this one,
+    // still holds them).
+    const givenUp = live ? lost + downsNow() : undefined;
+    lost = 0;
+    live = true;
     if (payload && payload.resume) {
-      // A run given up for its checkpoint counts as one that failed: the tally is the stored one.
-      if (payload.retry) countRetry(c.id);
+      if (payload.retry) countRetry(c.id, givenUp);
       const kept = readCheckpoint();
       const at = kept && kept.chapter === c.id ? named(level, kept.id) : null;
       // A checkpoint this build cannot place (another level's, an edited one) is no checkpoint:
@@ -83,6 +110,11 @@ export function createCheckpoint(ctx, host) {
         resume = kept;
         reached = at;
         retries = kept.tally.retries;
+        lost = kept.tally.downsAll - kept.tally.downs;
+        // A checkpoint behind a door an event opens (the gate, owner's decision D-1): the run
+        // finds that door open all the way, whatever step it had reached when this was written.
+        // The motor has run on to its end since, and the part of the event finds its event had.
+        if (at.door && level.doors[at.door]) kept.doors[at.door] = level.doors[at.door].steps;
         const spot = at.spawn[0];
         host.place(spot.x, spot.z, Number.isFinite(at.yaw) ? at.yaw : level.start.yaw, kept.time);
       }
@@ -121,16 +153,20 @@ export function createCheckpoint(ctx, host) {
     const doors = {};
     for (const key of Object.keys(level.doors)) doors[key] = level.doors[key].step;
     const draws = road.draws;
+    const weapons = ctx.weapons.snapshot();
+    // Written from the ground, the hand holds the pistol alone: the gun that was put away for it
+    // is the one a start from here has in the hand.
+    if (survivor.down && survivor.held) weapons.current = survivor.held;
     const ok = !!writeCheckpoint({
       chapter: chapter.id, id: cp.id, time: host.run.clock,
       // The items of the draw with what the director has ordered onto the road since: on a start
       // from here the same things lie in the same places.
       draws: { guns: draws.guns, standers: draws.standers, items: items ? items.laid : draws.items },
       survivors: survivor.store(),
-      weapons: ctx.weapons.snapshot(),
+      weapons,
       taken: items ? items.taken.slice().sort((a, b) => a - b) : [],
       doors,
-      tally: { downs: survivor.downs, retries },
+      tally: { downs: survivor.downs, retries, downsAll: lost + survivor.downs },
     });
     reached = cp;
     if (ok) wrote += 1; else refused += 1;
@@ -142,20 +178,25 @@ export function createCheckpoint(ctx, host) {
 
   function step() {
     if (!chapter || waiting.length === 0) return;
-    const survivor = host.part('survivor');
-    // Not from the ground: a checkpoint keeps a survivor who stands.
-    if (survivor && survivor.down) return;
+    // From the ground as well (D-3): a start from here stands, whoever wrote it.
     if (!ctx.player.alive) return;
     const next = waiting[0];
     if (host.run.metres < next.metres + PAST) return;
+    // Behind a door an event opens: only when that event says a body is through it.
+    if (next.door) {
+      const gate = host.part('gate');
+      if (gate && gate.door === next.door && !gate.through()) return;
+    }
     waiting.shift();
     write(next.id);
   }
 
   /** The run has ended (src/campaign/index.js calls every part's end() with its result). */
   function end(result) {
+    live = false;
     result.retries = retries;
     result.checkpoint = reached ? reached.id : null;
+    result.downsAll = lost + downsNow();
     if (result.done) {
       // Finished: the checkpoint is gone and the chapter is done, with its time. The lamps are
       // the survivors who arrived (design 6.5): in the prologue, the player.
@@ -163,8 +204,22 @@ export function createCheckpoint(ctx, host) {
       for (const s of host.squad) if (s.alive !== false) lamps += 1;
       finishChapter(result.chapter, { lamps, time: result.time });
     } else if (result.failed) {
-      countRetry(result.chapter);
+      countRetry(result.chapter, result.downsAll);
+      result.next = nextStart(result.chapter);
     }
+  }
+
+  /** The run was left for the title or the wave game: nothing of it is given up later. */
+  function leave() {
+    live = false;
+  }
+
+  /** The health a start at a stored checkpoint gives: all of it at the chapter's start, at least resumeHealth beyond. */
+  function healthAt(kept, beyond) {
+    const most = ctx.player && ctx.player.maxHealth > 0 ? ctx.player.maxHealth : 100;
+    if (!beyond) return most;
+    const human = kept.survivors.find((s) => s.id === 'human') || kept.survivors[0];
+    return Math.min(most, Math.max(R.resumeHealth, human.health));
   }
 
   function stored() {
@@ -179,24 +234,40 @@ export function createCheckpoint(ctx, host) {
     const cp = list.find((c) => c.id === kept.id) || null;
     if (!cp) return null;
     // The chapter's start is the checkpoint a run begins at (enter() above takes the same one).
-    const start = list.find((c) => c.id === 'start') || list[0];
+    const beyond = cp !== startOf(list);
     return {
-      chapter: kept.chapter, id: kept.id, zh: cp.zh || null, en: cp.en || null, beyond: cp !== start,
+      chapter: kept.chapter, id: kept.id, zh: cp.zh || null, en: cp.en || null, beyond,
       time: kept.time, downs: kept.tally.downs, retries: kept.tally.retries,
+      health: healthAt(kept, beyond), floor: R.resumeHealth,
     };
+  }
+
+  /**
+   * Where the next try of a chapter starts, and with what: {id, zh, en, beyond, health, clock}.
+   * The stored checkpoint; with nothing stored (storage refused it), the chapter's start.
+   */
+  function nextStart(chapterId) {
+    const kept = stored();
+    if (kept && kept.chapter === chapterId) return { id: kept.id, zh: kept.zh, en: kept.en, beyond: kept.beyond, health: kept.health, clock: kept.time };
+    const source = host.source(chapterId);
+    const start = source ? startOf(source.checkpoints || []) : null;
+    if (!start) return null;
+    return { id: start.id, zh: start.zh || null, en: start.en || null, beyond: false, health: healthAt(null, false), clock: 0 };
   }
 
   function snapshot() {
     return {
-      reached: reached ? reached.id : null, resumed: !!resume, retries, wrote, refused,
+      reached: reached ? reached.id : null, resumed: !!resume, retries, wrote, refused, downsAll: lost + downsNow(),
       ahead: waiting.map((cp) => cp.id),
     };
   }
 
   return {
     name: 'checkpoint',
-    enter, ready, step, end, snapshot, stored, write,
+    enter, ready, step, end, leave, snapshot, stored, write,
+    record: (id) => chapterRecord(id),
     get resume() { return resume; },
+    get beyond() { return !!resume && !!chapter && reached !== startOf(chapter.level.checkpoints); },
     get reached() { return reached ? reached.id : null; },
     get retries() { return retries; },
   };

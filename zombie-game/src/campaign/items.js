@@ -473,9 +473,13 @@ export function createItems(ctx, host) {
     const weapons = guns();
     const said = { id: thing.id, kind: thing.kind, gun: thing.gun, spot: thing.spot, x: thing.x, z: thing.z, tier: thing.tier, time: host.run.time };
     if (thing.kind === 'gun') {
-      // Unlocked with its starting reserve, and in the hand (weapons.unlock); a gun carried
-      // already gives what an ammunition item would have given.
+      // Unlocked with its starting reserve, and in the hand at once (owner's decision D-4;
+      // weapons.unlock changes guns the way the game's own change does, so a reload in progress
+      // on the gun that was in the hand is dropped). A player who is down keeps the pistol: the
+      // found gun is carried, and `inHand` is not said. A gun carried already gives what an
+      // ammunition item would have given.
       if (!weapons.unlock(thing.gun)) weapons.addAmmo(R.ammoFraction);
+      else if (weapons.current && weapons.current.id === thing.gun) said.inHand = true;
     } else if (thing.kind === 'box') {
       if (!host.part('survivor').takeBox()) return false;
       said.boxes = host.part('survivor').boxes;

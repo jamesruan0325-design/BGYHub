@@ -397,11 +397,11 @@ const tidied = (text) => text.replace(/\s+/g, ' ').trim();
 const PARAMETER = /\{\w+\}/g;
 // Controls that read one entry of the tables each, whatever screen is up: [selector, key].
 const MENU_WORDING = [
-  ['#btn-start span', 'hud.menu.start'], ['#btn-resume span', 'hud.menu.resume'], ['#btn-again span', 'hud.menu.again'],
+  ['#btn-start .btn-lines > span:first-child', 'hud.menu.start'], ['#btn-resume span', 'hud.menu.resume'], ['#btn-again span', 'hud.menu.again'],
   ['#btn-settings', 'hud.settings.title'], ['#btn-settings-back', 'hud.menu.back'], ['#btn-quit', 'hud.menu.quit'],
   ['#set-language legend', 'hud.settings.language'],
   // ... and those of the second game (src/lang/campaign.js).
-  ['#btn-campaign > span:first-child', 'campaign.mode'], ['#btn-walk', 'campaign.end.walk'], ['#btn-pause-retry', 'campaign.menu.retry'],
+  ['#btn-campaign > span:first-child', 'campaign.mode'], ['#btn-walk', 'campaign.end.walk'], ['#btn-pause-retry > span:first-child', 'campaign.menu.retry'],
   ['#end-next', 'campaign.end.next'],
 ];
 // The spine of the menu names the screen that is up, or the open panel. The second game's screens are named
@@ -1476,7 +1476,7 @@ const road = (page) => page.evaluate((key) => {
     game: ctx.game, mode: ctx.state.mode, screen: root.dataset.screen || '', end: root.dataset.end || '',
     chapter: s.chapter, clock: s.clock, guide: s.guide ? s.guide.key : null, use: s.use ? s.use.verb : null, doors: s.doors ? s.doors.steps : {},
     reached: s.checkpoint ? s.checkpoint.reached : null, resumed: s.checkpoint ? s.checkpoint.resumed : null, retries: s.checkpoint ? s.checkpoint.retries : null,
-    coach: s.coach ? s.coach.line : null, health: ctx.player.health, boxes: s.survivor ? s.survivor.boxes : null, downs: s.survivor ? s.survivor.downs : null,
+    coach: s.coach ? s.coach.line : null, health: ctx.player.health, boxes: s.survivor ? s.survivor.boxes : null, downs: s.survivor ? s.survivor.downs : null, downsAll: s.checkpoint ? s.checkpoint.downsAll : null,
     weapons: JSON.stringify(ctx.weapons.snapshot()), pos: [ctx.player.pos.x, ctx.player.pos.z],
     kept: save ? save.checkpoint : null, done: save ? Object.keys(save.chapters) : [], taught: save ? save.taught : [],
     act: act ? act.dataset.show || '' : '', focus: active && active !== document.body ? active.id : '',
@@ -1502,6 +1502,9 @@ async function roadStage(page, pass) {
   const calm = () => page.evaluate(() => { const d = window.__game.debug; d.bot = false; d.god = true; d.noSpawn = true; d.timeScale = 1; d.renderEvery = 8; });
   /** The player stood at a place of the level, looking up the road. */
   const stand = (x, z) => page.evaluate(([px, pz]) => { const P = window.__game.ctx.player; P.pos.set(px, 0, pz); P.vel.set(0, 0, 0); P.yaw = 0; P.pitch = 0; }, [x, z]);
+  /** The health a start at a stored checkpoint beyond the chapter's start gives: what was stored, and at least rules.resumeHealth (owner's decision D-2). */
+  const least = await page.evaluate(() => window.__game.ctx.config.campaign.rules.resumeHealth);
+  const gives = (kept) => Math.max(kept.survivors[0].health, least);
 
   // --- the title, nothing stored ---------------------------------------------------------
   stage = 'road: the title';
@@ -1511,8 +1514,18 @@ async function roadStage(page, pass) {
   await frames(page);
   let r = await road(page);
   check('road: nothing of the second game is stored before it is played', !r.keys.includes(ROAD_KEY), `stored: ${r.keys.join(', ') || 'nothing'}`);
-  check('road: the title offers the second game from its beginning', await visible(page, '#btn-campaign') && (await reads(page, '#btn-campaign-line')) === tidied(wording(lang, 'campaign.prologue'))
-    && !(await visible(page, '#btn-fresh')), `the button's second line reads ${quote(await reads(page, '#btn-campaign-line'))}`);
+  check('road: the title offers the second game from its beginning, and says what it is', await visible(page, '#btn-campaign') && (await reads(page, '#btn-campaign-line')) === tidied(wording(lang, 'campaign.title.about'))
+    && await visible(page, '#btn-campaign-line') && !(await visible(page, '#btn-fresh')), `the button's second line reads ${quote(await reads(page, '#btn-campaign-line'))}`);
+  // The wave game's record stands in the wave game's own button, under its name; with no record the line is empty.
+  const recordLine = await page.evaluate(() => { const el = document.querySelector('#title-best'); return { inside: !!el && el.closest('button') === document.querySelector('#btn-start'), text: el ? el.textContent.trim() : null }; });
+  await page.evaluate(() => window.__game.ctx.hud.showScreen('title', { best: { score: 4321, wave: 7 } }));
+  await frames(page);
+  const recordShown = await page.evaluate(() => { const el = document.querySelector('#title-best'); const b = el.getBoundingClientRect(); const own = document.querySelector('#btn-start').getBoundingClientRect();
+    return { text: el.textContent.replace(/\s+/g, ' ').trim(), within: b.width > 0 && b.left >= own.left && b.right <= own.right && b.top >= own.top && b.bottom <= own.bottom }; });
+  check('road: the wave game\'s record is read in the wave game\'s button', recordLine.inside && recordShown.within && recordShown.text.includes('4,321') && recordShown.text.includes('7'), `in the button: ${recordLine.inside}, within its box: ${recordShown.within}, it reads ${quote(recordShown.text)}`);
+  await page.evaluate(() => window.__game.ctx.events.emit('ui:quit', {}));
+  await untilMode(page, 'menu');
+  await frames(page);
   // The card's rows for the second game, each as "what is pressed: what it does".
   const card = await page.evaluate(() => Array.from(document.querySelectorAll('#manual .keys-road'), (row) => Array.from(row.children, (el) => el.textContent.replace(/\s+/g, ' ').trim()).join(': ')));
   const cardWants = pass.touch ? [`${tidied(wording(lang, 'campaign.card.touch'))}: ${tidied(wording(lang, 'campaign.card.touchDoes'))}`]
@@ -1533,6 +1546,10 @@ async function roadStage(page, pass) {
   check('road: the objective is on screen in the page\'s language', r.guide !== null && goal === tidied(wording(lang, r.guide)) && await page.evaluate(() => document.querySelector('#cg-goal').classList.contains('is-on')),
     `${r.guide}: ${quote(goal)}`);
   check('road: a run that begins stores the chapter\'s start', !!r.kept && r.kept.id === 'start' && r.reached === 'start', carried(r.kept));
+  // The hint at the foot is the second game's own, with its two keys, or the thumbs' on a touch page.
+  const hint = await reads(page, '#hud-coach');
+  const hintOn = await page.evaluate(() => { const el = document.querySelector('#hud-coach'); return el.classList.contains('is-on') && el.classList.contains('is-road') && !el.classList.contains('is-line'); });
+  check('road: the first-run hint is the second game\'s, in the page\'s language', hintOn && hint === tidied(wording(lang, pass.touch ? 'campaign.hint.touch' : 'campaign.hint.keys')), quote(hint));
   if (pass.touch) {
     const names = await page.evaluate(() => ['use', 'med'].map((role) => { const el = document.querySelector(`#touch-root .tc-${role}`); return el ? [el.getAttribute('aria-label'), el.textContent.replace(/\s+/g, ' ').trim()] : null; }));
     check('road: the two held buttons are up, named in the page\'s language', JSON.stringify(names) === JSON.stringify([
@@ -1569,12 +1586,25 @@ async function roadStage(page, pass) {
   check('road: a medicine box lies in the first shelter', !!box);
   if (box) {
     await stand(box.x, box.z + 0.5);
+    // The line waits its turn: the hint of the first run and the toast of the box are read first. While they are
+    // up, no line is; the wait is run at four times the clock's pace.
+    await untilRoad(() => window.__game.campaign.snapshot().survivor.boxes === 1);
+    await frames(page, 2);
+    const early = await page.evaluate(() => ({ telling: window.__game.ctx.hud.telling(), line: window.__game.campaign.snapshot().coach.line, waiting: window.__game.campaign.snapshot().coach.waiting,
+      shown: document.querySelector('#hud-coach').classList.contains('is-line') }));
+    check('road: while the hint and the toast of the box are up, the line about the box waits', early.telling === true && early.line === null && early.waiting.includes('box') && !early.shown,
+      `something is being told: ${early.telling}; line ${early.line}, waiting ${early.waiting.join(', ') || 'none'}`);
+    await page.evaluate(() => { window.__game.debug.timeScale = 4; });
     check('road: the box is taken, and the first-run line about it comes up', await untilRoad(() => { const s = window.__game.campaign.snapshot(); return s.survivor.boxes === 1 && s.coach.line === 'box'; }),
       `medicine ${(await road(page)).boxes}, line ${(await road(page)).coach}`);
+    await page.evaluate(() => { window.__game.debug.timeScale = 1; });
     await frames(page, 2);
     const line = await reads(page, '#hud-coach');
     const lineOn = await page.evaluate(() => { const el = document.querySelector('#hud-coach'); return el.classList.contains('is-on') && el.classList.contains('is-line'); });
     check('road: the line is on screen in the page\'s language', lineOn && line === tidied(wording(lang, pass.touch ? 'campaign.coach.touchBox' : 'campaign.coach.box')), quote(line));
+    const alone = await page.evaluate(() => ({ telling: window.__game.ctx.hud.telling(), covered: document.querySelector('#hud-coach').classList.contains('is-covered'),
+      toasts: Array.from(document.querySelectorAll('#hud-toasts .toast-body')).filter((el) => el.textContent.trim() !== '' && getComputedStyle(el).opacity > 0.05 && el.getBoundingClientRect().height > 1).length }));
+    check('road: ... with no toast and no new-weapon plate up beside it', alone.telling === false && !alone.covered && alone.toasts === 0, `something else is being told: ${alone.telling}; toasts on screen: ${alone.toasts}`);
   }
 
   // --- a checkpoint beyond the start ---------------------------------------------------------
@@ -1608,6 +1638,12 @@ async function roadStage(page, pass) {
   for (const id of ['btn-resume', 'btn-pause-retry', 'btn-chapter', 'btn-restart', 'btn-settings', 'btn-quit']) pauseButtons[id] = await visible(page, `#${id}`);
   check('road: its buttons are resume, retry from checkpoint, restart chapter, settings and quit', JSON.stringify(pauseButtons) === JSON.stringify({
     'btn-resume': true, 'btn-pause-retry': true, 'btn-chapter': true, 'btn-restart': false, 'btn-settings': true, 'btn-quit': true }), JSON.stringify(pauseButtons));
+  // Each of the two ways back says what it costs, under its name, before it is pressed (and without a pointer over it).
+  const startName = await page.evaluate((zh) => { const cp = window.__game.campaign.chapter.level.checkpoints.find((c) => c.id === 'start'); return zh ? cp.zh : cp.en; }, lang === 'zh');
+  const costs = [await reads(page, '#pause-retry-cost'), await reads(page, '#pause-restart-cost')];
+  const costsWanted = [tidied(filled(lang, 'campaign.pause.retryCost', { name: place })), tidied(filled(lang, 'campaign.pause.restartCost', { name: startName }))];
+  check('road: each way back says its cost before the press', JSON.stringify(costs) === JSON.stringify(costsWanted) && await visible(page, '#pause-retry-cost') && await visible(page, '#pause-restart-cost'),
+    `${JSON.stringify(costs)}, expected ${JSON.stringify(costsWanted)}`);
   check('road: the resume button has the focus', r.focus === 'btn-resume', `focus on ${r.focus || 'nothing'}`);
   await checkWording(page, pass, 'road: pause');
   await shot(page, pass.touch ? 'mobile-road-pause' : 'desktop-road-pause');
@@ -1631,12 +1667,29 @@ async function roadStage(page, pass) {
   await frames(page);
   r = await road(page);
   check('road: one press on "restart chapter" restarts nothing and says what a second would lose', r.mode === 'paused' && r.kept && r.kept.id === ROAD_CHECKPOINT
-    && (await reads(page, '#btn-chapter')) === tidied(wording(lang, 'campaign.menu.sure')), `mode=${r.mode}, the button reads ${quote(await reads(page, '#btn-chapter'))}`);
+    && (await reads(page, '#btn-chapter-text')) === tidied(wording(lang, 'campaign.menu.sure')) && !(await visible(page, '#pause-restart-cost')), `mode=${r.mode}, the button reads ${quote(await reads(page, '#btn-chapter-text'))}`);
   if (pass.touch) await page.tap('#btn-resume'); else await page.keyboard.press('KeyP');
   check(`road: ${pass.touch ? 'a tap on resume' : 'P'} resumes`, await untilMode(page, 'playing'));
 
   // --- a chapter that is lost ------------------------------------------------------------------
   stage = 'road: a lost chapter';
+  // The try that is lost has a time down of its own: the finished screen further down counts it (every try's).
+  await page.evaluate(() => { const G = window.__game; const god = G.debug.god; G.debug.god = false; G.ctx.player.damage(G.ctx.player.health + 500, null, 'melee'); G.debug.god = god; });
+  await frames(page);
+  r = await road(page);
+  check('road: the player is down before the chapter is lost', r.act === 'down' && r.downs === 1 && r.downsAll === 1, `act ${r.act || 'none'}, down ${r.downs}, in every try ${r.downsAll}`);
+  // The down view says the way up as the survivor part gives it (its snapshot's `reach`): the box that is carried;
+  // or one a crawl gets to, with its metres and an arrow; or none, and then the way out of the try where it is offered.
+  const downView = await page.evaluate(() => {
+    const s = window.__game.campaign.snapshot().survivor;
+    const on = (id) => document.getElementById(id).classList.contains('is-on');
+    return { boxes: s.boxes, reach: s.reach, way: document.getElementById('cg-down-way').textContent.replace(/\s+/g, ' ').trim(), arrow: on('cg-down-arrow'), give: on('cg-down-give') };
+  });
+  const downWants = downView.boxes > 0 ? { way: wording(lang, pass.touch ? 'campaign.down.touchBox' : 'campaign.down.box'), arrow: false, give: false }
+    : downView.reach && downView.reach.box ? { way: filled(lang, 'campaign.down.reach', { n: Math.max(1, Math.round(downView.reach.box.metres)) }), arrow: true, give: false }
+      : { way: wording(lang, 'campaign.down.none'), arrow: false, give: !!downView.reach && downView.reach.giveUp.offered };
+  check('road: the down view names the way up as the rules give it', !!downView.reach && downView.way === tidied(downWants.way) && downView.arrow === downWants.arrow && downView.give === downWants.give,
+    `${downView.boxes} carried, reach ${JSON.stringify(downView.reach)}; the view: ${quote(downView.way)}, arrow ${downView.arrow}, way out ${downView.give}; expected ${quote(tidied(downWants.way))}, ${downWants.arrow}, ${downWants.give}`);
   await page.evaluate(() => window.__game.campaign.fail());
   check('road: a failure shows the failed screen', await untilRoad(() => { const d = document.querySelector('#hud-root').dataset; return d.screen === 'chapterend' && d.end === 'failed'; }));
   await until(page, () => !document.querySelector('#menu').classList.contains('is-arming'));
@@ -1645,6 +1698,40 @@ async function roadStage(page, pass) {
   const lostLine = await reads(page, '#end-checkpoint');
   check('road: it names the checkpoint the retry starts from, and the time', lostLine === tidied(filled(lang, 'campaign.end.checkpoint', { name: place })) && await visible(page, '#end-checkpoint')
     && (await reads(page, '#end-time')) === clockText(r.clock), `${quote(lostLine)}, time ${quote(await reads(page, '#end-time'))}`);
+  // Where the next try begins, and with what: the result of the failed run says it (campaign:end `next`), and it
+  // is what the checkpoint part's stored() gives: the stored health, and never under the rules' least. Both
+  // forms of the line are then put up with a result of their own, and read.
+  const nextSaid = await page.evaluate(() => { const G = window.__game; const kept = G.campaign.stored();
+    return { id: kept.id, zh: kept.zh, en: kept.en, beyond: kept.beyond, health: kept.health, clock: kept.time, floor: kept.floor, rule: G.ctx.config.campaign.rules.resumeHealth }; });
+  const fromLine = await reads(page, '#end-from');
+  check('road: under it, where the next try begins and with what', nextSaid.beyond === true && nextSaid.floor === nextSaid.rule && nextSaid.health >= nextSaid.floor && nextSaid.health === gives(kept)
+    && fromLine === tidied(filled(lang, 'campaign.end.from', { name: place, n: Math.round(Math.min(nextSaid.floor, nextSaid.health)), time: clockText(nextSaid.clock) })) && await visible(page, '#end-from'),
+    `${quote(fromLine)}; a start there gives ${nextSaid.health} health, at least ${nextSaid.floor}`);
+  const fromForms = [];
+  for (const beyond of [true, false]) {
+    await page.evaluate(([far, placeNames, clock]) => {
+      const G = window.__game; const start = G.campaign.chapter.level.checkpoints.find((c) => c.id === 'start');
+      const next = far ? { id: placeNames.id, zh: placeNames.zh, en: placeNames.en, beyond: true, health: 60, clock: 75 } : { id: start.id, zh: start.zh, en: start.en, beyond: false, health: 100, clock: 0 };
+      G.ctx.hud.showScreen('chapterend', { chapter: 'c1', done: false, failed: true, time: clock, downs: 1, retries: 0, next });
+    }, [beyond, await page.evaluate((id) => window.__game.campaign.chapter.level.checkpoints.find((c) => c.id === id), ROAD_CHECKPOINT), r.clock]);
+    await frames(page);
+    fromForms.push(await visible(page, '#end-from') ? await reads(page, '#end-from') : null);
+  }
+  // "At least" is the rules' least health for such a start, whatever this start gives: a result whose next
+  // try has 2 more than the least is read, and the line names the least.
+  await page.evaluate(([clock, next]) => window.__game.ctx.hud.showScreen('chapterend', { chapter: 'c1', done: false, failed: true, time: clock, downs: 1, downsAll: 1, retries: 0, next }),
+    [r.clock, { id: nextSaid.id, zh: nextSaid.zh, en: nextSaid.en, beyond: true, health: nextSaid.floor + 2, clock: 75 }]);
+  await frames(page);
+  const leastLine = await reads(page, '#end-from');
+  check('road: "at least" on that line is the rules\' least health, not the health this start gives',
+    leastLine === tidied(filled(lang, 'campaign.end.from', { name: place, n: nextSaid.floor, time: clockText(75) })), `${quote(leastLine)} for a start with ${nextSaid.floor + 2}`);
+  await page.evaluate(([clock, next]) => window.__game.ctx.hud.showScreen('chapterend', { chapter: 'c1', done: false, failed: true, time: clock, downs: 1, downsAll: 1, retries: 0, next }),
+    [r.clock, { id: nextSaid.id, zh: nextSaid.zh, en: nextSaid.en, beyond: nextSaid.beyond, health: nextSaid.health, clock: nextSaid.clock }]);
+  await until(page, () => !document.querySelector('#menu').classList.contains('is-arming'));
+  await frames(page);
+  const fromWanted = [tidied(filled(lang, 'campaign.end.from', { name: place, n: 60, time: clockText(75) })), tidied(filled(lang, 'campaign.end.fromStart', { name: startName }))];
+  check('road: a result that says where the next try begins is read in both its forms', JSON.stringify(fromForms) === JSON.stringify(fromWanted), `${JSON.stringify(fromForms)}, expected ${JSON.stringify(fromWanted)}`);
+  r = await road(page);
   check('road: its first button retries from the checkpoint and has the focus', (await reads(page, '#btn-retry')) === tidied(wording(lang, 'campaign.menu.retry')) && await visible(page, '#btn-retry')
     && r.focus === 'btn-retry' && await visible(page, '#btn-quit') && !(await visible(page, '#btn-walk')) && !(await visible(page, '#end-downs')), `focus on ${r.focus || 'nothing'}`);
   if (!pass.touch) {
@@ -1678,9 +1765,9 @@ async function roadStage(page, pass) {
   await frames(page);
   r = await road(page);
   const near = (a, b) => Math.hypot(a[0] - b.x, a[1] - b.z) < 1.5;
-  check('road: the retry starts at the checkpoint with what was carried there', r.resumed === true && r.reached === ROAD_CHECKPOINT && near(r.pos, market) && r.health === kept.survivors[0].health
+  check('road: the retry starts at the checkpoint with what was carried there', r.resumed === true && r.reached === ROAD_CHECKPOINT && near(r.pos, market) && r.health === gives(kept)
     && r.boxes === kept.survivors[0].boxes && r.weapons === JSON.stringify(kept.weapons) && r.clock === kept.time && r.retries === 1,
-    `${carried(kept)}; the run: at ${fmt(r.pos[0])}, ${fmt(r.pos[1])}, health ${r.health}, medicine ${r.boxes}, ${r.weapons}, time ${r.clock}, retries ${r.retries}`);
+    `${carried(kept)}, and a start there gives ${gives(kept)} health; the run: at ${fmt(r.pos[0])}, ${fmt(r.pos[1])}, health ${r.health}, medicine ${r.boxes}, ${r.weapons}, time ${r.clock}, retries ${r.retries}`);
   await page.evaluate(() => { window.__game.debug.timeScale = 1; });
 
   // --- a chapter that is finished ----------------------------------------------------------------
@@ -1691,9 +1778,10 @@ async function roadStage(page, pass) {
   await frames(page);
   r = await road(page);
   const numbers = [await reads(page, '#end-time'), await reads(page, '#end-downs'), await reads(page, '#end-retries')];
-  const wanted = [clockText(r.clock), tidied(filled(lang, 'campaign.end.count', { n: r.downs })), tidied(filled(lang, 'campaign.end.count', { n: 1 }))];
-  check('road: it shows the time, the times down and the retries', JSON.stringify(numbers) === JSON.stringify(wanted) && await visible(page, '#end-downs') && await visible(page, '#end-retries'),
-    `${JSON.stringify(numbers)}, expected ${JSON.stringify(wanted)}`);
+  // The times down are those of every try since the chapter was begun (the lost try's one), not the arriving try's own.
+  const wanted = [clockText(r.clock), tidied(filled(lang, 'campaign.end.count', { n: r.downsAll })), tidied(filled(lang, 'campaign.end.count', { n: 1 }))];
+  check('road: it shows the time, the times down of every try and the retries', r.downsAll === 1 && r.downs === 0 && JSON.stringify(numbers) === JSON.stringify(wanted) && await visible(page, '#end-downs') && await visible(page, '#end-retries'),
+    `${JSON.stringify(numbers)}, expected ${JSON.stringify(wanted)}; down ${r.downs} in the try that arrived, ${r.downsAll} in every try`);
   check('road: it says what comes next, and offers to walk it again or to quit', await visible(page, '#end-next') && await visible(page, '#btn-walk') && await visible(page, '#btn-quit')
     && !(await visible(page, '#btn-retry')) && !(await visible(page, '#end-checkpoint')) && r.focus === 'btn-quit', `focus on ${r.focus || 'nothing'}`);
   check('road: a finished chapter clears its checkpoint and is kept as done', r.kept === null && r.done.includes('c1'), `checkpoint ${r.kept ? r.kept.id : 'none'}, done: ${r.done.join(', ') || 'none'}`);
@@ -1702,10 +1790,12 @@ async function roadStage(page, pass) {
   if (pass.touch) await page.tap('#btn-quit'); else await page.keyboard.press('Enter');
   check(`road: ${pass.touch ? 'a tap on quit' : 'Enter'} goes back to the title`, await untilMode(page, 'menu'));
   await frames(page);
-  check('road: with the chapter finished the title offers it from its beginning', (await reads(page, '#btn-campaign-line')) === tidied(wording(lang, 'campaign.prologue')) && !(await visible(page, '#btn-fresh')),
-    `the button's second line reads ${quote(await reads(page, '#btn-campaign-line'))}`);
+  const best = await page.evaluate((key) => { const c = JSON.parse(window.localStorage.getItem(key)).chapters.c1; return c.best > 0 ? c.best : c.time; }, ROAD_KEY);
+  check('road: with the chapter finished the title says so, with the best time, and offers it from its beginning',
+    (await reads(page, '#btn-campaign-line')) === tidied(filled(lang, 'campaign.title.done', { time: clockText(best) })) && !(await visible(page, '#btn-fresh')),
+    `the button's second line reads ${quote(await reads(page, '#btn-campaign-line'))}, the best time stored is ${fmt(best)} s`);
   check('road: a chapter that has ended leaves the result screen\'s elements as they were', (await resultTree()) === resultBefore, `${await resultTree()} elements, ${resultBefore} before`);
-  check('road: back on the title the hint at the foot of the play screen has its own words again', await page.evaluate(() => !document.querySelector('#hud-coach').classList.contains('is-line')));
+  check('road: back on the title the hint at the foot of the play screen has its own words again', await page.evaluate(() => { const c = document.querySelector('#hud-coach').classList; return !c.contains('is-line') && !c.contains('is-road') && !c.contains('is-covered'); }));
 
   // --- a run that is left at a checkpoint, and the page loaded again -------------------------------
   stage = 'road: leaving a run at its checkpoint';
@@ -1753,8 +1843,8 @@ async function roadStage(page, pass) {
   await frames(page);
   r = await road(page);
   check('road: the run goes on at the checkpoint with the health, guns, medicine, grenades and time that were stored', r.resumed === true && r.reached === ROAD_CHECKPOINT && near(r.pos, market)
-    && r.health === left.survivors[0].health && r.boxes === left.survivors[0].boxes && r.weapons === JSON.stringify(left.weapons) && r.clock === left.time,
-    `${carried(left)}; the run: at ${fmt(r.pos[0])}, ${fmt(r.pos[1])}, health ${r.health}, medicine ${r.boxes}, ${r.weapons}, time ${r.clock}`);
+    && r.health === gives(left) && r.boxes === left.survivors[0].boxes && r.weapons === JSON.stringify(left.weapons) && r.clock === left.time,
+    `${carried(left)}, and a start there gives ${gives(left)} health; the run: at ${fmt(r.pos[0])}, ${fmt(r.pos[1])}, health ${r.health}, medicine ${r.boxes}, ${r.weapons}, time ${r.clock}`);
   check('road: what was said once is not said again after the page is loaded again', r.taught.includes('box'), `taught: ${r.taught.join(', ') || 'nothing'}`);
 
   // --- the pause screen's two ways back, and the title's way to start over -------------------------
@@ -1765,8 +1855,12 @@ async function roadStage(page, pass) {
   check('road: "retry from checkpoint" on the pause screen starts there again and counts a retry', await untilRoad(() => window.__game.ctx.state.mode === 'playing' && window.__game.campaign.snapshot().state === 'playing')
     && await untilRoad((n) => window.__game.campaign.snapshot().checkpoint.retries === n, left.tally.retries + 1), `retries ${(await road(page)).retries}, ${left.tally.retries} stored before`);
   r = await road(page);
-  check('road: ... with what was carried there', r.resumed === true && near(r.pos, market) && r.health === left.survivors[0].health && r.weapons === JSON.stringify(left.weapons) && r.clock === left.time,
-    `at ${fmt(r.pos[0])}, ${fmt(r.pos[1])}, health ${r.health}, ${r.weapons}, time ${r.clock}`);
+  // The run says that it is a retry, from where, and the how-manieth.
+  const retriedWants = tidied(filled(lang, 'campaign.toast.retried', { name: place, n: left.tally.retries + 1 }));
+  const retriedSaid = await until(page, (words) => Array.from(document.querySelectorAll('#hud-toasts .toast-text')).some((el) => el.textContent.replace(/\s+/g, ' ').trim() === words), retriedWants, 6000);
+  check('road: ... and says so, with the place and the count', retriedSaid, `expected a toast ${quote(retriedWants)}; up: ${JSON.stringify(await page.evaluate(() => Array.from(document.querySelectorAll('#hud-toasts .toast-text'), (el) => el.textContent.trim())))}`);
+  check('road: ... with what was carried there', r.resumed === true && near(r.pos, market) && r.health === gives(left) && r.weapons === JSON.stringify(left.weapons) && r.clock === left.time,
+    `a start there gives ${gives(left)} health; at ${fmt(r.pos[0])}, ${fmt(r.pos[1])}, health ${r.health}, ${r.weapons}, time ${r.clock}`);
   stage = 'road: restarting the chapter';
   await page.evaluate(() => window.__game.pause());
   await untilMode(page, 'paused');

@@ -413,7 +413,7 @@ test('a shelter gives the bar back whole and the dead return with 25 health', ()
   assert.equal(s.bar, 40);
 });
 
-test('a checkpoint: what is stored is plain data, and a restart gives at least 25 health and the dead back', () => {
+test('a checkpoint: what is stored is plain data, and a restart gives at least 60 health, on the feet, and the dead back', () => {
   const s = human({ health: 12.4, downs: 2, boxes: 1 });
   const m = mate('xiaoman', { health: 0, dead: true, downs: 1, boxes: 0 });
   const stored = rules.store([s, m]);
@@ -426,11 +426,27 @@ test('a checkpoint: what is stored is plain data, and a restart gives at least 2
   const a = human({ health: 1, down: true, bar: 3, downs: 3, boxes: 0 });
   const b = mate('xiaoman', { dead: true, health: 0 });
   rules.restore([a, b], stored);
-  assert.deepEqual([a.health, a.downs, a.boxes, a.down, a.dead, a.bar], [25, 2, 1, false, false, 0]);
-  assert.deepEqual([b.health, b.downs, b.boxes, b.down, b.dead], [25, 1, 0, false, false]);
+  assert.deepEqual([a.health, a.downs, a.boxes, a.down, a.dead, a.bar], [60, 2, 1, false, false, 0]);
+  assert.deepEqual([b.health, b.downs, b.boxes, b.down, b.dead], [60, 1, 0, false, false]);
+  assert.equal(CONFIG.campaign.rules.resumeHealth, 60);
+  // What was stored of one who lay on the ground (1 health, the bar running) restores the same way:
+  // standing, with the least a start gives, and the times down that pick the next bar as they were.
+  const lying = human({ health: 1, down: true, bar: 17, downs: 2, boxes: 0 });
+  const kept = rules.store([lying]);
+  assert.deepEqual(kept, [{ id: 'human', health: 1, downs: 2, boxes: 0, dead: false }]);
+  const up = human();
+  rules.restore([up], kept);
+  assert.deepEqual([up.health, up.down, up.bar, up.downs], [60, false, 0, 2]);
+  rules.goDown(up);
+  assert.equal(up.bar, 12, 'the third time down: the third bar');
   const healthy = human();
   rules.restore([healthy], [{ id: 'human', health: 88, downs: 0, boxes: 5, dead: false }]);
-  assert.deepEqual([healthy.health, healthy.boxes], [88, 1], 'health above 25 is kept; boxes are cut to what can be carried');
+  assert.deepEqual([healthy.health, healthy.boxes], [88, 1], 'health above 60 is kept; boxes are cut to what can be carried');
+  // The caller may name another least: all there is (the chapter's start), or less.
+  rules.restore([healthy], [{ id: 'human', health: 30, downs: 0, boxes: 0, dead: false }], Infinity);
+  assert.equal(healthy.health, 100);
+  rules.restore([healthy], [{ id: 'human', health: 30, downs: 0, boxes: 0, dead: false }], 25);
+  assert.equal(healthy.health, 30);
   rules.restore([healthy], null);
   assert.deepEqual([healthy.health, healthy.downs, healthy.boxes], [100, 0, 0], 'without data: a fresh survivor');
 });

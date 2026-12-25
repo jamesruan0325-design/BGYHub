@@ -40,7 +40,8 @@ import { mulberry32, rayAABB } from '../mathutil.js';
 import {
   createKit, barrierLine, carWreck, pickupWreck, busWreck, tankerTruck, container, lampPost, SODIUM, TINT, toTexture,
 } from '../world.js';
-import { townSigns, TOWN_SIGN } from './signs.js';
+import { townSigns, TOWN_SIGN, arenaInEnglish, putBack } from './signs.js';
+import { getLanguage } from '../i18n.js';
 import { GROUND, RY, drawDress, drawSolid, pavingsOf } from './dress.js';
 
 const WATER = { mat: 'matte', tint: 0x1d3b4a, depth: 1.3, beyond: 220 }; // the surface lies `depth` under the ground and runs on past the map's edge into the fog
@@ -144,7 +145,9 @@ export function createLevelWorld(ctx, level, options = {}) {
   // Painting the whole atlas is the dearest single thing of a chapter's build, so the build
   // paints only what the room the run starts in shows with its shutter down; the rest follows
   // a few regions a frame once the chapter is shown (see update), long before a door opens.
-  const signs = townSigns();
+  // The signs are painted in the page's language as it is now (src/campaign/signs.js); a start
+  // of a run on a page whose language has changed since paints them again (signsFor below).
+  let signs = townSigns(getLanguage());
   signs.paint(SIGNS_AT_START);
   const townTexture = toTexture(signs.canvas, { anisotropy: Math.min(cfg.signAnisotropy, maxAnisotropy) });
   const townMaterial = new THREE.MeshLambertMaterial({ map: townTexture, alphaTest: 0.5, vertexColors: true });
@@ -722,8 +725,41 @@ export function createLevelWorld(ctx, level, options = {}) {
     }
   }
 
+  // Four regions of the arena's atlas hang in this town too. While the chapter is shown on the
+  // English page they are in English; when it is hidden the arena has its own back, pixel for
+  // pixel, so the wave game's station is as it was released on either page.
+  const arenaMap = shared.materials.signLit ? shared.materials.signLit.map : null;
+  const arenaCanvas = arenaMap && arenaMap.image && typeof arenaMap.image.getContext === 'function' ? arenaMap.image : null;
+  let arenaKept = null;                         // what the English was painted over, while it is
+
+  /** The town's signs in the page's language: painted over when it has changed since they were painted. */
+  function townIn(lang) {
+    const want = lang === 'en' ? 'en' : 'zh';
+    if (signs.lang === want) return;
+    // The first room's at once, the rest a few regions a frame (update).
+    signs = townSigns(want, signs.canvas);
+    signs.paint(SIGNS_AT_START);
+    townTexture.needsUpdate = true;
+  }
+
+  /** The arena's four regions in English, or as the arena painted them. */
+  function arenaIn(english) {
+    if (!arenaCanvas || english === !!arenaKept) return;
+    const g = arenaCanvas.getContext('2d');
+    if (english) {
+      arenaKept = arenaInEnglish(g);
+      if (!arenaKept) return;
+    } else {
+      putBack(g, arenaKept);
+      arenaKept = null;
+    }
+    arenaMap.needsUpdate = true;
+  }
+
   function setVisible(on) {
     const now = !!on;
+    // The signs follow the page's language, asked at every showing (a start of a run).
+    if (now) { const lang = getLanguage(); townIn(lang); arenaIn(lang === 'en'); } else arenaIn(false);
     if (now && !shown) {
       // The moon stands where the arena has it at this moment; the offset is taken afresh at every
       // showing, and the arena's own setVisible(true) puts light and target back.

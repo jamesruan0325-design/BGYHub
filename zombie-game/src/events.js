@@ -14,18 +14,26 @@
 //
 //  game:start        {}                                  a new run began (everything was reset)
 //  game:over         { stats }                           run ended; stats as built by main.js
-//  campaign:end      { chapter, done, failed, time, metres, progress, downs, retries, checkpoint }   a campaign run
-//                                                      ended, finished (done) or failed; game:over is not sent for it.
-//                                                      time, downs, retries are the result (time: the chapter's clock,
+//  campaign:end      { chapter, done, failed, time, metres, progress, downs, retries, checkpoint, downsAll, next? }   a
+//                                                      campaign run ended, finished (done) or failed; game:over is not sent
+//                                                      for it. time, downs, retries are the result (time: the chapter's clock,
 //                                                      which the first shutter starts; downs: times the player went
-//                                                      down; retries: times the chapter failed and was taken up
-//                                                      again); checkpoint: the id of the last one reached
+//                                                      down on the line of play that got here; retries: times the chapter
+//                                                      failed and was taken up again); checkpoint: the id of the last one
+//                                                      reached; downsAll: times down in every try since the chapter was
+//                                                      begun, the lost ones included. A failed run has next {id, zh, en,
+//                                                      beyond, health, clock}: the checkpoint the next try starts at, its
+//                                                      two names, whether it lies beyond the chapter's start, and the
+//                                                      health and the clock that try begins with
 //  campaign:door     { id, kind:'shutter'|'gate', step, open, resumed? }   a door of the chapter has moved; open: a body
 //                                                      can pass. A shutter that opens while the director rests starts the road.
 //                                                      resumed: nobody worked it, the run began beyond it
-//  campaign:use      { id, kind, verb, time, still, blocked }   the thing in reach of the player changed (id null: nothing).
-//                                                      kind 'kick'|'lift'|'fuse'|'chain'|'event'; verb and blocked are keys of the
-//                                                      string table; time: seconds to work it; still: standing beside it works it
+//  campaign:use      { id, kind, verb, time, still, blocked, refused }   the thing in reach of the player changed (id null:
+//                                                      nothing). kind 'kick'|'lift'|'fuse'|'chain'|'event'; verb and blocked are
+//                                                      keys of the string table; time: seconds to work it; still: standing
+//                                                      beside it works it; refused: null, or why it cannot be worked now, the
+//                                                      short name of `blocked`: at the last shutter 'outside' (another
+//                                                      survivor is not in yet) or 'doorway' (step further in)
 //  campaign:ring     { id, kind, by:'use'|'still', state:'begin'|'break'|'done', progress }   the ring on that thing began
 //                                                      to fill, emptied before it was full, or is full (the thing is done)
 //  campaign:gate     { id, state:'start'|'step'|'end'|'open', step, steps, elapsed, remaining, seconds, why? }   the gate's
@@ -35,6 +43,7 @@
 //  campaign:speaker  { id, state:'hit'|'out', health, saved, amount }   the loudspeaker was hurt, or shot out (saved: seconds
 //                                                      taken off the gate's remaining time)
 //  campaign:state    { state, from, why, time, metres } the director changed state: 'quiet'|'dread'|'tide'|'lull'|'hold'
+//                                                      why 'pass' (from 'dread' to 'quiet'): a Dread passed with no tide; no campaign:tide follows
 //  campaign:tide     { index, side:'ahead'|'behind', seconds, total, metres, progress, strain }   a tide's warning: its
 //                                                      first pulse comes from `side` in `seconds`
 //  campaign:spawn    { type, x, z, side, why, via:'cell'|'entry' }   an ordered zombie was created on a hidden place
@@ -44,7 +53,8 @@
 //  campaign:item     { spot, item:'box'|'ammo' }        the director wants this laid on item spot number `spot`
 //  campaign:lay      { id, kind:'box'|'ammo'|'grenade'|'gun', gun, spot, x, z, tier, why:'start'|'need' }   a thing lies
 //                                                      on the road now (gun: the weapon id, for a gun)
-//  campaign:take     { id, kind, gun, spot, x, z, tier, time, boxes?, grenades?, share? }   the player took it
+//  campaign:take     { id, kind, gun, spot, x, z, tier, time, boxes?, grenades?, share?, inHand? }   the player took it;
+//                                                      inHand true: a gun that went into the hand at once
 //  campaign:full     { id, kind, spot }                 the player stands on a thing there is no room for; once a visit
 //  campaign:heal     { phase:'start'|'cancel'|'done'|'refused', ... }   the medicine box. start {seconds, down}: the
 //                                                      hold began; cancel: let go before the end; done {healed, health,
@@ -53,7 +63,11 @@
 //  campaign:down     { count, bar, time, x, z, zone, metres, state, boxes }   the player went down: `bar` seconds to
 //                                                      live, `state` the director's at that moment
 //  campaign:downhit  { cost, bar }                      a blow taken while down took `cost` seconds off the bar
-//  campaign:stand    { health, by:'box', boxes, time }  the player is on their feet again
+//  campaign:stand    { health, by:'box'|'lift', boxes, time, shoved, grace }  the player is on their feet again; shoved:
+//                                                      how many infected were pushed back to make room; grace: seconds in
+//                                                      which nothing harms the player
+//  campaign:giveup   { }                                the player, down with no way up, held the use control to the end: the
+//                                                      try is given up. 'campaign:dead' and the failed run follow at once
 //  campaign:dead     { time, downs, zone, metres, state }   the bar ran out; `state`: the director's at the last going
 //                                                      down. The chapter has failed
 //  campaign:checkpoint { id, zh, en, time, how:'start'|'passed'|'resume'|'refused', stored }   a checkpoint was reached
@@ -63,8 +77,8 @@
 //                                                      it lies at: id 'raise'|'go'|'start'|'hold'|'pass'|'end'|'close'|
 //                                                      'none' (src/campaign/guide.js), key: the objective line's key in
 //                                                      the string table, place: the id of the next named place ahead
-//  campaign:coach    { id, args }                       a coach line came up: id 'box'|'cap'|'sleeper'|'box-at-gate'|
-//                                                      'speaker' (src/campaign/coach.js), args: what its sentence is
+//  campaign:coach    { id, args }                       a coach line came up: id 'take'|'box'|'cap'|'sleeper'|'saved'|
+//                                                      'gate'|'speaker' (src/campaign/coach.js), args: what its sentence is
 //                                                      filled with. Once for a save
 //  game:pause        {}        game:resume {}
 //  resize            { width, height }                   viewport size in CSS pixels

@@ -1,29 +1,40 @@
-// A part of a campaign run (src/campaign/index.js): the coach lines (owner's decision B-21). Five
+// A part of a campaign run (src/campaign/index.js): the coach lines (owner's decision B-21). Seven
 // sentences tell a first run what the play screen cannot show by itself, each at its first
 // occasion and once for a save:
 //
-//   box          a medicine box was taken              "You carry one medicine box. Hold F to use it"
-//   cap          health has stood at the cap for 3 s   "Health comes back only to 25. The rest takes medicine"
-//   sleeper      a sleeping infected is in view        "The one under the lamp is asleep. Go round it, ..."
-//   box-at-gate  the gate's control box is in view,    "The control box is right of the gate. Once started,
-//                the gate not started                   hold for 60 s"
-//   speaker      the loudspeaker played a notice       "The loudspeaker is calling them. Shoot it out"
+//   take      a thing to take lies within 6 m, and       "Anything that glows: walk into it to take it"
+//             nothing has been taken yet
+//   box       a medicine box was taken                  "You carry one medicine box. Hold F to use it"
+//   cap       health has stood at the cap for 3 s       "Health comes back only to 25. The rest takes medicine"
+//   sleeper   a sleeping infected is in view            "The ones standing still under a lamp are asleep. ..."
+//   saved     a checkpoint beyond the start was stored  "If you fall you start again here, with at least 60 health"
+//   gate      the gate's control box is in view,        "Once started it cannot be stopped: hold for 60 s"
+//             the gate not started
+//   speaker   the loudspeaker played a notice           "The loudspeaker calls them. Shoot it out: 15 s less"
 //
+// ('gate' was 'box-at-gate' in the preview: a save that holds the old id as taught has the new one.)
 // The words are in src/lang/campaign.js ('campaign.coach.…'); src/hud.js shows the line this part
-// names in the place of the wave game's first-run hint.
+// names in the place of the first-run hint.
 //
 // The rule (CONFIG.campaign.coach has the numbers):
 //   - A line whose occasion has come waits for its turn. One line is up at a time, for `show`
 //     seconds, and the next comes no sooner than `gap` seconds after it.
 //   - A line does not come up while the player is down or an infected that is awake stands within
-//     `fight` metres: nobody reads in a fight at arm's length.
+//     `fight` metres: nobody reads in a fight at arm's length. Nor while the screen is telling
+//     something else: a toast, the new-weapon plate or the first-run hint is up (ctx.hud.telling(),
+//     src/hud.js; where there is no HUD, in a test, nothing is).
 //   - A line that is no longer true where the player stands is not said (the box has been used, the
-//     sleeper is awake, the gate runs, the loudspeaker is out): it waits on.
+//     sleeper is awake, the gate runs, the loudspeaker is out or nothing on the screen points at
+//     it, the thing to take is out of view): it waits on.
 //   - A line that has waited `drop` seconds since its occasion was last there is dropped, untold: it
 //     will have its occasion again.
 //   - A line that came up is taught: the save's `taught` list keeps its id (src/campaign/save.js),
 //     and no later run on that save says it again. Where storage will not keep the list, the page
 //     remembers instead, so that a private window is not told the same thing at every retry.
+//   - `take` is also taught by doing: whoever has walked into a thing and taken it before the
+//     sentence came needs no sentence for it, and it is kept as taught without being said. (The
+//     first room's things are taken in the first seconds by most; said minutes later at the next
+//     thing on the road, the sentence told a player what they had done three times already.)
 //
 // What leaves this part (src/events.js): 'campaign:coach' when a line comes up; snapshot(), which
 // campaign.snapshot() carries as `coach`.
@@ -32,7 +43,13 @@ import { markTaught, wasTaught } from './save.js';
 import { createBodySight } from './sight.js';
 
 /** The lines, in the order they are tried when several wait. */
-export const COACH_LINES = ['box', 'cap', 'sleeper', 'box-at-gate', 'speaker'];
+export const COACH_LINES = ['take', 'box', 'cap', 'sleeper', 'saved', 'gate', 'speaker'];
+
+/** Ids the preview gave to a line that has another now: a save that was taught the old one has the new one. */
+export const COACH_WAS = { gate: 'box-at-gate' };
+
+/** Was line `id` taught, by its id or by the one it had (`has(id)`: the save, or a list, holds the id)? */
+export const taughtAs = (has, id) => has(id) || (!!COACH_WAS[id] && has(COACH_WAS[id]));
 
 // ---- the rule of each occasion: plain functions, for the part below and for its tests ----------
 
@@ -53,6 +70,23 @@ export function inView(eye, x, z, within, half, sees) {
   }
   return !sees || sees(x, z, eye.x, eye.z);
 }
+
+/**
+ * `take`: one of the things that lie on the road ({x, z}) is within `within` metres of `eye`
+ * with no wall between, whichever way the eye looks. The sentence is a rule about everything
+ * that glows, not a pointer at one thing, and the first room's things lie on both sides of
+ * where a run begins: a player who looks at the shutter must be told before they are through it.
+ */
+export function thingNear(eye, lying, within, sees) {
+  for (let i = 0; i < lying.length; i++) {
+    const t = lying[i];
+    if (Math.hypot(t.x - eye.x, t.z - eye.z) <= within && (!sees || sees(t.x, t.z, eye.x, eye.z))) return true;
+  }
+  return false;
+}
+
+/** `saved`: a checkpoint ('campaign:checkpoint') beyond the start was reached and stored. */
+export const checkpointSaved = (e) => !!e && e.how === 'passed' && e.stored !== false && e.id !== 'start';
 
 /** `box`: the thing that was taken ('campaign:take') is a medicine box. */
 export const boxTaken = (taken) => !!taken && taken.kind === 'box';
@@ -77,13 +111,20 @@ export function sleeperInView(eye, zombies, within, half, sees) {
   return false;
 }
 
-/** `box-at-gate`: the control box at `at` [x, z] is in view within `within` metres and nobody has started the gate. */
+/** `gate`: the control box at `at` [x, z] is in view within `within` metres and nobody has started the gate. */
 export function gateBoxInView(eye, gateState, at, within, half, sees) {
   return gateState === 'idle' && inView(eye, at[0], at[1], within, half, sees);
 }
 
 /** `speaker`: a notice was played ('campaign:notice') by a loudspeaker that can still be shot out. */
 export const noticeHeard = (notice, speakerAlive) => !!notice && speakerAlive === true;
+
+/**
+ * Does the screen point at the loudspeaker: the hold runs, the loudspeaker lives and it is within
+ * `within` metres (CONFIG.campaign.hud.bracketWithin)? Then src/hud.js has its bracket on it, or
+ * its arrow at the edge of the screen; the line about it is said only then.
+ */
+export const speakerPointed = (hold, alive, metres, within) => hold === true && alive === true && metres <= within;
 
 /** Is a fight on at arm's length: an infected that is awake within `within` metres of (x, z)? */
 export function fightNear(x, z, zombies, within) {
@@ -98,10 +139,14 @@ export function fightNear(x, z, zombies, within) {
  * The turn-taking of the lines, without a game around it: which line waits, which is up, which
  * was dropped. `C` is CONFIG.campaign.coach ({show, gap, drop}); `taught(id)` says whether a line
  * was told before, `teach(id)` is called when one comes up.
- *   step(dt, there, free, still)   one step. there[id]: the line's occasion is there now;
- *                                  free: a line may come up now (no fight, not down);
- *                                  still(id): the line is still true to say. Returns the id of a
- *                                  line that came up in this step, or null.
+ *   step(dt, there, free, still, covered)
+ *                                  one step. there[id]: the line's occasion is there now;
+ *                                  free: a line may come up now (no fight, not down, nothing
+ *                                  else being told); still(id): the line is still true to say;
+ *                                  covered: the line that is up cannot be seen (something else
+ *                                  is being told, or the player is on the ground and reads the
+ *                                  down view): its seconds are not spent. Returns the id of
+ *                                  a line that came up in this step, or null.
  */
 export function createCoachTurns(C, taught, teach) {
   const waiting = new Map();      // id -> seconds since its occasion was last there
@@ -123,9 +168,9 @@ export function createCoachTurns(C, taught, teach) {
   /** A line that still has something to tell in this run. */
   const open = (id) => !told.has(id) && !taught(id);
 
-  function step(dt, there, free, still) {
+  function step(dt, there, free, still, covered) {
     if (up) {
-      left -= dt;
+      if (!covered) left -= dt;
       if (left <= 0) { up = null; left = 0; rest = C.gap; }
     } else if (rest > 0) {
       rest -= dt;
@@ -161,8 +206,10 @@ export function createCoachTurns(C, taught, teach) {
   };
 }
 
+const NOTHING = [];
+
 /**
- * @param {object} ctx   the shared context (events, player, zombies, camera)
+ * @param {object} ctx   the shared context (events, player, zombies, camera; hud and campaign, once main.js has made them)
  * @param {object} host  the frame of the run (src/campaign/index.js)
  * @returns the part {name: 'coach', build, enter, step, snapshot}
  */
@@ -177,21 +224,42 @@ export function createCoach(ctx, host) {
   let gate = null;                // the level's gate event: {at, seconds}
   let held = 0;                   // seconds health has stood at the cap
   let took = false;               // a medicine box was taken since the last step
+  let tookAny = false;            // a thing was taken in this run: taking is learned by doing
   let noticed = false;            // a notice was played since the last step
+  let saved = false;              // a checkpoint beyond the start was stored since the last step
+  let floor = 0;                  // the least health a start at the stored checkpoint gives, as that checkpoint's part said it
   const eye = { x: 0, z: 0, yaw: 0 };
   const there = {};
 
-  const turns = createCoachTurns(C, (id) => known.has(id), (id) => {
+  /** Line `id` needs saying no more, on this save and in this page. */
+  function keep(id) {
     known.add(id);
     markTaught(id);
     if (!wasTaught(id)) unsaved.add(id);
+  }
+
+  const turns = createCoachTurns(C, (id) => known.has(id), (id) => {
+    keep(id);
     events.emit('campaign:coach', { id, args: argsOf(id) });
   });
 
-  /** What a line's sentence is filled with: the cap, the seconds of the hold. */
+  /**
+   * The health a run begins with at the least when it starts again at the stored checkpoint: the
+   * checkpoint part's stored() gives it as `floor`. 0 where nothing is stored: the line about it
+   * is then not said, so that nothing is promised that the game does not keep. Storage is read
+   * for it, so it is asked once, when a checkpoint was stored.
+   */
+  function floorOf() {
+    const kept = ctx.campaign ? ctx.campaign.stored() : null;
+    return kept && kept.floor > 0 ? Math.round(kept.floor) : 0;
+  }
+
+  /** What a line's sentence is filled with: the cap, the floor, the seconds of the hold, the seconds a shot saves. */
   function argsOf(id) {
     if (id === 'cap') return { n: player.regenCap };
-    if (id === 'box-at-gate') return { n: gate ? gate.seconds : 0 };
+    if (id === 'saved') return { n: floor };
+    if (id === 'gate') return { n: gate ? gate.seconds : 0 };
+    if (id === 'speaker') return { n: CONFIG.campaign.events.gate.speaker.saves };
     return {};
   }
 
@@ -211,15 +279,19 @@ export function createCoach(ctx, host) {
     sees = sights[chapter.id] || null;
     gate = chapter.level.events.find((e) => e.kind === 'gate') || null;
     known.clear();
-    for (const id of COACH_LINES) if (wasTaught(id) || unsaved.has(id)) known.add(id);
+    for (const id of COACH_LINES) if (taughtAs(wasTaught, id) || unsaved.has(id)) known.add(id);
     turns.reset();
     held = 0;
     took = false;
+    tookAny = false;
     noticed = false;
+    saved = false;
+    floor = 0;
   }
 
-  events.on('campaign:take', (e) => { if (host.playing && boxTaken(e)) took = true; });
+  events.on('campaign:take', (e) => { if (host.playing) { tookAny = true; if (boxTaken(e)) took = true; } });
   events.on('campaign:notice', () => { if (host.playing) noticed = true; });
+  events.on('campaign:checkpoint', (e) => { if (host.playing && checkpointSaved(e)) { saved = true; floor = floorOf(); } });
 
   const survivor = () => host.part('survivor');
   const gatePart = () => host.part('gate');
@@ -228,6 +300,21 @@ export function createCoach(ctx, host) {
     const snap = g && g.snapshot ? g.snapshot() : null;
     return !!(snap && snap.speaker && snap.speaker.alive);
   };
+  /** The screen points at the loudspeaker (src/hud.js: its bracket, or its arrow at the edge). */
+  const speakerShown = () => {
+    const g = gatePart();
+    const snap = g && g.snapshot ? g.snapshot() : null;
+    const at = gate && gate.speaker ? gate.speaker.at : null;
+    if (!snap || !snap.speaker || !at) return false;
+    return speakerPointed(snap.hold, snap.speaker.alive, Math.hypot(at[0] - player.pos.x, at[1] - player.pos.z), CONFIG.campaign.hud.bracketWithin);
+  };
+  /** The things that lie on the road now (src/campaign/items.js). */
+  const lying = () => {
+    const items = host.part('items');
+    return items && items.lying ? items.lying : NOTHING;
+  };
+  /** The screen is telling something else: a toast, the new-weapon plate or the first-run hint is up. */
+  const telling = () => !!ctx.hud && typeof ctx.hud.telling === 'function' && ctx.hud.telling() === true;
   const gateState = () => {
     const g = gatePart();
     const snap = g && g.snapshot ? g.snapshot() : null;
@@ -237,11 +324,13 @@ export function createCoach(ctx, host) {
   /** Is the line still true to say where the player stands now? */
   function still(id) {
     const s = survivor();
+    if (id === 'take') return there.take === true;
     if (id === 'box') return !!s && s.boxes > 0;
     if (id === 'cap') return held > 0;
     if (id === 'sleeper') return there.sleeper === true;
-    if (id === 'box-at-gate') return gateState() === 'idle';
-    if (id === 'speaker') return speakerAlive();
+    if (id === 'saved') return floor > 0;
+    if (id === 'gate') return gateState() === 'idle';
+    if (id === 'speaker') return speakerShown();
     return false;
   }
 
@@ -254,15 +343,23 @@ export function createCoach(ctx, host) {
     eye.yaw = player.yaw;
     held = capSeconds(held, dt, { health: player.health, regenCap: player.regenCap, maxHealth: player.maxHealth, down, alive: player.alive });
     // Only what a line that is still open needs is looked for: a save that was taught everything costs nothing.
+    // Taken before it was told: learned by doing, kept as taught, never said (no 'campaign:coach').
+    if (tookAny && turns.open('take')) keep('take');
+    tookAny = false;
+    there.take = turns.open('take') && thingNear(eye, lying(), C.take, sees);
     there.box = took;
     there.cap = turns.open('cap') && held >= C.cap;
     there.sleeper = turns.open('sleeper') && sleeperInView(eye, zombies, C.sleeper, halfView(), sees);
-    there['box-at-gate'] = turns.open('box-at-gate') && !!gate && gateBoxInView(eye, gateState(), gate.at, C.gateBox, halfView(), sees);
+    there.saved = saved;
+    there.gate = turns.open('gate') && !!gate && gateBoxInView(eye, gateState(), gate.at, C.gateBox, halfView(), sees);
     there.speaker = noticeHeard(noticed, speakerAlive());
     took = false;
     noticed = false;
-    const free = player.alive && !down && !fightNear(eye.x, eye.z, zombies, C.fight);
-    turns.step(dt, there, free, still);
+    saved = false;
+    const busy = telling();
+    const free = player.alive && !down && !fightNear(eye.x, eye.z, zombies, C.fight) && !busy;
+    // On the ground the down view is what is read: a line that is up stands covered, as under a toast.
+    turns.step(dt, there, free, still, busy || down);
   }
 
   function snapshot() {

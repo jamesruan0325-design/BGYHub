@@ -4,8 +4,9 @@
 // Run: npm test
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { seedList, rate, mean, median, variation, rowOf, bands, table, tideBands, variety, LIMITS } from '../tools/campaign-band.mjs';
-import { parseSet, fateCounts, tideRows } from '../tools/campaign-sim.mjs';
+import { seedList, rate, mean, median, variation, rowOf, bands, table, tideBands, variety, firstTides, passed, gapsVariation, passPlaces, LIMITS } from '../tools/campaign-band.mjs';
+import { parseSet, fateCounts, tideRows, summarise } from '../tools/campaign-sim.mjs';
+import { CONFIG } from '../src/config.js';
 
 /** The JSON of a run, as tools/campaign-sim.mjs writes it, with only what the table reads. */
 function run({ page = 'desktop', seed = 1, state = 'done', time = 100, tides = [], shares = { quiet: 0.3, dread: 0.4, tide: 0.2, lull: 0.1, hold: 0 }, inView = 0, death = null, calls = 40 } = {}) {
@@ -191,4 +192,155 @@ test('band: the variety row: the gun at the start, the overlap of two runs\' Sta
   assert.ok(Math.abs(v.starts[0].sd - Math.sqrt(1800)) < 1e-9, 'the first tide began at 40 m and at 100 m');
   assert.equal(v.starts[1].sd, null, 'one second tide has no spread');
   assert.match(table(rows, 'shooter').join('\n'), /the gun at the start\s+shotgun 1, smg 2/);
+});
+
+// ---- the director's two rules beside the states ------------------------------------------------------------
+
+/**
+ * A run as the harness writes it since the two rules: `first` is [clock, metres] of the first
+ * tide's warning (null: no tide), `rules` the numbers the page ran with (the game's when left out).
+ */
+function ruled({ seed = 1, first = [44, 96], breaks = 0, held = true, passes = 0, tides = 2, rules = { pass: 0.25, firstAfter: { metres: 45, clock: 40 } }, attempts, state = 'done' } = {}) {
+  const r = run({ page: 'touch', seed, state, tides: Array.from({ length: tides }, (_, i) => [30 + 50 * i, 0, 30]) });
+  Object.assign(r.director, { passes, firstTide: first ? { clock: first[0], metres: first[1] } : null, breaks, held });
+  r.start = { rules };
+  if (attempts) { r.attempts = attempts; r.tries = attempts.length + 1; r.retries = 3; }
+  return r;
+}
+
+test('band: the wait the table judges by is the game\'s own', () => {
+  assert.deepEqual(LIMITS.firstAfter, CONFIG.campaign.director.tide.firstAfter);
+  assert.equal(LIMITS.unmet, 20);
+});
+
+test('harness: the director\'s summary carries the two rules from the road part\'s snapshot, and nulls for a page from before them', () => {
+  const road = { states: { rest: 5, quiet: 30, dread: 40, tide: 20, lull: 10 }, tides: [], director: { passes: 2, firstTide: { clock: 41.5, metres: 88 }, breaks: 0, held: true } };
+  const d = summarise({ end: { road } });
+  assert.deepEqual([d.passes, d.firstTide, d.breaks, d.held], [2, { clock: 41.5, metres: 88 }, 0, true]);
+  const old = summarise({ end: { road: { states: road.states, tides: [] } } });
+  assert.deepEqual([old.passes, old.firstTide, old.breaks, old.held], [null, null, null, null]);
+  // The row keeps them, and the numbers the page ran with.
+  const row = rowOf(ruled({ passes: 1, first: [52, 110] }));
+  assert.deepEqual([row.passes, row.firstTide, row.breaks, row.held, row.rules.firstAfter], [1, { clock: 52, metres: 110 }, 0, true, { metres: 45, clock: 40 }]);
+  const before = rowOf(run({ seed: 9 }));
+  assert.deepEqual([before.passes, before.firstTide, before.held, before.rules], [null, null, null, null]);
+});
+
+test('band: no tide in the first steps: first tides warned before the wait, the dwell rule\'s breaks counted apart', () => {
+  const rows = [
+    ruled({ seed: 1, first: [40, 96] }),                     // on the dot: not early
+    ruled({ seed: 2, first: [75.1, 12], breaks: 1 }),        // before 45 m, by the dwell rule
+    ruled({ seed: 3, first: [39.9, 96] }),                   // before 40 s with no break: a fault
+    ruled({ seed: 4, first: [60, 44.9] }),                   // before 45 m with no break: a fault
+    ruled({ seed: 5, first: null, tides: 0 }),               // held, and no tide in the run
+    ruled({ seed: 6, first: [12, 190], held: false }),       // from a checkpoint beyond the start: not held
+    run({ page: 'touch', seed: 7 }),                         // a page that does not tell
+  ].map(rowOf);
+  const f = firstTides(rows);
+  assert.deepEqual([f.tries, f.n, f.early, f.breaks, f.free, f.unknown], [5, 4, 2, 1, 1, 1]);
+  assert.deepEqual(f.against, { metres: 45, clock: 40 });
+  assert.equal(f.mixed, false);
+  assert.deepEqual(f.list.map((x) => [x.seed, x.dwell]), [[2, true], [3, false], [4, false]]);
+  // Where and when: the mean and the standard deviation over the four first tides of held tries.
+  assert.ok(Math.abs(f.clock.mean - (40 + 75.1 + 39.9 + 60) / 4) < 1e-9);
+  assert.ok(Math.abs(f.metre.mean - (96 + 12 + 96 + 44.9) / 4) < 1e-9);
+  assert.ok(Math.abs(f.metre.sd - mean([96, 12, 96, 44.9]).sd) < 1e-12 && f.metre.sd > 40);
+  const text = table(rows, 'thumbs').join('\n');
+  assert.match(text, /no tide in the first steps\s+2 of 4 first tides !; by the dwell rule, counted apart: 1 {2}\(warned before the 45 m and 40 s the runs were held to; 5 tries from the start, 1 from a checkpoint beyond it and not held\)/);
+  assert.match(text, /in the first steps: touch seed 2\s+the first tide was warned with 75\.1 s on the clock at 12\.0 m, by the dwell rule/);
+  assert.match(text, /the first tide, where and when\s+on the clock 53\.8 s, standard deviation 17\.\d s; along the way 62\.2 m, standard deviation 41\.\d m \(n 4\)/);
+  assert.doesNotMatch(text, /the same against the game's wait/);
+  // Nothing early: no mark, and the bands say 0.
+  const fine = [ruled({ seed: 1 }), ruled({ seed: 2, first: [61, 130] })].map(rowOf);
+  assert.deepEqual([bands(fine).firstTide.early, bands(fine).firstTide.breaks, bands(fine).firstTide.n], [0, 0, 2]);
+  assert.match(table(fine, 'thumbs').join('\n'), /no tide in the first steps\s+0 of 2 first tides; by the dwell rule, counted apart: 0 /);
+  // A table of runs from before the rule has no such row.
+  assert.doesNotMatch(table([run({ seed: 1 })].map(rowOf), 'shooter').join('\n'), /no tide in the first steps/);
+});
+
+test('band: runs with the wait switched off are judged by their own nought, and counted against the game\'s 45 m and 40 s beside it', () => {
+  const off = { pass: 0, firstAfter: { metres: 0, clock: 0 } };
+  const rows = [
+    ruled({ seed: 1, first: [31, 73], rules: off }),
+    ruled({ seed: 2, first: [45, 107], rules: off }),
+    ruled({ seed: 3, first: [36, 41], rules: off }),
+  ].map(rowOf);
+  const b = bands(rows);
+  assert.deepEqual([b.firstTide.early, b.firstTide.n, b.firstTide.against], [0, 3, { metres: 0, clock: 0 }]);
+  assert.deepEqual([b.firstTideGame.early, b.firstTideGame.n, b.firstTideGame.against], [2, 3, { metres: 45, clock: 40 }]);
+  const text = table(rows, 'thumbs').join('\n');
+  assert.match(text, /no tide in the first steps\s+0 of 3 first tides; by the dwell rule, counted apart: 0 {2}\(warned before the 0 m and 0 s the runs were held to/);
+  assert.match(text, /the same against the game's wait\s+2 of 3 first tides !; by the dwell rule, counted apart: 0 {2}\(warned before 45 m or 40 s; these runs were not held to it\)/);
+  // Runs held to different waits: the table says so.
+  const mixed = firstTides([rows[0], rowOf(ruled({ seed: 4 }))]);
+  assert.equal(mixed.mixed, true);
+});
+
+test('band: a run with retries: every try from the start is counted, a try from a checkpoint beyond it is not held', () => {
+  const failed = (first, held, breaks = 0) => ({ metres: 150, zone: 'market', clock: 90, death: { state: 'tide' }, again: { metres: held ? 0 : 131 }, passes: 1, firstTide: first ? { clock: first[0], metres: first[1] } : null, breaks, held });
+  const rows = [
+    // The first try from the start, the second from the market's checkpoint (not held), then arrived.
+    ruled({ seed: 1, first: [14, 150], held: false, attempts: [failed([48, 100], true), failed([20, 140], false)] }),
+    // Died before the first checkpoint: the second try is from the start again, and held.
+    ruled({ seed: 2, first: [41, 95], attempts: [failed([75.2, 30], true, 1)] }),
+  ].map(rowOf);
+  const f = firstTides(rows);
+  assert.deepEqual([f.tries, f.n, f.early, f.breaks, f.free], [3, 3, 0, 1, 2]);
+  assert.deepEqual(rows[0].attempts.map((a) => [a.held, a.passes]), [[true, 1], [false, 1]]);
+});
+
+test('band: the Dreads that passed: how many a run, and their share of the Dreads that ended in a tide or passed', () => {
+  const rows = [ruled({ seed: 1, passes: 1, tides: 2 }), ruled({ seed: 2, passes: 0, tides: 3 }), ruled({ seed: 3, passes: 2, tides: 2 }), run({ page: 'touch', seed: 4 })].map(rowOf);
+  const p = passed(rows);
+  assert.deepEqual([p.runs, p.total, p.share.k, p.share.n], [3, 3, 3, 10]);
+  assert.equal(p.perRun.mean, 1);
+  const text = table(rows, 'thumbs').join('\n');
+  assert.match(text, /Dreads that passed without a tide\s+1\.00 ± 0\.58 \(n 3\) a run; 30\.0 % ± 14\.5 \(3 of 10\) of the Dreads that ended in a tide or passed/);
+  assert.match(text, /tides in a run\s+1\.75 ± 0\.63 \(n 4\)/);
+  // A table of runs from before the rule does not speak of it.
+  assert.doesNotMatch(table([run({ seed: 1 })].map(rowOf), 'shooter').join('\n'), /Dreads that passed/);
+});
+
+test('band: the gaps\' variation comes with an error drawn from the runs, the same every time; where the passed Dreads fell', () => {
+  // Twelve runs: every third has one long gap, the others two short ones.
+  const rows = [];
+  for (let i = 0; i < 12; i++) rows.push(rowOf(ruled({ seed: i + 1, tides: i % 3 === 0 ? 2 : 3 })));
+  for (let i = 0; i < 12; i++) rows[i].gaps = i % 3 === 0 ? [130 + i] : [70 + i, 95 - i];
+  const g = gapsVariation(rows);
+  assert.equal(g.n, 20);
+  assert.ok(Math.abs(g.cv - variation(rows.flatMap((r) => r.gaps))) < 1e-12);
+  assert.ok(g.se > 0.01 && g.se < 0.1, `a standard error of ${g.se}`);
+  assert.deepEqual(gapsVariation(rows), g, 'the draws are seeded: the same table gives the same error');
+  assert.deepEqual(bands(rows).gaps, g);
+  // More runs of the same kind: the error falls about with the root of their number.
+  const four = [...rows, ...rows, ...rows, ...rows];
+  assert.ok(gapsVariation(four).se < 0.7 * g.se);
+  // Fewer than two gaps: no variation and no error.
+  assert.deepEqual(gapsVariation([rows[0]]), { n: 1, cv: null, mean: rows[0].gaps[0], se: null });
+  assert.match(table(rows, 'thumbs').join('\n'), /not a clock: gaps between tides\s+20 gaps pooled, coefficient of variation 0\.\d\d ± 0\.\d\d, mean gap/);
+
+  // Where a passed Dread fell is read from the run's events.
+  const state = (t, why) => [t, 'campaign:state', { state: why === 'pass' ? 'quiet' : 'tide', why }];
+  const tide = (t) => [t, 'campaign:tide', { index: 0 }];
+  const r = ruled({ seed: 1, passes: 3, tides: 2 });
+  r.events = [state(20, 'pass'), tide(50), state(80, 'pass'), tide(130), state(170, 'pass')];
+  assert.deepEqual(passPlaces(r), { before: 1, between: 1, after: 1 });
+  const none = ruled({ seed: 2, passes: 1, tides: 0 });
+  none.events = [state(33, 'pass')];
+  assert.deepEqual(passPlaces(none), { before: 1, between: 0, after: 0 }, 'a run with no tide: its passes are before the first');
+  assert.equal(passPlaces(ruled({ seed: 3 })), null, 'a run that tells no events');
+  const p = passed([r, none].map(rowOf));
+  assert.deepEqual(p.where, { before: 2, between: 1, after: 1 });
+  assert.match(table([r, none].map(rowOf), 'thumbs').join('\n'), /where the passed Dreads fell\s+before the run's first tide 2, between two tides 1, after its last tide 1 /);
+  // Rows that tell no events have no such line.
+  assert.equal(passed([ruled({ seed: 3, passes: 1 })].map(rowOf)).where, null);
+});
+
+test('band: tides of which nobody came within 3 m are marked when they are more than one in five', () => {
+  const tide = (near3) => ({ index: 0, at: 30, metres: 100, total: 8, made: 8, near3, near10: near3, first10: 5, first3: 9, lift: 25, end: 'spent', seconds: 20, rest: 21, gone: 30 });
+  const row = (list) => ({ ...rowOf(ruled({ seed: 1 })), tideRows: list });
+  const over = table([row([tide(0), tide(3), tide(2), tide(1)])], 'thumbs').join('\n');
+  assert.match(over, /tides of which nobody came so near\s+25\.0 % ± 21\.7 \(1 of 4\) ! \(at most 20 %, the phone player\)/);
+  const under = table([row([tide(0), tide(3), tide(2), tide(1), tide(4)])], 'thumbs').join('\n');
+  assert.match(under, /tides of which nobody came so near\s+20\.0 % ± 17\.9 \(1 of 5\) \(at most 20 %, the phone player\)/);
 });

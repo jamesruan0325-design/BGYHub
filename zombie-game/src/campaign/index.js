@@ -138,6 +138,7 @@ export const PARTS = [
  *   step: (dt: number) => void, bot: (dt: number) => void,
  *   snapshot: () => object, fail: () => boolean, finish: () => boolean,
  *   setDoor: (id: string, step: number) => object|null, stored: () => object|null,
+ *   record: (chapter: string) => {done: boolean, best: number|null}|null,
  *   part: (name: string) => object|null, botKind: string,
  * }}
  *   enter     chapter: a key of CHAPTERS (the first chapter when none is named). resume: true
@@ -146,9 +147,13 @@ export const PARTS = [
  *             and replaces what is stored (owner's decision B-6). retry: true with resume: the
  *             run that is on is given up for its checkpoint, which counts as a retry
  *   stored    what storage holds, for the screens: null, or {chapter, id, zh, en, beyond, time,
- *             downs, retries}: the chapter, the checkpoint's id and its name in both languages,
- *             whether it lies beyond the chapter's start, the run's clock there and the tally so
- *             far. It reads storage; no chapter is built
+ *             downs, retries, health, floor}: the chapter, the checkpoint's id and its name in
+ *             both languages, whether it lies beyond the chapter's start, the run's clock there,
+ *             the tally so far, the health a start there gives and the least a start beyond the
+ *             chapter's start gives. It reads storage; no chapter is built
+ *   record    what storage holds of a chapter that was played, for the screens: null, or {done,
+ *             best}: whether it was finished, and the least clock of a finished run in seconds
+ *             (null when none). It reads storage; no chapter is built
  *   snapshot  {chapter, progress (0 to 1), metres, far, zone, state ('none' | 'playing' | 'done' |
  *             'failed'), time, clock, done, failed, walked, buildMs}: metres of the way behind the
  *             player now, `far` the most there has been, `walked` the metres the body has moved;
@@ -196,7 +201,7 @@ export function createCampaign(ctx, partFactories = PARTS) {
   let lastZ = 0;
 
   const api = {
-    enter, leave, step, bot, snapshot, fail, finish, setDoor, part, stored,
+    enter, leave, step, bot, snapshot, fail, finish, setDoor, part, stored, record,
     chapter: null,
     group,
     parts: [],
@@ -262,6 +267,12 @@ export function createCampaign(ctx, partFactories = PARTS) {
   function stored() {
     const p = part('checkpoint');
     return p && typeof p.stored === 'function' ? p.stored() : null;
+  }
+
+  /** What storage holds of a chapter that was played, for the title (the part `checkpoint` knows). */
+  function record(chapterId) {
+    const p = part('checkpoint');
+    return p && typeof p.record === 'function' ? p.record(chapterId) : null;
   }
 
   /**

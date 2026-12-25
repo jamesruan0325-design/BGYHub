@@ -25,6 +25,10 @@ import { mulberry32 } from '../src/mathutil.js';
 import { USE_ORDER, createRing, inReach, resetRing, stepRing } from '../src/campaign/use.js';
 import { createGateClock, gateRemaining, silenceSpeaker, startGate, stepGateClock } from '../src/campaign/events.js';
 import { withTargets } from '../src/campaign/targets.js';
+import { compileLevel } from '../src/campaign/level.js';
+import { LEVEL } from '../src/campaign/levels/c1-oldstreet.js';
+import { createPacing, gateHold } from '../src/campaign/pacing.js';
+import { STRINGS } from '../src/lang/campaign.js';
 
 // The arena's kit and the drums paint textures on a canvas: in Node one that takes every call.
 const paint = new Proxy({}, { get: (o, k) => (k in o ? o[k] : () => paint), set: (o, k, v) => { o[k] = v; return true; } });
@@ -501,7 +505,7 @@ test('doors: the chain of the first shutter takes 3 s standing still (after 0.4 
     s.st.use = by === 'use';
     s.step();                                   // the step in which the body arrives: it has moved
     assert.deepEqual([s.snap().use.id, s.snap().use.kind, s.snap().use.verb, s.snap().use.time, s.snap().use.still], ['shutterA', 'chain', 'campaign.use.open', 3, true]);
-    assert.deepEqual(s.of('campaign:use'), [{ id: 'shutterA', kind: 'chain', verb: 'campaign.use.open', time: 3, still: true, blocked: null }]);
+    assert.deepEqual(s.of('campaign:use'), [{ id: 'shutterA', kind: 'chain', verb: 'campaign.use.open', time: 3, still: true, blocked: null, refused: null }]);
     const t0 = s.snap().time;
     // Half way: the ring is half full and the shutter is half way up; nothing is open yet.
     s.run(by === 'use' ? 1.5 - STEP : 1.9);
@@ -578,7 +582,7 @@ test('doors: a run that begins beyond the first shutter has it open, the clock r
   assert.deepEqual([t.snap().doors.steps.shutterA, t.snap().doors.opened, t.snap().road.resting, t.snap().clock], [0, false, true, 0]);
 });
 
-test('doors: the last shutter refuses while the player is outside; pulled down from inside in 3 s it finishes the chapter', () => {
+test('doors: the last shutter refuses while the player is not inside ("step further inside"); pulled down from inside in 3 s it finishes the chapter', () => {
   const s = onTheRoad();
   const p = places(s);
   const r = s.player.radius;
@@ -588,7 +592,9 @@ test('doors: the last shutter refuses while the player is outside; pulled down f
   s.player.pos.set(p.b.x - 1, 0, p.hall.maxZ + 0.9);
   assert.ok(Math.hypot(s.player.pos.x - p.b.x, s.player.pos.z - p.b.z) < R.useRange);
   s.run(4);
-  assert.deepEqual([s.snap().use.id, s.snap().use.verb, s.snap().use.blocked, s.snap().use.progress], ['shutterB', 'campaign.use.close', 'campaign.use.outside', 0]);
+  // Alone, nobody else is outside: what it says is where to stand (owner's decision D-9).
+  assert.deepEqual([s.snap().use.id, s.snap().use.verb, s.snap().use.blocked, s.snap().use.refused, s.snap().use.progress], ['shutterB', 'campaign.use.close', 'campaign.use.doorway', 'doorway', 0]);
+  assert.deepEqual(s.of('campaign:use').pop(), { id: 'shutterB', kind: 'chain', verb: 'campaign.use.close', time: 3, still: true, blocked: 'campaign.use.doorway', refused: 'doorway' });
   s.st.use = true;
   s.run(4);
   assert.deepEqual([s.snap().use.progress, s.snap().doors.steps.shutterB, s.snap().state], [0, 1, 'playing']);
@@ -596,12 +602,13 @@ test('doors: the last shutter refuses while the player is outside; pulled down f
   // In the doorway the body is not inside yet.
   s.player.pos.set(p.b.x - 1, 0, p.hall.maxZ - r + 0.05);
   s.run(4);
-  assert.deepEqual([s.snap().use.blocked, s.snap().state, s.snap().doors.closed], ['campaign.use.outside', 'playing', false]);
+  assert.deepEqual([s.snap().use.blocked, s.snap().use.refused, s.snap().state, s.snap().doors.closed], ['campaign.use.doorway', 'doorway', 'playing', false]);
   assert.deepEqual(s.of('campaign:ring').filter((e) => e.id === 'shutterB'), []);
   // Inside: the chain works. Half way the shutter is half way down.
   s.player.pos.set(p.b.stand.x, 0, p.b.stand.z);
   s.step();
-  assert.equal(s.snap().use.blocked, null);
+  assert.deepEqual([s.snap().use.blocked, s.snap().use.refused], [null, null]);
+  assert.deepEqual(s.of('campaign:use').pop(), { id: 'shutterB', kind: 'chain', verb: 'campaign.use.close', time: 3, still: true, blocked: null, refused: null });
   const t0 = s.snap().time;
   s.run(1.9);
   assert.ok(Math.abs(s.snap().use.progress - 0.5) < 0.02);
@@ -627,6 +634,89 @@ test('doors: the last shutter refuses while the player is outside; pulled down f
   t.player.pos.set(0, 0, -277);
   t.run(6);
   assert.deepEqual([t.snap().state, t.snap().zone, t.snap().use.id], ['playing', 'shelterB', null]);
+});
+
+test('doors: the last shutter says "not everyone is inside" only when another living survivor is still outside', () => {
+  const s = onTheRoad();
+  const p = places(s);
+  const r = s.player.radius;
+  const squad = s.ctx.survivors;
+  assert.deepEqual(squad, [s.player], 'the squad of a run is the list the game shares');
+  // A second survivor, as milestone 2 will have them, standing on the forecourt.
+  const mate = { id: 'mate', pos: new THREE.Vector3(p.b.x - 1, 0, p.hall.maxZ + 4), radius: r, alive: true, health: 100, maxHealth: 100, downed: false };
+  squad.push(mate);
+  try {
+    // The player inside at the chain, the other outside: the chain refuses, and says who is missing.
+    s.player.pos.set(p.b.stand.x, 0, p.b.stand.z);
+    s.run(1);
+    assert.deepEqual([s.snap().use.id, s.snap().use.blocked, s.snap().use.refused, s.snap().use.progress], ['shutterB', 'campaign.use.outside', 'outside', 0]);
+    // Both outside: still the other one counts first.
+    s.player.pos.set(p.b.x - 1, 0, p.hall.maxZ + 0.9);
+    s.run(0.5);
+    assert.deepEqual([s.snap().use.blocked, s.snap().use.refused], ['campaign.use.outside', 'outside']);
+    // The other is in, the player in the doorway: now it is the player who has to step in.
+    mate.pos.set(p.b.x - 3, 0, p.hall.maxZ - 3);
+    s.player.pos.set(p.b.x - 1, 0, p.hall.maxZ - r + 0.05);
+    s.run(0.5);
+    assert.deepEqual([s.snap().use.blocked, s.snap().use.refused], ['campaign.use.doorway', 'doorway']);
+    // A survivor who is dead keeps nobody out.
+    mate.pos.set(p.b.x - 1, 0, p.hall.maxZ + 4);
+    mate.alive = false;
+    s.player.pos.set(p.b.stand.x, 0, p.b.stand.z);
+    s.run(0.5);
+    assert.deepEqual([s.snap().use.blocked, s.snap().use.refused, s.snap().state], [null, null, 'playing']);
+  } finally {
+    squad.length = 1;
+  }
+  // Both keys are strings of both languages, and neither is the other's.
+  const zh = STRINGS.zh;
+  const en = STRINGS.en;
+  assert.deepEqual([zh['campaign.use.doorway'], en['campaign.use.doorway']], ['再往里走一步', 'Step further inside']);
+  assert.ok(zh['campaign.use.outside'] && en['campaign.use.outside'] && zh['campaign.use.outside'] !== zh['campaign.use.doorway']);
+  assert.ok(!/[\u3400-\u9fff]/.test(en['campaign.use.doorway']), 'no Chinese in the English line');
+});
+
+test('gate: the refills of its hold take their share of runners from the gate\'s own numbers, not from the tide\'s', () => {
+  assert.deepEqual([G.solo.runners, G.squad.runners], [0.35, 0.35]);
+  const level = compileLevel(LEVEL, { doors: 'open' });
+  const road = level.zones.find((z) => z.id === 'checkpoint');
+  /** The share of runners among the refills of 150 holds of 60 s, with the tide's share set to `tide`. */
+  const share = (tide, solo, hold) => {
+    const cfg = structuredClone(CONFIG.campaign);
+    cfg.director.tide.runners = tide;
+    const count = { runner: 0, walker: 0 };
+    for (let seed = 1; seed <= 150; seed++) {
+      const pacing = createPacing(cfg, mulberry32(seed));
+      pacing.reset({ level, shelter: false });
+      for (let t = 0.05; t < 60; t += 0.05) {
+        const event = { solo, step: Math.floor(t / 15), elapsed: t, seconds: 60, notices: 0 };
+        const inputs = {
+          survivors: [{ alive: true, down: false, held: false, health: 100, near: 0, hunt: 0 }], metres: 230, zone: { id: road.id, mood: road.mood, rush: false },
+          awake: 0, alive: 0, pending: 0, close: 0, ammo: 1, spare: false, shutter: false, hold: hold(gateHold(cfg, event)),
+        };
+        for (const o of pacing.update(0.05, inputs)) if (o.kind === 'spawn' && o.why === 'hold') count[o.type] += 1;
+      }
+    }
+    return { share: count.runner / (count.runner + count.walker), n: count.runner + count.walker };
+  };
+  const asIs = (h) => h;
+  // Whatever the tide's share is, the gate's refills run at the gate's.
+  for (const tide of [0, 0.45, 1]) {
+    const solo = share(tide, true, asIs);
+    assert.ok(solo.n > 5000, `${solo.n} refills counted`);
+    assert.ok(Math.abs(solo.share - 0.35) < 0.02, `tide ${tide}: ${solo.share} of ${solo.n} refills run`);
+  }
+  const squad = share(1, false, asIs);
+  assert.ok(Math.abs(squad.share - 0.35) < 0.02, `a squad: ${squad.share} of ${squad.n}`);
+  // The number is the one that is read: another value moves the share with it.
+  const more = share(0, true, (h) => ({ ...h, runners: 0.8 }));
+  assert.ok(Math.abs(more.share - 0.8) < 0.02, `0.8 asked: ${more.share}`);
+  // A hold that names no share of its own (an event of a later chapter) has the tide's.
+  const none = share(1, true, (h) => { const { runners, ...rest } = h; return rest; });
+  assert.equal(none.share, 1);
+  // What the hold tells the director carries the number.
+  assert.equal(gateHold(CONFIG.campaign, { solo: true, step: 0, elapsed: 0, seconds: 60, notices: 0 }).runners, 0.35);
+  assert.equal(gateHold(CONFIG.campaign, { solo: false, step: 0, elapsed: 0, seconds: 60, notices: 0 }).runners, 0.35);
 });
 
 test('gate: standing still never starts it; one second of the use control does, once, and the director holds', () => {

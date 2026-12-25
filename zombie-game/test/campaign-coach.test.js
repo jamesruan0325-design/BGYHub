@@ -1,8 +1,9 @@
 // The coach lines of a campaign run (src/campaign/coach.js; owner's decision B-21): the rule of
-// each of the five occasions, the turn-taking of the lines, and, with the real player, guns, horde
-// and parts in Node against a stand-in for window.localStorage, a scripted first run that is told
-// each line exactly once, a second run on the same storage that is told none, and a save without
-// the list that is told them again.
+// each of the seven occasions, the turn-taking of the lines (among themselves, and with what else
+// the screen tells), and, with the real player, guns, horde and parts in Node against a stand-in
+// for window.localStorage, a scripted first run that is told each line exactly once, a second run
+// on the same storage that is told none, a save without the list that is told them again, and a
+// save of the preview, which named one line otherwise.
 // Run: npm test
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -23,7 +24,8 @@ if (typeof globalThis.document === 'undefined') {
 const { createWeapons } = await import('../src/weapons.js');
 const { createCampaign } = await import('../src/campaign/index.js');
 const {
-  COACH_LINES, inView, boxTaken, capSeconds, sleeperInView, gateBoxInView, noticeHeard, fightNear, createCoachTurns,
+  COACH_LINES, COACH_WAS, taughtAs, inView, thingNear, checkpointSaved, boxTaken, capSeconds, sleeperInView, gateBoxInView, noticeHeard,
+  speakerPointed, fightNear, createCoachTurns,
 } = await import('../src/campaign/coach.js');
 
 const STEP = 1 / 60;
@@ -33,6 +35,10 @@ const BEST = '{"score":4936,"wave":7}';
 const MATERIALS = ['concrete', 'metal', 'wood', 'paint', 'matte', 'glow', 'signGlow', 'signLit', 'signFlicker'];
 const HALF = 0.9;               // radians to either side: a view for the rules' own tests
 const NORTH = 0;                // the yaw of a player who looks along -z, the way the chapter runs
+const ALL = ['take', 'box', 'cap', 'sleeper', 'saved', 'gate', 'speaker'];
+// The health a retry begins with at the least is a rule of the road (CONFIG.campaign.rules.resumeHealth); the
+// line about it reads it as the checkpoint part's stored() gives it (`floor`).
+const FLOOR = CONFIG.campaign.rules.resumeHealth;
 
 function storageStandIn(initial = {}) {
   const data = new Map(Object.entries(initial));
@@ -47,6 +53,8 @@ function storageStandIn(initial = {}) {
   };
 }
 const stored = (storage) => (storage.data.has(KEY) ? JSON.parse(storage.data.get(KEY)) : null);
+/** A storage whose save was taught every line but `open`: a test of those is not told the others on its way. */
+const taughtBut = (...open) => storageStandIn({ [KEY]: JSON.stringify({ v: 1, chapters: {}, checkpoint: null, taught: ALL.filter((id) => !open.includes(id)) }) });
 
 /** A page without a page, as test/campaign-rules.test.js makes one: the real player, guns, horde and parts. */
 function stage(options = {}) {
@@ -103,7 +111,10 @@ function stage(options = {}) {
   const put = (x, z, yaw = NORTH) => { player.pos.set(x, 0, z); player.vel.set(0, 0, 0); player.yaw = yaw; };
   const told = () => heard.filter((h) => h.name === 'campaign:coach').map((h) => h.e.id);
   const coach = () => campaign.snapshot().coach;
-  return { ctx, events, heard, player, campaign, part: (name) => campaign.part(name), start, step, run, put, told, coach, storage };
+  // The screen, as far as the coach asks it: is something else being told (src/hud.js telling())?
+  const screen = { busy: false };
+  ctx.hud = { telling: () => screen.busy };
+  return { ctx, events, heard, player, campaign, part: (name) => campaign.part(name), start, step, run, put, told, coach, storage, screen };
 }
 
 // ---- the rule of each occasion -------------------------------------------------------------------------
@@ -120,6 +131,70 @@ test('coach: a place is in view within its metres, inside the view\'s angle and 
   const asked = [];
   assert.equal(inView(eye, 3, -10, 25, HALF, (ax, az, bx, bz) => { asked.push([ax, az, bx, bz]); return true; }), true);
   assert.deepEqual(asked, [[3, -10, 0, 0]], 'the sight test is asked for the body at the place, from the eye');
+});
+
+test('coach, take: a thing that lies within 6 m with no wall between is the occasion, whichever way the player looks', () => {
+  const eye = { x: 0, z: 0, yaw: NORTH };
+  assert.equal(C.take, 6);
+  assert.equal(thingNear(eye, [{ x: 0, z: -5.9 }], C.take), true);
+  assert.equal(thingNear(eye, [{ x: 0, z: -6.1 }], C.take), false, 'more than 6 m');
+  assert.equal(thingNear(eye, [{ x: 0, z: 3 }], C.take), true, 'behind the player: the sentence is a rule, not a pointer');
+  assert.equal(thingNear(eye, [{ x: 0, z: -3 }], C.take, () => false), false, 'behind a wall');
+  assert.equal(thingNear(eye, [{ x: 0, z: 30 }, { x: 1, z: -2 }], C.take), true, 'any one of them');
+  assert.equal(thingNear(eye, [], C.take), false);
+  const asked = [];
+  thingNear(eye, [{ x: 2, z: -3 }], C.take, (ax, az, bx, bz) => { asked.push([ax, az, bx, bz]); return true; });
+  assert.deepEqual(asked, [[2, -3, 0, 0]], 'the sight test is asked for the thing, from the eye');
+});
+
+test('coach, take: where a run begins the first room\'s things are the occasion at once, looking at the shutter or away from it', () => {
+  for (const yaw of [NORTH, Math.PI, Math.PI / 2]) {
+    const s = stage();
+    s.start();
+    s.player.yaw = yaw;
+    s.step();
+    assert.equal(s.coach().line, 'take', `looking along ${yaw.toFixed(2)}`);
+  }
+});
+
+test('coach, take: taken before it was told, the line is learned by doing: never said, and kept as taught', () => {
+  const storage = storageStandIn();
+  const s = stage({ storage });
+  s.start();
+  // The screen tells something else (the first-run hint), and the player walks into the table's box meanwhile.
+  s.screen.busy = true;
+  const box = s.part('items').lying.find((t) => t.kind === 'box' && t.zone === 'shelterA');
+  s.run(1);
+  assert.deepEqual([s.coach().line, s.coach().waiting], [null, ['take']], 'its occasion is there and it waits for the hint');
+  s.put(box.x, box.z + 0.5);
+  s.step();
+  assert.equal(s.part('survivor').boxes, 1, 'the box is taken');
+  assert.deepEqual([s.coach().waiting, s.coach().taught], [['box'], ['take']], 'the line about taking waits no more; the one about the box does');
+  assert.deepEqual(stored(storage).taught, ['take'], 'the save keeps it as taught');
+  s.screen.busy = false;
+  s.run(C.show + C.gap + C.show + 1);
+  assert.deepEqual(s.told(), ['box'], 'the screen is free: the box\'s line is said, the one about taking never');
+  // The next thing on the road, minutes later, and a later run on the same save: still not said.
+  const next = s.part('items').lying.find((t) => t.zone !== 'shelterA');
+  assert.ok(next, 'something lies farther on');
+  s.put(next.x, next.z + 3);
+  s.run(C.show + C.gap + 1);
+  assert.deepEqual(s.told(), ['box']);
+  const again = stage({ storage });
+  again.start();
+  again.run(C.show + 1);
+  assert.deepEqual(again.told(), [], 'a new page with the same save');
+});
+
+test('coach, take: taken while the line is up, nothing changes: it was said, once', () => {
+  const s = stage();
+  s.start();
+  s.step();
+  assert.equal(s.coach().line, 'take');
+  const box = s.part('items').lying.find((t) => t.kind === 'box' && t.zone === 'shelterA');
+  s.put(box.x, box.z + 0.5);
+  s.run(1);
+  assert.deepEqual([s.coach().line, s.told(), s.coach().taught], ['take', ['take'], ['take']]);
 });
 
 test('coach, box: a medicine box that was taken is the occasion; ammunition, a grenade or a gun is not', () => {
@@ -155,7 +230,7 @@ test('coach, sleeper: an infected that sleeps in view within 25 m is the occasio
   assert.equal(sleeperInView(eye, [], C.sleeper, HALF), false);
 });
 
-test('coach, box-at-gate: the control box in view within 20 m is the occasion while nobody has started the gate', () => {
+test('coach, gate: the control box in view within 20 m is the occasion while nobody has started the gate', () => {
   const eye = { x: 2, z: -215, yaw: NORTH };
   const at = [5.5, -230.5];
   assert.equal(C.gateBox, 20);
@@ -172,6 +247,27 @@ test('coach, speaker: a notice is the occasion while the loudspeaker can still b
   assert.equal(noticeHeard(false, true), false, 'no notice');
   assert.equal(noticeHeard(true, false), false, 'the loudspeaker is out');
   assert.equal(noticeHeard(true, undefined), false, 'no loudspeaker');
+});
+
+test('coach, speaker: the line is true only while the screen points at the loudspeaker: the hold runs, it lives, it is within 70 m', () => {
+  const within = CONFIG.campaign.hud.bracketWithin;
+  assert.equal(within, 70);
+  assert.equal(speakerPointed(true, true, 16, within), true);
+  assert.equal(speakerPointed(true, true, 70, within), true);
+  assert.equal(speakerPointed(true, true, 70.1, within), false, 'too far for the bracket and its arrow');
+  assert.equal(speakerPointed(false, true, 16, within), false, 'no hold: nothing points at it');
+  assert.equal(speakerPointed(true, false, 16, within), false, 'shot out');
+  assert.equal(speakerPointed(undefined, true, 16, within), false);
+});
+
+test('coach: a save of the preview that was taught "box-at-gate" has been taught "gate"; every other line goes by its own id', () => {
+  assert.deepEqual(COACH_WAS, { gate: 'box-at-gate' });
+  const has = (list) => (id) => list.includes(id);
+  assert.equal(taughtAs(has(['box-at-gate']), 'gate'), true, 'the old id counts');
+  assert.equal(taughtAs(has(['gate']), 'gate'), true);
+  assert.equal(taughtAs(has(['box', 'speaker']), 'gate'), false);
+  for (const id of ALL) if (id !== 'gate') assert.equal(taughtAs(has(['box-at-gate']), id), false, id);
+  for (const id of ALL) assert.equal(taughtAs(has([id]), id), true, id);
 });
 
 test('coach: a fight is on at arm\'s length when an infected that is awake stands within 4 m', () => {
@@ -191,9 +287,9 @@ function turnsOf(taught = []) {
   const turns = createCoachTurns(C, (id) => list.includes(id), (id) => list.push(id));
   const none = {};
   /** `seconds` of steps with the same occasions; returns the ids that came up, in order. */
-  const run = (seconds, there = none, free = true, still = () => true) => {
+  const run = (seconds, there = none, free = true, still = () => true, covered = false) => {
     const up = [];
-    for (let i = 0, n = Math.round(seconds / STEP); i < n; i++) { const id = turns.step(STEP, there, free, still); if (id) up.push(id); }
+    for (let i = 0, n = Math.round(seconds / STEP); i < n; i++) { const id = turns.step(STEP, there, free, still, covered); if (id) up.push(id); }
     return up;
   };
   return { turns, list, run };
@@ -218,9 +314,28 @@ test('coach: one line at a time: a second waits while the first is up, and comes
   assert.deepEqual(run(STEP, { box: true, speaker: true }), ['box'], 'the first in the list\'s order');
   assert.deepEqual(turns.waiting, ['speaker']);
   assert.deepEqual(run(C.show - 0.1), [], 'the second waits while the first is up');
-  const up = run(C.gap + 0.3);
-  assert.deepEqual(up, ['speaker'], 'and comes when the first has gone and a moment has passed');
-  assert.ok(C.gap > 0);
+  assert.deepEqual(run(C.gap - 0.3), [], 'nor in the 4 s after it');
+  const up = run(0.6);
+  assert.deepEqual(up, ['speaker'], 'and comes when the first has gone and 4 s have passed');
+  assert.equal(C.gap, 4);
+});
+
+test('coach: while the screen tells something else no line comes up, and the clock of one that is up stands still', () => {
+  const { turns, run } = turnsOf();
+  // A toast is up when the occasion comes: the line waits for it, and comes with its full time.
+  assert.deepEqual(run(2.8, { box: true }, false, () => true, true), []);
+  assert.deepEqual(turns.waiting, ['box']);
+  assert.deepEqual(run(STEP, {}, true), ['box']);
+  // A toast comes while the line is up: the line's seconds are not spent under it.
+  run(2);
+  const left = turns.left;
+  assert.ok(Math.abs(left - (C.show - 2)) < 1e-6, `${left} s left after 2 s`);
+  run(5, {}, false, () => true, true);
+  assert.deepEqual([turns.up, Math.abs(turns.left - left) < 1e-9], ['box', true], '5 s covered: still up, with what it had left');
+  run(left - 0.1);
+  assert.equal(turns.up, 'box');
+  run(0.2);
+  assert.equal(turns.up, null, 'uncovered, it ends when its own 6 s have been seen');
 });
 
 test('coach: no line comes up in a fight or on the ground; it comes when that is over', () => {
@@ -260,45 +375,58 @@ test('coach: a line the save has as taught is never said, whatever happens', () 
   const all = Object.fromEntries(COACH_LINES.map((id) => [id, true]));
   assert.deepEqual(run(40, all), []);
   assert.deepEqual([turns.waiting, turns.told], [[], []]);
-  assert.deepEqual(COACH_LINES, ['box', 'cap', 'sleeper', 'box-at-gate', 'speaker']);
+  assert.deepEqual(COACH_LINES, ALL);
 });
 
 // ---- a scripted run ------------------------------------------------------------------------------------
 
 /**
- * Brings each of the five occasions about in a run, in turn, with time for each line to be read:
- * a box taken in the first shelter, health at the cap, a sleeper stood in front of the player, the
- * control box in view from the street before the gate, and a notice of the loudspeaker.
+ * Brings each of the seven occasions about in a run, in turn, with time for each line to be read:
+ * a medicine box seen from 4 m in the first shelter, then taken; health at the cap; a sleeper stood
+ * in front of the player; the first checkpoint beyond the start stored; the control box in view
+ * from the street before the gate; and, the gate started, a notice of the loudspeaker.
  */
-function fiveOccasions(s) {
+function sevenOccasions(s) {
   const level = s.campaign.chapter.level;
-  // A medicine box lies in the first shelter.
+  const wait = C.show + C.gap + 0.5;
+  // A medicine box lies in the first shelter: seen from 4 m, and then walked into.
   const box = s.part('items').lying.find((t) => t.kind === 'box' && t.zone === 'shelterA');
   assert.ok(box, 'a medicine box lies in the first shelter');
+  s.put(box.x, box.z + 4);
+  s.run(wait);
   s.put(box.x, box.z + 0.5);
-  s.run(C.show + C.gap + 0.5);
-  // Struck down to 10: health comes back to 25 and stands there.
-  s.put(0, 13);
+  s.run(wait);
+  // Struck down to 10: health comes back to 25 and stands there. (Where nothing lies in view.)
+  s.put(0, 13, Math.PI);
   s.ctx.debug.god = false;
   s.player.damage(s.player.health - 10, null, 'acid');
   s.ctx.debug.god = true;
-  s.run(CONFIG.player.regenDelay + 15 / CONFIG.player.regenRate + C.cap + C.show + C.gap + 1);
+  s.run(CONFIG.player.regenDelay + 15 / CONFIG.player.regenRate + C.cap + wait);
   // A sleeper, 8 m ahead in the shop's own room.
   const sleeper = s.ctx.zombies.spawn('walker', 0, 9, null, { rise: false, dormant: true });
   assert.ok(sleeper && sleeper.dormant);
   s.put(0, 15.5);
-  s.run(C.show + C.gap + 0.5);
+  s.run(wait);
   s.ctx.zombies.reset();
+  // The first checkpoint beyond the start is stored.
+  const market = level.checkpoints.find((cp) => cp.id !== 'start');
+  s.put(0, 13, Math.PI);
+  s.events.emit('campaign:checkpoint', { id: market.id, zh: market.zh, en: market.en, time: 80, how: 'passed', stored: true });
+  s.run(wait);
   // The street before the gate: the control box stands ahead and to the right.
   const gate = level.events.find((e) => e.kind === 'gate');
   s.put(gate.at[0] - 3.5, gate.at[1] + 15);
-  s.run(C.show + C.gap + 0.5);
-  // The loudspeaker's notice.
+  s.run(wait);
+  // The gate is started, and the loudspeaker plays a notice.
+  if (s.part('gate').snapshot().state === 'idle') assert.equal(s.part('gate').start(), true, 'the gate starts');
   s.events.emit('campaign:notice', { id: 'gate', n: 1, runners: 0, elapsed: 15 });
-  s.run(C.show + C.gap + 0.5);
+  s.run(0.5);
+  s.ctx.zombies.reset();
+  s.run(wait);
+  s.ctx.zombies.reset();
 }
 
-test('coach: a scripted first run is told each of the five lines exactly once, in the order of its occasions; the save keeps the list', () => {
+test('coach: a scripted first run is told each of the seven lines exactly once, in the order of its occasions; the save keeps the list', () => {
   const storage = storageStandIn({ 'zombie-night:best': BEST });
   const s = stage({ storage });
   s.start();
@@ -306,18 +434,21 @@ test('coach: a scripted first run is told each of the five lines exactly once, i
   // Each line is up when its occasion has come, and names what its sentence is filled with.
   const level = s.campaign.chapter.level;
   const box = s.part('items').lying.find((t) => t.kind === 'box' && t.zone === 'shelterA');
-  s.put(box.x, box.z + 0.5);
+  s.put(box.x, box.z + 4);
   s.run(0.2);
-  assert.deepEqual([s.coach().line, s.coach().args, s.part('survivor').boxes], ['box', {}, 1]);
+  assert.deepEqual([s.coach().line, s.coach().args, s.part('survivor').boxes], ['take', {}, 0], 'the box is seen, not yet taken');
   assert.ok(s.coach().left > C.show - 0.3);
-  assert.deepEqual(stored(storage).taught, ['box'], 'taught when it comes up, not when it has gone');
+  assert.deepEqual(stored(storage).taught, ['take'], 'taught when it comes up, not when it has gone');
   s.start();
-  assert.deepEqual([s.coach().line, s.coach().taught], [null, ['box']], 'a new start: no line is up, and what was taught stays taught');
-  fiveOccasions(s);
-  assert.deepEqual(s.told(), ['box', 'cap', 'sleeper', 'box-at-gate', 'speaker']);
-  assert.deepEqual(s.heard.filter((h) => h.name === 'campaign:coach').map((h) => h.e.args), [{}, { n: 25 }, {}, { n: level.events.find((e) => e.kind === 'gate').seconds }, {}]);
-  assert.equal(level.events.find((e) => e.kind === 'gate').seconds, 60, 'the sentence says 60 s: the gate\'s own seconds');
-  assert.deepEqual(stored(storage).taught, ['box', 'cap', 'sleeper', 'box-at-gate', 'speaker']);
+  assert.deepEqual([s.coach().line, s.coach().taught], [null, ['take']], 'a new start: no line is up, and what was taught stays taught');
+  sevenOccasions(s);
+  assert.deepEqual(s.told(), ALL);
+  const hold = level.events.find((e) => e.kind === 'gate').seconds;
+  assert.deepEqual(s.heard.filter((h) => h.name === 'campaign:coach').map((h) => h.e.args),
+    [{}, {}, { n: 25 }, {}, { n: FLOOR }, { n: hold }, { n: CONFIG.campaign.events.gate.speaker.saves }]);
+  assert.equal(hold, 60, 'the sentence says 60 s: the gate\'s own seconds');
+  assert.equal(CONFIG.campaign.events.gate.speaker.saves, 15, 'and 15 s less: what shooting the loudspeaker out saves');
+  assert.deepEqual(stored(storage).taught, ALL);
   assert.deepEqual(s.coach().taught, COACH_LINES);
   assert.deepEqual(s.coach().dropped, []);
   assert.deepEqual([...storage.touched].sort(), [KEY], 'the campaign\'s key and no other');
@@ -325,12 +456,12 @@ test('coach: a scripted first run is told each of the five lines exactly once, i
 
   // A second run on the same page, and one on a new page with the same storage: nothing is said.
   s.start();
-  fiveOccasions(s);
-  assert.deepEqual(s.told().length, 5, 'the same page again: no line twice');
+  sevenOccasions(s);
+  assert.deepEqual(s.told().length, 7, 'the same page again: no line twice');
   const t = stage({ storage });
   t.start();
   assert.deepEqual(t.coach().taught, COACH_LINES);
-  fiveOccasions(t);
+  sevenOccasions(t);
   assert.deepEqual(t.told(), []);
 
   // A save without the list is told them again: one that lost it, and one that never had it.
@@ -339,16 +470,122 @@ test('coach: a scripted first run is told each of the five lines exactly once, i
   storage.data.set(KEY, JSON.stringify(save));
   const u = stage({ storage });
   u.start();
-  fiveOccasions(u);
-  assert.deepEqual(u.told(), ['box', 'cap', 'sleeper', 'box-at-gate', 'speaker']);
+  sevenOccasions(u);
+  assert.deepEqual(u.told(), ALL);
   const fresh = stage({ storage: storageStandIn() });
   fresh.start();
-  fiveOccasions(fresh);
-  assert.deepEqual(fresh.told(), ['box', 'cap', 'sleeper', 'box-at-gate', 'speaker']);
+  sevenOccasions(fresh);
+  assert.deepEqual(fresh.told(), ALL);
+});
+
+test('coach: a save the preview wrote, with its five lines taught, is told the two new ones and not the gate\'s again', () => {
+  const preview = { v: 1, chapters: {}, checkpoint: null, taught: ['box', 'cap', 'sleeper', 'box-at-gate', 'speaker'] };
+  const storage = storageStandIn({ [KEY]: JSON.stringify(preview) });
+  const s = stage({ storage });
+  s.start();
+  assert.deepEqual(s.coach().taught, ['box', 'cap', 'sleeper', 'gate', 'speaker'], 'the old id is the gate\'s line');
+  sevenOccasions(s);
+  assert.deepEqual(s.told(), ['take', 'saved']);
+  assert.deepEqual(stored(storage).taught, ['box', 'cap', 'sleeper', 'box-at-gate', 'speaker', 'take', 'saved'], 'the save keeps what it had and adds the two');
+  assert.equal(stored(storage).v, 1);
+});
+
+test('coach: a line waits for a toast, the new-weapon plate or the first-run hint to have gone, and is covered by one that comes', () => {
+  const s = stage();
+  s.start();
+  const box = s.part('items').lying.find((t) => t.kind === 'box' && t.zone === 'shelterA');
+  // The screen is telling something (the hint of a first run): the box is in view, and the line waits.
+  s.screen.busy = true;
+  s.put(box.x, box.z + 4);
+  s.run(3);
+  assert.deepEqual([s.coach().line, s.coach().waiting, s.told()], [null, ['take'], []]);
+  s.screen.busy = false;
+  s.step();
+  assert.equal(s.coach().line, 'take', 'the screen is free: said now');
+  // A toast comes up over it: the line stays the run's line, and its seconds are kept for when it is seen.
+  s.run(1);
+  const left = s.coach().left;
+  s.screen.busy = true;
+  s.run(2.8);
+  assert.deepEqual([s.coach().line, Math.abs(s.coach().left - left) < 1e-9], ['take', true]);
+  s.screen.busy = false;
+  s.run(left + 0.1);
+  assert.equal(s.coach().line, null);
+});
+
+test('coach: a line that is up when the player goes down stands covered, with what it had left', () => {
+  const s = stage();
+  s.start();
+  s.run(1);
+  assert.equal(s.coach().line, 'take', 'the first room\'s things: said at once on a free screen');
+  const left = s.coach().left;
+  s.ctx.debug.god = false;
+  s.player.damage(s.player.health + 500, null, 'melee');
+  s.ctx.debug.god = true;
+  assert.equal(s.player.downed, true);
+  // Longer on the ground than the line had left: it is still the run's line, and none of its seconds went.
+  s.run(left + 2);
+  assert.deepEqual([s.coach().line, Math.abs(s.coach().left - left) < 0.05], ['take', true]);
+});
+
+test('coach, saved: the line gives the least health of a retry as the checkpoint part says it, and is not said where nothing is stored', () => {
+  const emit = (s) => s.events.emit('campaign:checkpoint', { id: 'market', zh: '农贸市场北门', en: 'Market, north gate', time: 80, how: 'passed', stored: true });
+  // The real parts: what is stored says the floor of a start beyond the chapter's start, and that is the rule's 60.
+  const s = stage({ storage: taughtBut('saved') });
+  s.start();
+  s.put(0, 13, Math.PI);
+  s.run(0.1);
+  assert.equal(FLOOR, 60);
+  assert.equal(s.ctx.campaign.stored().floor, FLOOR, 'the checkpoint part gives the rule as `floor`');
+  emit(s);
+  s.run(0.1);
+  assert.deepEqual([s.coach().line, s.coach().args], ['saved', { n: FLOOR }]);
+  assert.match(STRINGS.en['campaign.coach.saved'].replace('{n}', FLOOR), /at least 60 health/);
+  // It is the checkpoint part's answer that is said (stored().floor), read once, when the checkpoint was stored.
+  const u = stage({ storage: taughtBut('saved') });
+  u.start();
+  u.put(0, 13, Math.PI);
+  u.run(0.1);
+  const real = u.ctx.campaign.stored;
+  let asked = 0;
+  u.ctx.campaign.stored = () => { asked += 1; return { ...(real.call(u.ctx.campaign) || {}), floor: 45 }; };
+  emit(u);
+  u.run(0.1);
+  assert.deepEqual([u.coach().line, u.coach().args], ['saved', { n: 45 }]);
+  u.run(2);
+  assert.equal(asked, 1, 'storage is not read again while the line stands');
+  u.ctx.campaign.stored = real;
+  // Nothing stored, no line: nothing is promised that the game does not keep.
+  const t = stage({ storage: taughtBut('saved') });
+  t.start();
+  t.put(0, 13, Math.PI);
+  t.run(0.1);
+  const had = t.ctx.campaign.stored;
+  t.ctx.campaign.stored = () => null;
+  emit(t);
+  t.run(1);
+  assert.deepEqual([t.coach().line, t.coach().waiting, t.told()], [null, ['saved'], []]);
+  t.ctx.campaign.stored = had;
+});
+
+test('coach, speaker: a notice is not spoken of where nothing on the screen points at the loudspeaker', () => {
+  const s = stage({ storage: taughtBut('speaker') });
+  s.start();
+  const gate = s.campaign.chapter.level.events.find((e) => e.kind === 'gate');
+  // The gate is not started: no hold, no bracket, no arrow.
+  s.put(gate.at[0] - 3.5, gate.at[1] + 15, Math.PI);
+  s.events.emit('campaign:notice', { id: 'gate', n: 1, runners: 0, elapsed: 15 });
+  s.run(1);
+  assert.deepEqual([s.coach().line, s.coach().waiting], [null, ['speaker']]);
+  // Started: the hold runs and the loudspeaker is 16 m away.
+  assert.equal(s.part('gate').start(), true);
+  s.step();
+  assert.equal(s.coach().line, 'speaker');
+  assert.deepEqual(s.coach().args, { n: 15 });
 });
 
 test('coach: with the real level, a wall hides a sleeper and the control box; a fight at arm\'s length and the ground hold a line back', () => {
-  const s = stage();
+  const s = stage({ storage: taughtBut('sleeper') });
   s.start();
   const level = s.campaign.chapter.level;
   // A sleeper outside the shop's shutter, which is down: within 25 m and straight ahead, and not seen.
@@ -360,7 +597,7 @@ test('coach: with the real level, a wall hides a sleeper and the control box; a 
   s.run(0.2);
   assert.equal(s.coach().line, 'sleeper', 'the shutter is up: the one outside is in view');
   // The control box: too far from 30 m down the street, and hidden from beyond the gate wall it stands at.
-  const t = stage();
+  const t = stage({ storage: taughtBut('gate') });
   t.start();
   const gate = level.events.find((e) => e.kind === 'gate');
   t.put(gate.at[0], gate.at[1] + 30);
@@ -374,13 +611,13 @@ test('coach: with the real level, a wall hides a sleeper and the control box; a 
   assert.ok(fighter && !fighter.dormant);
   t.put(gate.at[0] - 3.5, gate.at[1] + 15);
   t.step();
-  assert.deepEqual([t.coach().line, t.coach().waiting], [null, ['box-at-gate']]);
+  assert.deepEqual([t.coach().line, t.coach().waiting], [null, ['gate']]);
   t.ctx.zombies.reset();
   t.put(gate.at[0] - 3.5, gate.at[1] + 15);
   t.step();
-  assert.equal(t.coach().line, 'box-at-gate');
+  assert.equal(t.coach().line, 'gate');
   // The gate is started while the line about the loudspeaker waits on a player who is down: said when they stand.
-  const d = stage();
+  const d = stage({ storage: taughtBut('speaker') });
   d.start();
   d.ctx.debug.god = false;
   d.player.damage(d.player.health + 500, null, 'melee');
@@ -417,21 +654,28 @@ test('coach: where storage will not keep the list, the page remembers: a retry i
   const s = stage({ storage });
   storage.refuse = true;
   s.start();
-  s.events.emit('campaign:notice', { id: 'gate', n: 1, runners: 0, elapsed: 15 });
+  const box = s.part('items').lying.find((t) => t.kind === 'box' && t.zone === 'shelterA');
+  s.put(box.x, box.z + 4);
   s.run(0.2);
-  assert.equal(s.coach().line, 'speaker');
+  assert.equal(s.coach().line, 'take');
   assert.equal(stored(storage), null, 'nothing could be written');
   s.start();
-  s.events.emit('campaign:notice', { id: 'gate', n: 1, runners: 0, elapsed: 15 });
+  s.put(box.x, box.z + 4);
   s.run(C.show);
-  assert.deepEqual(s.told(), ['speaker']);
+  assert.deepEqual(s.told(), ['take']);
 });
 
 test('coach: every line has its words in both languages, and the touch page its own for the medicine box', () => {
-  const keys = ['campaign.coach.box', 'campaign.coach.touchBox', 'campaign.coach.cap', 'campaign.coach.sleeper', 'campaign.coach.gate', 'campaign.coach.speaker'];
+  const keys = ['campaign.coach.take', 'campaign.coach.box', 'campaign.coach.touchBox', 'campaign.coach.cap', 'campaign.coach.sleeper', 'campaign.coach.saved', 'campaign.coach.gate', 'campaign.coach.speaker'];
   for (const lang of ['zh', 'en']) for (const key of keys) assert.ok(typeof STRINGS[lang][key] === 'string' && STRINGS[lang][key].length > 0, `${lang} ${key}`);
   assert.match(STRINGS.zh['campaign.coach.box'], /按住 F/);
   assert.match(STRINGS.zh['campaign.coach.touchBox'], /「药」/);
   assert.match(STRINGS.en['campaign.coach.touchBox'], /MED/);
-  for (const key of ['campaign.coach.cap', 'campaign.coach.gate']) for (const lang of ['zh', 'en']) assert.match(STRINGS[lang][key], /\{n\}/, `${lang} ${key} takes its number from the game`);
+  for (const key of ['campaign.coach.cap', 'campaign.coach.saved', 'campaign.coach.gate', 'campaign.coach.speaker']) for (const lang of ['zh', 'en']) assert.match(STRINGS[lang][key], /\{n\}/, `${lang} ${key} takes its number from the game`);
+  // The owner's words (brief of the workflow, section 5), in both languages.
+  assert.equal(STRINGS.zh['campaign.coach.take'], '发光的东西 · 走过去就拿到');
+  assert.equal(STRINGS.en['campaign.coach.take'], 'Anything that glows: walk into it to take it');
+  assert.equal(STRINGS.zh['campaign.coach.gate'], '启动后停不下来 · 要守 {n} 秒');
+  assert.equal(STRINGS.en['campaign.coach.speaker'], 'The loudspeaker calls them. Shoot it out: {n} s less');
+  assert.equal(STRINGS.zh['campaign.coach.saved'], '倒下后从这里重来 · 血不低于 {n}');
 });

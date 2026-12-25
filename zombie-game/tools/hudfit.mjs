@@ -27,7 +27,11 @@
 // touch page has two more rectangles, which no part of the HUD may enter: the stick's (the left
 // 30 % of the width, the lower half) and the buttons' (the right 28 %, from 35 % of the height
 // down). What is drawn and not read (the tide's arc, the loudspeaker's bracket) is a mark: it is
-// measured against those two rectangles and not against the parts, which lie over it.
+// measured against those two rectangles and not against the parts, which lie over it. One mark more:
+// the tide's arc, which turns on a ring, may not reach the corner parts that are read all the time
+// (the gun strip, the ammo counter, the radar, health), on any page. And the sign to a loudspeaker
+// that is off the screen, which the HUD places, may lie on none of those, nor on the objective, nor
+// (on a mouse page) on a toast.
 // On a touch page every state is measured with every button the layer can show at once: the two
 // held buttons of a campaign run (用 / USE and 药 / MED, the input layer's own holdButtons) and
 // the scope button (a gun with a scope in hand). A part that meets one of them is a crossing.
@@ -78,7 +82,21 @@ const RECORD = () => { window.__game.ctx.hud.showScreen('title', { best: { score
 const LONG_RESULT = () => {
   const G = window.__game;
   G.campaign.finish();
-  G.ctx.hud.showScreen('chapterend', { chapter: 'c1', done: true, failed: false, time: 5999, downs: 12, retries: 12 });
+  G.ctx.hud.showScreen('chapterend', { chapter: 'c1', done: true, failed: false, time: 5999, downs: 2, downsAll: 12, retries: 12 });
+};
+// A chapter that was finished, with nothing stored past its start: the title's third form, under the longest time.
+const FINISHED = () => {
+  window.localStorage.setItem('zombie-night:campaign', JSON.stringify({ v: 1, chapters: { c1: { done: true, lamps: 0, time: 5999, best: 5999 } }, checkpoint: null, taught: [] }));
+};
+// The failed screen as a result that says where the next try begins shows it (campaign:end's `next`): at the
+// checkpoint with the longest name, with three figures of health and the longest time; and at the start.
+const FAILED_AT = (beyond) => {
+  const G = window.__game;
+  G.campaign.fail();
+  const start = G.campaign.chapter.level.checkpoints.find((cp) => cp.id === 'start');
+  const next = beyond ? { id: 'market', zh: '农贸市场北门', en: 'Market north door', beyond: true, health: 100, clock: 5999 }
+    : { id: start.id, zh: start.zh, en: start.en, beyond: false, health: 100, clock: 0 };
+  G.ctx.hud.showScreen('chapterend', { chapter: 'c1', done: false, failed: true, time: 5999, downs: 3, retries: 12, checkpoint: next.id, next });
 };
 
 /**
@@ -89,19 +107,27 @@ export const SCREENS = {
   title: {
     ...MENU,
     forms: [
-      { name: 'fresh', steps: [] },                                             // the page opens on it
-      { name: 'stored', steps: [[AT_MARKET], [QUIT]] },                         // "continue", and the small button under it
-      { name: 'sure', steps: [[AT_MARKET], [QUIT], [PRESS, 'btn-fresh']] },     // ... which waits for its second press
-      { name: 'record', steps: [[RECORD]] },                                     // both again under a long record of the wave game
+      // The second game's button in its three forms: what the part is (the page opens on it), where a stored
+      // run goes on (with the small button under it), and a part that was finished, with its best time. The small
+      // button is there in the second form alone (in the other two the big one starts the part from its
+      // beginning); there it is measured as it is and while it waits for its second press.
+      { name: 'fresh', steps: [] },
+      { name: 'stored', steps: [[AT_MARKET], [QUIT]] },
+      { name: 'sure', steps: [[AT_MARKET], [QUIT], [PRESS, 'btn-fresh']] },
+      { name: 'done', steps: [[FINISHED], [QUIT]] },
+      // ... and each again under a long record of the wave game, which stands in that game's button.
+      { name: 'record', steps: [[RECORD]] },
       { name: 'stored-record', steps: [[AT_MARKET], [QUIT], [RECORD]] },
+      { name: 'sure-record', steps: [[AT_MARKET], [QUIT], [RECORD], [PRESS, 'btn-fresh']] },
+      { name: 'done-record', steps: [[FINISHED], [QUIT], [RECORD]] },
     ],
   },
   pause: {
     ...MENU,
     forms: [
       { name: 'wave', steps: [[() => { window.__game.start(); }], [PAUSE]] },   // the wave game's own, as released
-      { name: 'road', steps: [[ROAD], [PAUSE]] },                               // a campaign run with nothing beyond the start stored
-      { name: 'market', steps: [[AT_MARKET], [PAUSE]] },                        // ... and with a checkpoint to go back to
+      { name: 'road', steps: [[ROAD], [PAUSE]] },                               // a campaign run with nothing beyond the start stored: one way back, with its cost
+      { name: 'market', steps: [[AT_MARKET], [PAUSE]] },                        // ... and with a checkpoint to go back to: two, each with its cost
       { name: 'sure', steps: [[AT_MARKET], [PAUSE], [PRESS, 'btn-chapter']] },
     ],
   },
@@ -110,6 +136,9 @@ export const SCREENS = {
     forms: [
       { name: 'failed', steps: [[AT_MARKET], [() => { window.__game.campaign.fail(); }]] },
       { name: 'failed-start', steps: [[ROAD], [() => { window.__game.campaign.fail(); }]] },
+      // The failed screen's two forms with the line that says where the next try begins and with what.
+      { name: 'failed-from', steps: [[AT_MARKET], [FAILED_AT, true]] },
+      { name: 'failed-from-start', steps: [[ROAD], [FAILED_AT, false]] },
       { name: 'done', steps: [[ROAD], [LONG_RESULT]] },
     ],
   },
@@ -125,10 +154,19 @@ const GO = { id: 'go', key: 'campaign.goal.go', args: { n: 268 }, place: PLACE, 
 const HOLD = { id: 'hold', key: 'campaign.goal.hold', args: { step: 4, steps: 4, seconds: 60 }, place: PLACE, metres: 269, bearing: null, way: 0, target: null };
 const PASS = { id: 'pass', key: 'campaign.goal.pass', args: { seconds: 60 }, place: PLACE, metres: 269, bearing: 0.3, way: 0, target: null };
 const END = { id: 'end', key: 'campaign.goal.end.c1', args: { n: 318 }, place: PLACE, metres: 0, bearing: -2.4, way: 0.6, target: null };
-const NO_USE = { id: null, kind: null, verb: null, time: 0, still: false, blocked: null, by: null, progress: 0, speed: 0 };
-const SHUTTER = { id: 'shutterB', kind: 'door', verb: 'campaign.use.close', time: 2, still: true, blocked: null, by: 'still', progress: 0.5, speed: 0 };
-const WELL = { health: 100, regenCap: 60, down: false, dead: false, bar: 0, barMax: 20, nextBar: 20, downs: 0, boxes: 1, carry: 1, healing: false, heal: 0, lastDown: null };
-const DOWN = { ...WELL, health: 1, down: true, bar: 14, downs: 1 };
+const NO_USE = { id: null, kind: null, verb: null, time: 0, still: false, blocked: null, refused: null, by: null, progress: 0, speed: 0 };
+const SHUTTER = { id: 'shutterB', kind: 'door', verb: 'campaign.use.close', time: 2, still: true, blocked: null, refused: null, by: 'still', progress: 0.5, speed: 0 };
+const WELL = { health: 100, regenCap: 60, down: false, dead: false, bar: 0, barMax: 20, nextBar: 20, downs: 0, boxes: 1, carry: 1, healing: false, heal: 0, lastDown: null, reach: null, grace: 0 };
+// On the ground the survivor part says what can be reached. With a box carried, or while another survivor could
+// lift the player: no box to crawl to is named and no way out is offered.
+const REACH_NOTHING = { box: null, giveUp: { offered: false, ring: 0 } };
+const DOWN = { ...WELL, health: 1, down: true, bar: 14, downs: 1, reach: REACH_NOTHING };
+// Down with no box carried, as the survivor part says what can be reached: a box three figures of metres off
+// (the arrow turned to it), or none and the way out of the try, half held.
+const REACH_BOX = { box: { x: 0, z: 0, metres: 118, bearing: 2.2 }, giveUp: { offered: false, ring: 0 } };
+const REACH_NONE = { box: null, giveUp: { offered: true, ring: 0.5 } };
+const RAISE = { id: 'raise', key: 'campaign.goal.raise', args: {}, place: PLACE, metres: 0, bearing: 0.6, way: 0.6, target: null };
+const START = { id: 'start', key: 'campaign.goal.start', args: {}, place: PLACE, metres: 0, bearing: 0.6, way: 0.6, target: null };
 const GATE_IDLE = { id: 'gate', state: 'idle', hold: false, step: 0, steps: 4, speaker: { alive: true, health: 1 } };
 const GATE_HELD = { id: 'gate', state: 'running', hold: true, step: 2, steps: 4, speaker: { alive: true, health: 1 } };
 const CHECKPOINT = { id: 'market', zh: '农贸市场北门', en: 'Market north door', time: 200, stored: true };
@@ -137,7 +175,20 @@ export const PLAY_STATES = [
   { name: 'road', stage: { guide: GO }, tip: true },
   { name: 'prompt', stage: { guide: { ...END, key: 'campaign.goal.close', id: 'close', args: {} }, use: SHUTTER }, coach: true },
   { name: 'prompt-hold', stage: { guide: { ...GO, id: 'start', key: 'campaign.goal.start', args: {} }, use: { ...SHUTTER, id: 'gate', verb: 'campaign.use.gate', still: false, by: 'key' } }, tip: true },
-  { name: 'prompt-blocked', stage: { guide: END, use: { ...SHUTTER, blocked: 'campaign.use.outside', progress: 0 } } },
+  // The last shutter refuses, as the use part says it (`blocked`: the key of the reason, `refused`: its short name;
+  // the prompt says 'campaign.use.<refused>'): another survivor is outside, or the player stands in the doorway.
+  { name: 'prompt-blocked', stage: { guide: END, use: { ...SHUTTER, blocked: 'campaign.use.outside', refused: 'outside', progress: 0 } } },
+  { name: 'prompt-doorway', stage: { guide: END, use: { ...SHUTTER, blocked: 'campaign.use.doorway', refused: 'doorway', progress: 0 } } },
+  // The three objectives that name their thing, each with the mark on it: the chain in the first shelter, the
+  // gate's control box, and the chain again (the last shelter's line is the first's with another verb).
+  { name: 'mark-chain', stage: { guide: RAISE }, mark: 'chain', coach: true },
+  { name: 'mark-box', stage: { guide: START, gate: GATE_IDLE }, mark: 'box', at: 'gate' },
+  { name: 'mark-close', stage: { guide: { ...RAISE, id: 'close', key: 'campaign.goal.close' } }, mark: 'chain', tip: true },
+  // The mode's own first-run hint with nothing else up, and with what a first minute puts beside it: a gun
+  // found (its plate) and a box taken (its toast).
+  { name: 'hint', stage: { guide: RAISE }, coach: true },
+  { name: 'hint-plate', stage: { guide: GO }, coach: true,
+    events: [['weapon:unlock', { weaponId: 'shotgun' }], ['campaign:take', { id: 'b', kind: 'gun', gun: 'shotgun' }], ['campaign:take', { id: 'a', kind: 'box' }]] },
   { name: 'prompt-refused', stage: { guide: END, use: SHUTTER }, events: [['campaign:heal', { phase: 'refused', why: 'none' }]] },
   { name: 'ring-broken', stage: { guide: GO, use: NO_USE }, events: [['campaign:ring', { id: 'shutterB', kind: 'door', by: 'still', state: 'break', progress: 0.6 }]] },
   { name: 'medicine', stage: { guide: GO, survivor: { ...WELL, health: 40, healing: true, heal: 0.6 } }, coach: true },
@@ -145,6 +196,8 @@ export const PLAY_STATES = [
   { name: 'medicine-full', stage: { guide: GO }, events: [['campaign:heal', { phase: 'refused', why: 'full' }]] },
   { name: 'down-box', stage: { guide: HOLD, survivor: DOWN, gate: GATE_HELD }, events: [['campaign:downhit', { cost: 2, bar: 14 }]], at: 'gate', coach: true },
   { name: 'down-none', stage: { guide: GO, survivor: { ...DOWN, boxes: 0, bar: 3.2 } }, tip: true },
+  { name: 'down-reach', stage: { guide: GO, survivor: { ...DOWN, boxes: 0, reach: REACH_BOX } }, tip: true },
+  { name: 'down-give', stage: { guide: HOLD, survivor: { ...DOWN, boxes: 0, bar: 3.2, reach: REACH_NONE }, gate: GATE_HELD }, at: 'gate', coach: true },
   { name: 'down-medicine', stage: { guide: GO, survivor: { ...DOWN, healing: true, heal: 0.5 } } },
   { name: 'tide-ahead', stage: { guide: GO }, events: [['campaign:tide', { index: 1, side: 'ahead', seconds: 6 }]], yaw: 0.6 },
   { name: 'tide-behind', stage: { guide: GO, use: SHUTTER }, events: [['campaign:tide', { index: 2, side: 'behind', seconds: 6 }]], yaw: 0.6 },
@@ -154,24 +207,43 @@ export const PLAY_STATES = [
     events: [['campaign:gate', { state: 'start', step: 0, steps: 4, elapsed: 0, remaining: 60, seconds: 60 }], ['campaign:notice', { id: 'gate', n: 1, runners: 3, elapsed: 5 }]] },
   { name: 'hold-notices', stage: { guide: HOLD, gate: GATE_HELD }, at: 'gate',
     events: [['campaign:notice', { id: 'gate', n: 2, runners: 3, elapsed: 20 }], ['campaign:notice', { id: 'gate', n: 3, runners: 3, elapsed: 35 }], ['campaign:notice', { id: 'gate', n: 4, runners: 3, elapsed: 50 }]] },
+  // The loudspeaker off the screen: to the left, to the right, behind, and over the view from under its pole.
+  // The arrow at the edge takes the bracket's place, with the hold's toasts and a prompt beside it.
+  { name: 'edge-left', stage: { guide: HOLD, gate: GATE_HELD }, at: 'gate', yaw: -1.3,
+    events: [['campaign:gate', { state: 'start', step: 0, steps: 4, elapsed: 0, remaining: 60, seconds: 60 }], ['campaign:notice', { id: 'gate', n: 1, runners: 3, elapsed: 5 }]] },
+  { name: 'edge-right', stage: { guide: HOLD, gate: GATE_HELD, use: SHUTTER }, at: 'gate', yaw: 1.3 },
+  { name: 'edge-behind', stage: { guide: HOLD, gate: GATE_HELD }, at: 'gate', yaw: Math.PI, tip: true },
+  { name: 'edge-above', stage: { guide: HOLD, gate: GATE_HELD }, at: 'pole', coach: true },
+  // ... and over the view to one side, as from the control box when the hold has just begun: the sign with the
+  // hold's first toast and a notice, under the objective (and, on a touch page, beside the gun strip).
+  { name: 'edge-up-right', stage: { guide: HOLD, gate: GATE_HELD }, at: 'pole', yaw: -0.5,
+    events: [['campaign:gate', { state: 'start', step: 0, steps: 4, elapsed: 0, remaining: 60, seconds: 60 }], ['campaign:notice', { id: 'gate', n: 1, runners: 3, elapsed: 5 }]] },
+  { name: 'edge-up-left', stage: { guide: HOLD, gate: GATE_HELD }, at: 'pole', yaw: 0.5,
+    events: [['campaign:gate', { state: 'start', step: 0, steps: 4, elapsed: 0, remaining: 60, seconds: 60 }], ['campaign:notice', { id: 'gate', n: 1, runners: 3, elapsed: 5 }]] },
   { name: 'hold-speaker', stage: { guide: HOLD, gate: { ...GATE_HELD, speaker: { alive: false, health: 0 } } }, at: 'gate',
     events: [['campaign:notice', { id: 'gate', n: 1, runners: 3, elapsed: 5 }], ['campaign:speaker', { state: 'out', saved: 10 }], ['campaign:tide', { index: 5, side: 'behind', seconds: 6 }]] },
   { name: 'opening', stage: { guide: PASS, gate: { ...GATE_HELD, step: 3, passable: true } }, at: 'gate',
     events: [['campaign:gate', { state: 'step', step: 2, steps: 4, elapsed: 30, remaining: 30, seconds: 60 }], ['campaign:gate', { state: 'open', step: 4, steps: 4, elapsed: 60, remaining: 0, seconds: 60 }]] },
   { name: 'checkpoint', stage: { guide: GO },
     events: [['campaign:checkpoint', { ...CHECKPOINT, how: 'passed' }], ['campaign:checkpoint', { ...CHECKPOINT, how: 'refused', stored: false }], ['campaign:checkpoint', { ...CHECKPOINT, how: 'resume' }]] },
+  // A run that starts as a retry says so, with the longest place and two figures of tries. (The toast is the
+  // HUD's answer to the press that began the run; here its words are put up as a toast.)
+  { name: 'retried', stage: { guide: GO }, say: [['campaign.toast.retried', { n: 12 }, CHECKPOINT]] },
   { name: 'things', stage: { guide: END, survivor: { ...WELL, boxes: 0, health: 30 } },
     events: [['campaign:take', { id: 'a', kind: 'grenade' }], ['campaign:take', { id: 'b', kind: 'ammo' }], ['campaign:full', { id: 'c', kind: 'box' }]] },
   { name: 'things-box', stage: { guide: END },
     events: [['campaign:take', { id: 'a', kind: 'box' }], ['weapon:unlock', { weaponId: 'sniper' }], ['campaign:take', { id: 'b', kind: 'gun', gun: 'sniper' }]] },
-  // The five coach lines (src/campaign/coach.js), each with what is likely to be up beside it. They stand
-  // where the first-run hint stands, and come last: a line leaves its sentence in the hint's element.
+  // The seven coach lines (src/campaign/coach.js), each with what may be up beside it (a line waits for a toast
+  // to have gone, so the ones here are the worst a stand-in can show, not what a run shows). They stand where
+  // the first-run hint stands, and come last: a line leaves its sentence in the hint's element.
+  { name: 'coach-take', stage: { guide: RAISE, coach: { line: 'take', args: {} } }, mark: 'chain' },
+  { name: 'coach-saved', stage: { guide: GO, coach: { line: 'saved', args: { n: 100 } } }, tip: true },
   { name: 'coach-box', stage: { guide: GO, coach: { line: 'box', args: {} } }, events: [['campaign:take', { id: 'a', kind: 'box' }]], tip: true },
   { name: 'coach-cap', stage: { guide: GO, survivor: { ...WELL, health: 25, regenCap: 25 }, coach: { line: 'cap', args: { n: 25 } } } },
   { name: 'coach-sleeper', stage: { guide: GO, coach: { line: 'sleeper', args: {} } }, events: [['campaign:tide', { index: 1, side: 'ahead', seconds: 6 }]], tip: true },
-  { name: 'coach-gate', stage: { guide: { ...GO, id: 'start', key: 'campaign.goal.start', args: {} }, gate: GATE_IDLE, coach: { line: 'box-at-gate', args: { n: 60 } },
+  { name: 'coach-gate', stage: { guide: { ...GO, id: 'start', key: 'campaign.goal.start', args: {} }, gate: GATE_IDLE, coach: { line: 'gate', args: { n: 60 } },
     use: { ...SHUTTER, id: 'gate', verb: 'campaign.use.gate', still: false, by: 'key' } }, at: 'gate' },
-  { name: 'coach-speaker', stage: { guide: HOLD, gate: GATE_HELD, coach: { line: 'speaker', args: {} } }, at: 'gate',
+  { name: 'coach-speaker', stage: { guide: HOLD, gate: GATE_HELD, coach: { line: 'speaker', args: { n: 15 } } }, at: 'gate',
     events: [['campaign:notice', { id: 'gate', n: 1, runners: 3, elapsed: 15 }]] },
 ];
 
@@ -182,7 +254,7 @@ const PLAY_OPEN = () => {
   G.debug.god = true;
   // The run's own coach has said everything already (src/campaign/coach.js, the save's list): the lines that
   // are measured are the stand-in snapshot's, each in its state, and the first-run hint stands where no line is.
-  window.localStorage.setItem('zombie-night:campaign', JSON.stringify({ v: 1, chapters: {}, checkpoint: null, taught: ['box', 'cap', 'sleeper', 'box-at-gate', 'speaker'] }));
+  window.localStorage.setItem('zombie-night:campaign', JSON.stringify({ v: 1, chapters: {}, checkpoint: null, taught: ['take', 'box', 'cap', 'sleeper', 'saved', 'gate', 'speaker'] }));
   G.start({ game: 'campaign' });
   // The states stand the player at the start and before the gate. What the run itself says on the way there
   // (the checkpoint between the two) is said now, before the first state, and not in the middle of one.
@@ -201,9 +273,11 @@ const PLAY_SHOW = ({ state, touch }) => {
   ctx.hud.reset();
   // Where the player stands and looks: at the start, or in front of the gate with its loudspeaker in view.
   const gate = level.events.find((e) => e.kind === 'gate');
-  if (state.at === 'gate') {
+  if (state.at === 'gate' || state.at === 'pole') {
+    // Before the gate with the loudspeaker in view; or 3 m from its pole, where it hangs over the view.
     const at = gate.speaker.at;
-    player.pos.set(at[0] - 7, 0, at[1] + 15);
+    if (state.at === 'pole') player.pos.set(at[0], 0, at[1] + 3);
+    else player.pos.set(at[0] - 7, 0, at[1] + 15);
     player.yaw = Math.atan2(-(at[0] - player.pos.x), -(at[1] - player.pos.z)) + (state.yaw || 0);
   } else {
     player.pos.set(level.start.x, 0, level.start.z);
@@ -218,17 +292,33 @@ const PLAY_SHOW = ({ state, touch }) => {
   const cur = ctx.weapons.current;
   if (cur && cur.def) cur.mag = state.tip ? 0 : cur.def.magSize;
   const full = { use: { id: null, progress: 0 }, gate: { id: 'gate', hold: false, speaker: { alive: true } }, ...state.stage };
-  if (!full.survivor) full.survivor = { health: 100, regenCap: 60, down: false, dead: false, bar: 0, barMax: 20, boxes: 1, carry: 1, healing: false, heal: 0 };
+  // The goal's own thing, as the guide names it (src/campaign/guide.js `target`): the first shelter's chain or
+  // the gate's control box, with the view turned so that it stands a little off the middle.
+  if (state.mark) {
+    const H = G.ctx.config.campaign.hud;
+    const chain = level.doors.shutterA.chain;
+    const mark = state.mark === 'box' ? { x: gate.x, y: H.markBox, z: gate.z } : { x: chain.x, y: H.markChain, z: chain.z };
+    full.guide = { ...full.guide, target: { x: mark.x, z: mark.z, id: state.mark === 'box' ? gate.id : 'shutterA', mark } };
+    if (state.mark === 'box') player.pos.set(gate.x - 2, 0, gate.z + 9);
+    player.yaw = Math.atan2(-(mark.x - player.pos.x), -(mark.z - player.pos.z)) + 0.12;
+  }
+  if (!full.survivor) full.survivor = { health: 100, regenCap: 60, down: false, dead: false, bar: 0, barMax: 20, boxes: 1, carry: 1, healing: false, heal: 0, reach: null };
   G.debug.hudStage = full;
   // The first-run hint at the foot of the screen, which reset() has taken down: up in the states that say so.
   document.getElementById('hud-coach').classList.toggle('is-on', !!state.coach);
   window.__fitEvents = state.events || [];
+  window.__fitSay = state.say || [];
   window.__fitTouch = touch;
 };
 /** ... a frame later, when the HUD has drawn the state: what happens in it. Every toast is stopped in the middle of its stay. */
 const PLAY_EVENTS = () => {
   const ctx = window.__game.ctx;
   for (const [name, payload] of window.__fitEvents) ctx.events.emit(name, payload);
+  // A line of the string table put up as a toast, with a place's name in the page's language.
+  for (const [key, params, place] of window.__fitSay) {
+    const i18n = window.__game.i18n;
+    ctx.events.emit('ui:notify', { text: i18n.t(key, { ...params, name: i18n.getLanguage() === 'zh' ? place.zh : place.en }), tone: 'info' });
+  }
   if (window.__fitTouch) ctx.input.holdButtons({ use: true, heal: true });
   for (const a of document.getAnimations()) {
     const el = a.effect && a.effect.target;
@@ -243,10 +333,10 @@ SCREENS.play = {
   parts: ['#hud-radar', '#hud-vitals', '#hud-slots', '#hud-ammo', '.powerups .chip', '#cg-goal .wave-plate', '#cg-act > *', '.toast-body', '#hud-tip', '#hud-coach', '#hud-unlock',
     '#touch-root .tc-btn', '#touch-root .tc-stick', '#touch-root .tc-pause'],
   inside: ['#cg-goal .wave-plate', '#cg-act > *', '.toast-body', '#hud-vitals', '#hud-tip'],
-  marks: ['#cg-tide', '#cg-mark'],
+  marks: ['#cg-tide', '#cg-mark', '#cg-pin', '#cg-edge'],
   told: [],
   controls: ['#touch-root .tc-btn', '#touch-root .tc-stick', '#touch-root .tc-pause'],
-  lines: { '.toast.is-notice .toast-text': 2, '.toast:not(.is-notice) .toast-text': 2, '.cg-goal-text': 2, '.cg-how': 2, '.cg-verb': 2 },
+  lines: { '.toast.is-notice .toast-text': 2, '.toast:not(.is-notice) .toast-text': 2, '.cg-goal-text': 2, '.cg-how': 2, '.cg-verb': 2, '.cg-down-way': 2, '.cg-down-give span': 2 },
 };
 
 /** Runs in the page: the rectangles of the parts, the crossings and the cut texts. */
@@ -318,6 +408,33 @@ const MEASURE = ({ parts, inside, scope = '#menu', marks = [], told = [], contro
         const by = over(box, area);
         if (by) crossings.push(`${name(el)} in ${area.name}: ${by}`);
       }
+    }
+  }
+  // The tide's arc turns on its ring, and the corner parts are read all the time (the gun strip, the ammo
+  // counter, the radar, health): its band, whose ink ends at 97 % of the ring's radius, may reach none of them
+  // whichever way the tide comes from.
+  for (const el of marks.includes('#cg-tide') ? document.querySelectorAll('#cg-tide') : []) {
+    if (getComputedStyle(el).display === 'none' || faint(el)) continue;
+    const r = el.offsetWidth / 2 * 0.97; const b = el.getBoundingClientRect(); const cx = (b.left + b.right) / 2; const cy = (b.top + b.bottom) / 2;
+    for (const p of list) {
+      if (!['#hud-slots', '#hud-ammo', '#hud-radar', '#hud-vitals'].includes(p.name)) continue;
+      const d = Math.hypot(cx - Math.max(p.x0, Math.min(cx, p.x1)), cy - Math.max(p.y0, Math.min(cy, p.y1)));
+      if (d < r - EPS) crossings.push(`${name(el)} x ${p.name}: its band reaches ${(r - d).toFixed(1)} px into it`);
+    }
+  }
+  // The sign to a loudspeaker that is off the screen is placed by the HUD, not by the world: it may lie on
+  // no part that is read (the objective, a toast, the gun strip, the ammo counter, the radar, health).
+  for (const el of marks.includes('#cg-edge') ? document.querySelectorAll('#cg-edge') : []) {
+    if (getComputedStyle(el).display === 'none' || faint(el) || !el.children.length) continue;
+    const box = { x0: Infinity, y0: Infinity, x1: -Infinity, y1: -Infinity };
+    for (const c of el.children) { const b = c.getBoundingClientRect(); box.x0 = Math.min(box.x0, b.left); box.y0 = Math.min(box.y0, b.top); box.x1 = Math.max(box.x1, b.right); box.y1 = Math.max(box.y1, b.bottom); }
+    for (const p of list) {
+      // (A toast is judged on a mouse page, where the toasts stand in the band under the top that the sign
+      // keeps out of. On a touch page they stand in a column left of the crosshair, or across an upright
+      // screen, and there is no room to clear them at every size: a toast lies over the sign's corner.)
+      if (p.control || !['#hud-slots', '#hud-ammo', '#hud-radar', '#hud-vitals', 'div.wave-plate', ...(touch ? [] : ['div.toast-body'])].includes(p.name)) continue;
+      const by = over(box, p);
+      if (by) crossings.push(`${name(el)} x ${p.name}: ${by}`);
     }
   }
   const markList = [];

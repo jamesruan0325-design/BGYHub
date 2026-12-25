@@ -51,20 +51,39 @@ import { createPacing, gateHold, gaugeThreat, strainWeight, STATES } from '../sr
 // the numbers the tuning stage moved put back to the start values of design 7.7: the scripts of
 // the transitions were written with those (a tide of 7 in two pulses, a Lull that begins with
 // four infected close), and what they test is how the director moves, not how hard it presses.
+// Design 7.7 has neither of the two rules that came after it (the first tide's wait and the
+// Dread that passes), so in C both are switched off, and the director of C is the one those
+// scripts were written for. The two rules have tests of their own further down, on C with one
+// rule or both at the values a test names (withRules).
+// The second tuning moved one number of the gate's hold, the count of awake infected it keeps
+// (events.gate.solo.awake, [6, 10] where design 7.7 has [5, 8]); C has the design's, which the
+// scripts of the hold count by, and a test of its own holds the game's.
 const SHIPPED = CONFIG.campaign;
 const START_VALUES = {
-  tide: { solo: { base: 7, perProgress: 5 }, runners: 0.2 },
+  tide: { solo: { base: 7, perProgress: 5 }, runners: 0.2, firstAfter: { metres: 0, clock: 0 } },
   lull: { notWhile: { count: 4 } },
+  dread: { pass: 0 },
+  gate: { solo: { awake: [5, 8] } },
 };
 function withStartValues(cfg) {
   const c = structuredClone(cfg);
+  c.events.gate.solo.awake = [...START_VALUES.gate.solo.awake];
   c.director.tide.solo.base = START_VALUES.tide.solo.base;
   c.director.tide.solo.perProgress = START_VALUES.tide.solo.perProgress;
   c.director.tide.runners = START_VALUES.tide.runners;
   c.director.lull.notWhile.count = START_VALUES.lull.notWhile.count;
+  c.director.tide.firstAfter = { ...START_VALUES.tide.firstAfter };
+  c.director.dread.pass = START_VALUES.dread.pass;
   return c;
 }
 const C = withStartValues(SHIPPED);
+/** C with the first tide's wait and the chance of a Dread to pass as given (left out: off, as in C). */
+function withRules({ firstAfter = { metres: 0, clock: 0 }, pass = 0 } = {}) {
+  const c = structuredClone(C);
+  c.director.tide.firstAfter = { ...firstAfter };
+  c.director.dread.pass = pass;
+  return c;
+}
 const D = C.director;
 const level = compileLevel(LEVEL, { doors: 'open' });
 const OPEN = { id: 'road', mood: 'open', rush: false };
@@ -79,8 +98,8 @@ const calm = (more) => ({ survivors: [me()], metres: undefined, zone: OPEN, awak
 // 67 s, so that a long script is not cut short by the rule for a squad that gains no ground.
 const DRIFT = 0.3;
 /** A director after reset; `draw` is the value every random draw returns (0.5: the middle of every range). */
-function make(draw = 0.5, info = {}) {
-  const pacing = createPacing(C, typeof draw === 'function' ? draw : () => draw);
+function make(draw = 0.5, info = {}, cfg = C) {
+  const pacing = createPacing(cfg, typeof draw === 'function' ? draw : () => draw);
   pacing.reset({ level, ...info });
   return pacing;
 }
@@ -125,11 +144,14 @@ test('the five states, and the director\'s numbers as the game ships them: desig
   const S = SHIPPED.director;
   assert.equal(SHIPPED.aliveCap, 24);
   assert.deepEqual(S.quiet, { length: [18, 34], afterShutter: [12, 18], strainBelow: 30, rushAfter: 6, dwell: 75, dwellMetres: 20 });
-  assert.deepEqual(S.dread, { length: [14, 36], every: [3.5, 5.5], awakeBelow: 6, runners: 0.2, ahead: 0.7, toTide: 60, mercy: 85 });
+  // dread.pass and tide.firstAfter are the two rules that came after design 7.7 (owner's decisions
+  // D-18 and D-7 a), at the values they start with.
+  assert.deepEqual(S.dread, { length: [14, 36], every: [3.5, 5.5], awakeBelow: 6, runners: 0.2, ahead: 0.7, toTide: 60, mercy: 85, pass: 0.25 });
+  assert.deepEqual(S.tide.firstAfter, { metres: 45, clock: 40 });
   // Moved by the tuning (measured with the bots on this chapter; the numbers' own comments in
-  // src/config.js say with which runs): a solo tide is 10 + 7p and not 7 + 5p, four in ten of a
-  // tide and of the hold's refills run and not two, and a Lull begins only when no awake
-  // infected is within 14 m, not with up to four.
+  // src/config.js say with which runs): a solo tide is 10 + 7p and not 7 + 5p, 0.45 of a tide
+  // run and not 0.2, and a Lull begins only when no awake infected is within 14 m, not with up
+  // to four. The second tuning left all three where they were.
   assert.deepEqual(S.tide.solo, { base: 10, perProgress: 7, pulse: 4 });
   assert.equal(S.tide.runners, 0.45);
   assert.deepEqual(S.lull.notWhile, { count: 0, within: 14 });
@@ -138,15 +160,26 @@ test('the five states, and the director\'s numbers as the game ships them: desig
   assert.deepEqual([S.lull.length, S.lull.afterDown, S.lull.endAwake], [[10, 18], [20, 28], 3]);
   assert.deepEqual(S.hold, { refillEvery: 4, mercy: 85, mercyFor: 3, mercyOff: 6, mercyMax: 2 });
   assert.equal(S.standers.share, 0.6);
-  assert.deepEqual(SHIPPED.events.gate.solo, { awake: [5, 8], refill: 3, notice: 2 });
-  // The transitions below run with the start values, and nothing else differs between the two sets.
+  // Moved by the second tuning (after the rules of the first walk): the gate's hold keeps 6
+  // rising to 10 awake, not 5 rising to 8. Its refill, its notices and its own share of runners
+  // (owner's decision D-20) are at their start values, and so is everything of the director.
+  assert.deepEqual(SHIPPED.events.gate.solo, { awake: [6, 10], refill: 3, notice: 2, runners: 0.35 });
+  assert.deepEqual(SHIPPED.events.gate.squad, { awake: [10, 16], refill: 4, notice: 3, runners: 0.35 });
+  // The transitions below run with the start values and with the two later rules off, and
+  // nothing else differs between the two sets.
   assert.deepEqual([D.tide.solo, D.tide.runners, D.lull.notWhile], [{ base: 7, perProgress: 5, pulse: 4 }, 0.2, { count: 4, within: 14 }]);
+  assert.deepEqual([D.dread.pass, D.tide.firstAfter], [0, { metres: 0, clock: 0 }]);
+  assert.deepEqual(C.events.gate.solo, { awake: [5, 8], refill: 3, notice: 2, runners: 0.35 });
   assert.deepEqual(withStartValues(C), C);
+  assert.deepEqual(withRules(), C);
   const back = structuredClone(C);
   back.director.tide.solo.base = S.tide.solo.base;
   back.director.tide.solo.perProgress = S.tide.solo.perProgress;
   back.director.tide.runners = S.tide.runners;
   back.director.lull.notWhile.count = S.lull.notWhile.count;
+  back.director.tide.firstAfter = { ...S.tide.firstAfter };
+  back.director.dread.pass = S.dread.pass;
+  back.events.gate.solo.awake = [...SHIPPED.events.gate.solo.awake];
   assert.deepEqual(back, SHIPPED);
 });
 
@@ -546,7 +579,7 @@ const gate = (elapsed, more = {}) => gateHold(C, { solo: true, step: Math.floor(
 test('the gate\'s hold, as the event describes it to the director', () => {
   const sides = (h) => [h.sides.behind, h.sides.entry, h.sides.ahead].map((v) => Math.round(v * 100));
   const first = gate(0);
-  assert.deepEqual({ ...first, sides: null }, { id: 'gate', rise: 0, awake: [5, 8], refill: 3, sides: null, notices: 0, perNotice: 2, noticeSide: 'behind' });
+  assert.deepEqual({ ...first, sides: null }, { id: 'gate', rise: 0, awake: [5, 8], refill: 3, runners: 0.35, sides: null, notices: 0, perNotice: 2, noticeSide: 'behind' });
   assert.deepEqual(sides(first), [70, 30, 0]);
   assert.equal(gate(30).rise, 0.5);
   assert.equal(gate(90).rise, 1);
@@ -583,6 +616,28 @@ test('Hold: the awake count is kept at a target that rises from 5 to 8, by up to
   const l = intoDread(p);
   run(p, STEP, calm({ alive: 23, hold: gate(0) }), l);
   assert.equal(spawns(l).filter((o) => o.why === 'hold').length, 1);
+});
+
+test('Hold: with the numbers the game ships with the target rises from 6 to 10', () => {
+  const shipped = (elapsed) => gateHold(SHIPPED, { solo: true, step: Math.floor(elapsed / 15), elapsed, seconds: 60, notices: 0 });
+  assert.deepEqual([shipped(0).awake, shipped(0).refill, shipped(0).runners, shipped(0).perNotice], [[6, 10], 3, 0.35, 2]);
+  // With 5 awake at the start 1 is sent (6); in the middle the target is 8; at the end 10, and
+  // a refill never sends more than 3.
+  for (const [elapsed, awake, pending, sent] of [[0, 5, 0, 1], [0, 6, 0, 0], [0, 4, 1, 1], [30, 5, 0, 3], [30, 7, 0, 1], [30, 8, 0, 0], [60, 9, 0, 1], [60, 6, 0, 3], [60, 10, 0, 0]]) {
+    const p = make(0.5, {}, withRules());
+    const l = intoDread(p);
+    const n = spawns(l).length;
+    // The director of C with the game's own hold handed in: the hold's numbers travel with the event.
+    run(p, STEP, calm({ awake, pending, hold: shipped(elapsed) }), l);
+    assert.equal(spawns(l).length - n, sent, `${elapsed} s in, ${awake} awake, ${pending} waiting`);
+  }
+  // Over a whole hold in which the player kills everything at once, as many are ordered as with
+  // the design's count: the refill, not the target, is then the limit (15 refills of 3).
+  const pacing = make(0.5, {}, withRules());
+  const log = intoDread(pacing);
+  const from = log.clock;
+  run(pacing, 60, (t) => calm({ hold: shipped(t - from) }), log);
+  assert.equal(spawns(log).filter((o) => o.why === 'hold').length, 45);
 });
 
 test('Hold: 70 % from the bridge side and 30 % from the side yards; from step 2 the forecourt too', () => {
@@ -684,6 +739,279 @@ test('a hold does not use up the 75 s of a squad that gains no ground: the Quiet
   run(stay, 0.6, pressed, log2);
   assert.equal(states(log2).at(-1), 'quiet>dread:dwell');
   assert.ok(near(changed(log2) - over, 75, 4 * STEP), `Dread ${changed(log2) - over} s after the hold ended`);
+});
+
+// ---- the first tide's wait (tide.firstAfter) -------------------------------------------------------------
+
+const WAIT = { metres: 45, clock: 40 };
+const warns = (log) => log.filter((o) => o.kind === 'warn');
+
+test('the first tide waits for 45 m of the way and 40 s on the clock: until then the first Dread goes on, wanderers and all', () => {
+  // A slow walk, 0.3 m a second: the Quiet's 15 s and the Dread's 25 s are over at 40 s and 12 m.
+  // Without the rule the tide is warned then (the tests above); with it, at 45 m, 150 s in.
+  const pacing = make(0.5, {}, withRules({ firstAfter: WAIT }));
+  const log = run(pacing, STEP, calm({ shutter: true }));
+  run(pacing, 149.5, calm(), log);
+  assert.equal(pacing.state, 'dread', 'at 44.9 m the first Dread still runs');
+  assert.equal(warns(log).length, 0);
+  assert.deepEqual(states(log), ['quiet>quiet:shutter', 'quiet>dread:time']);
+  const late = spawns(log).filter((o) => o.t > 45);
+  assert.ok(late.length >= 15 && late.every((o) => o.why === 'dread'), `${late.length} wanderers after the Dread's own length was over`);
+  assert.deepEqual([pacing.snapshot().firstTide, pacing.snapshot().breaks], [null, 0]);
+  run(pacing, 1, calm(), log);
+  assert.equal(states(log).at(-1), 'dread>tide:time');
+  const warn = warns(log)[0];
+  assert.ok(near(warn.t * DRIFT, 45, 3 * STEP * DRIFT), `warned at ${warn.t * DRIFT} m`);
+  const first = pacing.snapshot().firstTide;
+  assert.ok(near(first.metres, 45, 0.05) && near(first.clock, warn.t, 2 * STEP), JSON.stringify(first));
+  assert.equal(pacing.tides[0].clock, first.clock);
+  assert.equal(pacing.snapshot().breaks, 0);
+
+  // A fast walk, 60 m by the time the shortest Quiet and the shortest Dread are over (26 s): the
+  // tide waits for the clock, and is warned in the step the clock reaches 40 s.
+  const fast = make(0, {}, withRules({ firstAfter: WAIT }));
+  const log2 = run(fast, STEP, calm({ shutter: true, metres: 60 }));
+  run(fast, 39.8, calm({ metres: 60, awake: 9 }), log2);
+  assert.equal(warns(log2).length, 0);
+  assert.equal(fast.state, 'dread');
+  run(fast, 0.4, calm({ metres: 60, awake: 9 }), log2);
+  assert.ok(near(warns(log2)[0].t, 40, 2 * STEP), `warned at ${warns(log2)[0].t} s`);
+  assert.equal(fast.snapshot().breaks, 0);
+
+  // Strain that would end the Dread (60 and more, under the 85 of mercy) is held back the same way.
+  const pressed = make(0.5, {}, withRules({ firstAfter: WAIT }));
+  const hover = () => calm({ metres: 60, awake: 9, survivors: [me({ near: pressed.strain < 70 ? 5 : 0.75 })] });
+  const log3 = run(pressed, STEP, { ...hover(), shutter: true });
+  run(pressed, 15.2, calm({ metres: 60, awake: 9 }), log3);
+  assert.equal(pressed.state, 'dread');
+  run(pressed, 24.4, hover, log3);
+  assert.ok(pressed.strain >= 60 && pressed.strain < 85, `strain ${pressed.strain}`);
+  assert.equal(warns(log3).length, 0, 'strain over 60 for 20 s of the Dread, and no tide before 40 s');
+  run(pressed, 0.6, hover, log3);
+  assert.equal(states(log3).at(-1), 'dread>tide:strain');
+});
+
+test('the clock of the wait is the chapter\'s, where the director is told it', () => {
+  // The player is far enough along, and the chapter's clock is said to stand: no tide, however long.
+  const pacing = make(0.5, {}, withRules({ firstAfter: WAIT }));
+  const log = run(pacing, STEP, calm({ shutter: true, metres: 60, clock: 0 }));
+  run(pacing, 70, calm({ metres: 60, clock: 39.9, awake: 9 }), log);
+  assert.equal(warns(log).length, 0);
+  run(pacing, STEP, calm({ metres: 60, clock: 40, awake: 9 }), log);
+  assert.equal(warns(log).length, 1);
+  assert.deepEqual(pacing.snapshot().firstTide, { clock: 40, metres: 60 });
+});
+
+test('only the rule for a squad that gains no ground breaks the wait, and the break is counted', () => {
+  // Ten metres out of the door and no further. The Dread's own end (40 s) passes; at 75 s
+  // without 20 m gained the tide comes all the same, before the 45 m.
+  const pacing = make(0.5, {}, withRules({ firstAfter: WAIT }));
+  const log = run(pacing, STEP, calm({ shutter: true, metres: 10 }));
+  run(pacing, 74.8, calm({ metres: 10 }), log);
+  assert.equal(warns(log).length, 0);
+  assert.equal(pacing.snapshot().breaks, 0);
+  run(pacing, 0.4, calm({ metres: 10 }), log);
+  assert.equal(states(log).at(-1), 'dread>tide:time');
+  assert.ok(near(warns(log)[0].t, 75, 3 * STEP), `warned at ${warns(log)[0].t} s`);
+  const snap = pacing.snapshot();
+  assert.equal(snap.breaks, 1);
+  assert.ok(near(snap.firstTide.clock, 75, 3 * STEP) && snap.firstTide.metres === 10, JSON.stringify(snap.firstTide));
+  // The rule is the first tide's: the second comes at its Dread's end, and nothing more is counted.
+  until(pacing, 'lull', calm({ metres: 10 }), log);
+  until(pacing, 'dread', calm({ metres: 10 }), log);
+  until(pacing, 'tide', calm({ metres: 10, awake: 9 }), log);
+  assert.equal(pacing.tides.length, 2);
+  assert.equal(pacing.snapshot().breaks, 1);
+  assert.deepEqual(pacing.snapshot().firstTide, snap.firstTide);
+
+  // Gaining 20 m starts the 75 s again: at 30 m from the 20th second on, the break is at 95 s.
+  const walker = make(0.5, {}, withRules({ firstAfter: WAIT }));
+  const log2 = run(walker, STEP, calm({ shutter: true, metres: 0 }));
+  run(walker, 20, calm({ metres: 0 }), log2);
+  run(walker, 74.6, calm({ metres: 30 }), log2);
+  assert.equal(warns(log2).length, 0);
+  run(walker, 0.6, calm({ metres: 30 }), log2);
+  assert.ok(near(warns(log2)[0].t, 95, 4 * STEP), `warned at ${warns(log2)[0].t} s`);
+  assert.equal(walker.snapshot().breaks, 1);
+
+  // A tide that waited its wait out is no break, whatever the dwell clock says by then.
+  const slow = make(0.5, {}, withRules({ firstAfter: { metres: 5, clock: 100 } }));
+  const log3 = run(slow, STEP, calm({ shutter: true, metres: 10 }));
+  run(slow, 74.8, calm({ metres: 10 }), log3);
+  run(slow, 30, calm({ metres: 10 }), log3);
+  assert.equal(warns(log3).length, 1);
+  assert.equal(slow.snapshot().breaks, 1, 'at 75 s, before the 100 s on the clock: the dwell rule broke it');
+  const patient = make(0.5, {}, withRules({ firstAfter: { metres: 5, clock: 60 } }));
+  const log4 = run(patient, STEP, calm({ shutter: true, metres: 10 }));
+  run(patient, 70, calm({ metres: 10 }), log4);
+  assert.ok(near(warns(log4)[0].t, 60, 2 * STEP));
+  assert.equal(patient.snapshot().breaks, 0);
+});
+
+test('a run that starts at a checkpoint beyond the start is not held by the wait; mercy is not held either', () => {
+  // A wait nobody could ever meet: a run from the first shelter gets its first tide by the dwell
+  // rule alone, a run from the market's checkpoint after its Quiet and its Dread, 40 s in.
+  const never = withRules({ firstAfter: { metres: 1e6, clock: 1e6 } });
+  const market = level.checkpoints.find((c) => c.id === 'market');
+  const again = make(0.5, { shelter: false, metres: market.metres }, never);
+  const log = run(again, 41, calm({ metres: market.metres, awake: 9 }));
+  assert.deepEqual(states(log), ['quiet>dread:time', 'dread>tide:time']);
+  assert.ok(near(warns(log)[0].t, 40, 3 * STEP), `warned at ${warns(log)[0].t} s`);
+  assert.equal(again.snapshot().breaks, 0, 'not held, so nothing was broken');
+  assert.ok(near(again.snapshot().firstTide.clock, 40, 3 * STEP));
+  const fromStart = make(0.5, {}, never);
+  const log2 = run(fromStart, STEP, calm({ shutter: true }));
+  run(fromStart, 60, calm(), log2);
+  assert.equal(warns(log2).length, 0);
+  // Pressed to 85 in the held Dread: the rest comes, as in any Dread, and no tide.
+  until(fromStart, 'lull', calm({ survivors: [me({ near: 10 })] }), log2);
+  assert.equal(states(log2).at(-1), 'dread>lull:mercy');
+  assert.equal(fromStart.tides.length, 0);
+});
+
+// ---- a Dread that passes (dread.pass) -----------------------------------------------------------------------
+
+test('a Dread that passes ends in a Quiet of a Quiet\'s length: no warning, no pulse, and what waited for a place is dropped', () => {
+  // The chance at 1: every Dread that may pass does.
+  const pacing = make(0.5, {}, withRules({ pass: 1 }));
+  const log = intoDread(pacing);
+  const from = changed(log);
+  run(pacing, 26, calm(), log);
+  assert.equal(states(log).at(-1), 'dread>quiet:pass');
+  const passed = changed(log);
+  assert.ok(near(passed - from, 25, 2 * STEP), `the Dread ran its ${passed - from} s`);
+  const step = log.filter((o) => o.t === passed);
+  assert.deepEqual(step.map((o) => o.kind), ['drop', 'state']);
+  assert.equal(step[0].why, 'dread');
+  assert.equal(warns(log).length, 0);
+  assert.equal(pacing.tides.length, 0);
+  assert.deepEqual([pacing.snapshot().passes, pacing.snapshot().firstTide, pacing.snapshot().tide], [1, null, null]);
+  // The Quiet is an ordinary one: nothing is ordered in it, 26 s with the middle draw, then Dread.
+  const n = spawns(log).length;
+  run(pacing, passed + 25.8 - log.clock, calm(), log);
+  assert.equal(pacing.state, 'quiet');
+  assert.equal(spawns(log).length, n);
+  run(pacing, 0.4, calm(), log);
+  assert.equal(states(log).at(-1), 'quiet>dread:time');
+  // Strain that ends a Dread early passes the same way: 60 after 13.3 s with three walkers near.
+  const pressed = make(0.5, {}, withRules({ pass: 1 }));
+  const log2 = intoDread(pressed);
+  const from2 = changed(log2);
+  run(pressed, 14, calm({ survivors: [me({ near: 3 })], awake: 9 }), log2);
+  assert.equal(states(log2).at(-1), 'dread>quiet:pass');
+  assert.ok(near(changed(log2) - from2, 60 / 4.5, 0.2), `passed after ${changed(log2) - from2} s of Dread`);
+});
+
+test('never twice running: after a Dread that passed, the next one is a tide; and a hold is no Dread', () => {
+  const pacing = make(0.5, {}, withRules({ pass: 1 }));
+  const log = run(pacing, STEP, calm({ shutter: true }));
+  run(pacing, 400, calm(), log);
+  const seen = states(log);
+  assert.deepEqual(seen.slice(0, 9), [
+    'quiet>quiet:shutter', 'quiet>dread:time', 'dread>quiet:pass', 'quiet>dread:time', 'dread>tide:time',
+    'tide>lull:spent', 'lull>quiet:rested', 'quiet>dread:time', 'dread>quiet:pass',
+  ]);
+  const ends = seen.filter((x) => x.startsWith('dread>'));
+  assert.ok(ends.length >= 6);
+  ends.forEach((x, i) => assert.equal(x, i % 2 === 0 ? 'dread>quiet:pass' : 'dread>tide:time', `Dread ${i + 1}`));
+  assert.equal(pacing.snapshot().passes, ends.filter((x) => x.endsWith('pass')).length);
+  // A mercy between two Dreads is no tide: the Dread after it still may not pass.
+  const tired = make(0.5, {}, withRules({ pass: 1 }));
+  const log2 = intoDread(tired);
+  const hurt = (more) => calm({ survivors: [me({ health: 10 })], ...more });
+  until(tired, 'quiet', calm(), log2);                                  // passed
+  until(tired, 'dread', calm(), log2);
+  run(tired, STEP, hurt(), log2);                                       // a blow of 90: mercy, and no tide
+  assert.equal(tired.state, 'lull');
+  until(tired, 'quiet', hurt(), log2);
+  until(tired, 'dread', hurt(), log2);
+  run(tired, 26, hurt({ awake: 9 }), log2);
+  assert.deepEqual(states(log2).slice(-5), ['dread>quiet:pass', 'quiet>dread:time', 'dread>lull:mercy', 'lull>quiet:rested', 'quiet>dread:time', 'dread>tide:time'].slice(-5));
+  assert.equal(tired.snapshot().passes, 1);
+  // A hold that begins in a Dread takes it over: nothing passes while it runs, and the count stands.
+  const held = make(0.5, {}, withRules({ pass: 1 }));
+  const log3 = intoDread(held, calm({ metres: 260 }));
+  const t0 = log3.clock;
+  run(held, 60, (t) => calm({ metres: 260, hold: gate(t - t0) }), log3);
+  assert.equal(held.state, 'hold');
+  assert.equal(held.snapshot().passes, 0);
+  assert.ok(!states(log3).some((x) => x.endsWith(':pass')));
+});
+
+test('the share of Dreads that pass, over 2 000 scripted Dreads: a quarter of those that may, a fifth of all', () => {
+  const cfg = withRules({ pass: 0.25 });
+  let all = 0;
+  let passed = 0;
+  let may = 0;
+  let twice = 0;
+  for (let seed = 1; all < 2000; seed++) {
+    const pacing = createPacing(cfg, mulberry32(seed));
+    pacing.reset({ level });
+    const log = [];
+    pacing.update(0.1, calm({ shutter: true, metres: 0 }));
+    for (let i = 1; i <= 20000; i++) {
+      for (const o of pacing.update(0.1, calm({ metres: i * 0.1 * DRIFT }))) if (o.kind !== 'spawn') log.push(o);
+    }
+    let last = 'tide';
+    for (const o of log) {
+      if (o.kind !== 'state' || o.from !== 'dread') continue;
+      assert.ok(o.state === 'tide' || (o.state === 'quiet' && o.why === 'pass'), `seed ${seed}: a Dread ended in ${o.state} (${o.why})`);
+      all++;
+      if (last !== 'pass') may++;
+      if (o.why === 'pass') { passed++; if (last === 'pass') twice++; }
+      last = o.why === 'pass' ? 'pass' : 'tide';
+    }
+    assert.equal(pacing.snapshot().passes, log.filter((o) => o.kind === 'state' && o.why === 'pass').length);
+    // A warning for every tide and for nothing else.
+    assert.equal(warns(log).length, pacing.tides.length);
+    assert.equal(log.filter((o) => o.kind === 'state' && o.state === 'tide').length, pacing.tides.length);
+  }
+  assert.equal(twice, 0, 'never twice running');
+  assert.ok(all >= 2000, `${all} Dreads`);
+  assert.ok(Math.abs(passed / may - 0.25) < 0.035, `${passed} of the ${may} that might (${(passed / may).toFixed(3)})`);
+  assert.ok(Math.abs(passed / all - 0.2) < 0.03, `${passed} of all ${all} (${(passed / all).toFixed(3)})`);
+});
+
+test('with the chance at nought no draw is made: a Dread\'s end takes from the stream what a tide takes, and nothing else', () => {
+  // The step in which a Dread turns into a tide draws one number for every body of the tide (who
+  // runs), one for each special's place, and one for the first side: 7 + 0 + 1 at the start of the way.
+  const count = (cfg, passes) => {
+    let n = 0;
+    const pacing = createPacing(cfg, () => { n += 1; return 0.5; });
+    pacing.reset({ level });
+    const log = run(pacing, STEP, calm({ shutter: true }));
+    const drawn = [];
+    for (let k = 0; k <= passes; k++) {
+      until(pacing, 'dread', calm({ awake: 9 }), log);
+      let before = n;
+      const target = k < passes ? 'quiet' : 'tide';
+      for (let i = 0; i < 4000 && pacing.state !== target; i++) { before = n; for (const o of pacing.update(STEP, calm({ awake: 9, metres: 0.1 }))) log.push(o); }
+      assert.equal(pacing.state, target);
+      drawn.push(n - before);
+    }
+    return drawn;
+  };
+  assert.deepEqual(count(C, 0), [8], 'the rule off: the tide\'s own eight');
+  // The rule on and the draw says "no" (0.5 is not under 0.25): one draw more, for the question.
+  assert.deepEqual(count(withRules({ pass: 0.25 }), 0), [9]);
+  // The rule on and every Dread that may pass does: the draw and the Quiet's length; then the
+  // Dread that may not pass is not asked at all.
+  assert.deepEqual(count(withRules({ pass: 1 }), 1), [2, 8]);
+});
+
+test('both rules together: a first Dread that is held is asked whether it passes only when its tide could begin', () => {
+  // Held from 40 s to 150 s (the slow walk of the first test): a draw in every held step would
+  // show in the stream. The draws of the whole Dread are its wanderers' and one question.
+  let n = 0;
+  const pacing = createPacing(withRules({ firstAfter: WAIT, pass: 0.25 }), () => { n += 1; return 0.5; });
+  pacing.reset({ level });
+  const log = run(pacing, STEP, calm({ shutter: true }));
+  until(pacing, 'dread', calm({ awake: 9 }), log);
+  const before = n;
+  until(pacing, 'tide', calm({ awake: 9 }), log);
+  const wanderTimers = Math.floor((changed(log) - log.filter((o) => o.kind === 'state' && o.state === 'dread')[0].t) / 4.5);
+  assert.equal(n - before, wanderTimers + 1 + 8, `${n - before} draws in the held Dread and its end`);
+  assert.ok(near(changed(log) * DRIFT, 45, 0.1));
 });
 
 // ---- totals -------------------------------------------------------------------------------------------

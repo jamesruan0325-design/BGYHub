@@ -456,7 +456,7 @@ test('compile: every spot, checkpoint and spawn lies in a zone and on open groun
     check(`checkpoint ${cp.id}`, cp);
     for (const p of cp.spawn) check(`spawn of ${cp.id}`, { ...p, zone: level.zoneAt(p.x, p.z).id });
   }
-  assert.equal(checked, 47 + 14 + 3 + 5 + 4 + 6 + 2 + 8);
+  assert.equal(checked, 47 + 14 + 3 + 5 + 4 + 6 + 3 + 12);
   // A spot keeps what the data says of it.
   assert.deepEqual(level.spots.item[0], { x: -5.5, z: 9.5, zone: 'shelterA', metres: level.spots.item[0].metres, tier: 'sure', kind: 'box' });
   assert.deepEqual(level.spots.weapon[0].pick, ['shotgun', 'smg']);
@@ -557,11 +557,36 @@ test('compile: a lamp is a post 0.32 m square and 7.25 m high, with its arm and 
 
 test('compile: checkpoints and events carry their place along the way, and the gate event fits the gate', () => {
   const level = compileLevel(LEVEL);
-  assert.deepEqual(level.checkpoints.map((cp) => cp.id), ['start', 'market']);
+  assert.deepEqual(level.checkpoints.map((cp) => cp.id), ['start', 'market', 'beyond']);
   assert.equal(level.checkpoints[0].metres, 0);
   near(level.checkpoints[1].metres, 187.0, 'the market\'s north door');
   assert.equal(level.checkpoints[1].zone, 'riverlane');
   assert.deepEqual(level.checkpoints[0].spawn[0], { x: level.start.x, z: level.start.z });
+  // The third lies on the hall's side of the gate, behind the gate's door, and has both its names.
+  const beyond = level.checkpoints[2];
+  const door = level.doors.gate;
+  assert.deepEqual([beyond.door, beyond.zone, beyond.zh, beyond.en], ['gate', 'forecourt', '伸缩门北侧', 'North of the gate']);
+  assert.deepEqual([level.checkpoints[0].door, level.checkpoints[1].door], [null, null]);
+  assert.ok(beyond.z < door.r[1] - CONFIG.player.radius, `at z ${beyond.z}, north of the gate's line at ${door.r[1]}`);
+  assert.ok(beyond.metres > level.events.find((e) => e.id === 'gate').metres, 'farther along the way than the control box');
+  near(beyond.metres, 272.4, 'north of the gate');
+  // Its four standing places: north of the gate too, on walkable ground, clear of every solid by
+  // more than a body, a body's width and more apart, and none on a place where a Stander sleeps.
+  const grid = createLevelNav(compileLevel(LEVEL, { doors: 'open' }));
+  assert.equal(beyond.spawn.length, 4);
+  for (const p of beyond.spawn) {
+    assert.ok(p.z < door.r[1] - 2, `a standing place at z ${p.z} is not clear of the gate`);
+    assert.ok(grid.isWalkable(p.x, p.z), `(${p.x}, ${p.z}) is not walkable`);
+    assert.equal(level.zoneAt(p.x, p.z).id, 'forecourt');
+    for (const c of level.colliders) {
+      if (!c.solid || c.active === false) continue;
+      const dx = Math.max(c.minX - p.x, 0, p.x - c.maxX);
+      const dz = Math.max(c.minZ - p.z, 0, p.z - c.maxZ);
+      assert.ok(Math.hypot(dx, dz) >= 1, `(${p.x}, ${p.z}) is ${Math.hypot(dx, dz)} m from a solid`);
+    }
+    for (const q of beyond.spawn) if (q !== p) assert.ok(Math.hypot(q.x - p.x, q.z - p.z) >= 1.5);
+    for (const d of level.spots.dormant) assert.ok(Math.hypot(d.x - p.x, d.z - p.z) >= 4, `(${p.x}, ${p.z}) is ${Math.hypot(d.x - p.x, d.z - p.z)} m from a Stander's place`);
+  }
   const gate = level.events.find((e) => e.id === 'gate');
   assert.equal(gate.kind, 'gate');
   assert.equal(gate.door, 'gate');

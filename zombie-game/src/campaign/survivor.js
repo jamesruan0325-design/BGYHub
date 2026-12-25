@@ -12,17 +12,34 @@
 //             hit taken while down costs rules.downHitCost seconds of it
 //   alone     a downed player may use their own box, by the same hold, and stands with
 //             rules.liftHealth. The gun that was in the hand is in the hand again (src/weapons.js)
+//   standing up clears a space (owner's decision D-5): every infected that is awake within
+//             rules.stand.shove metres is moved rules.stand.push metres straight away from the
+//             player, stopping at whatever stands in its way, and does not strike for
+//             rules.stand.calm seconds; the player takes no harm for rules.stand.grace seconds
+//   in reach  while the player is down, the nearest medicine box that lies where a crawl gets to
+//             in the time left on the bar (D-6): the metres are those of the way, read from the
+//             human's own path field, never the straight line through a wall
+//   giving up down, with no box carried, none in reach and nobody standing who could lift: the
+//             use control held rules.giveUpTime seconds ends the try at once. Letting go empties
+//             the ring, and so does a pause. In every other case the use control does nothing on
+//             the ground
 //   dead      the bar is empty: the player dies, and the chapter has failed
 //
 // Health itself stays where it always was, in src/player.js: the rules work on a record that is
 // brought up to date from the body at every step. What the mode sets on the player (regenCap,
-// floor, crawlSpeed, downEye, downed) is given back in leave(), on every way out of a run.
+// floor, crawlSpeed, downEye, downed, and damage(), which the mode stands in front of for the
+// seconds of grace) is given back in leave(), on every way out of a run.
 //
 // What leaves this part (src/events.js): 'campaign:down', 'campaign:downhit', 'campaign:stand',
-// 'campaign:dead', 'campaign:heal'; snapshot(), which campaign.snapshot() carries as `survivor`;
-// and at the end of a run `downs` in its result. Nothing is drawn or sounded here.
+// 'campaign:dead', 'campaign:heal', 'campaign:giveup'; snapshot(), which campaign.snapshot()
+// carries as `survivor`; and at the end of a run `downs` in its result. Nothing is drawn or
+// sounded here.
 import { CONFIG } from '../config.js';
+import { resolveCircleAABB } from '../mathutil.js';
 import { createSurvivorRules } from './survivors.js';
+
+const PUSH_STEP = 0.1;         // metres: a shoved body travels in steps this long, each tried against the world
+const TRACE_STEP = 0.5;        // metres between two points of the way from a box to the player
 
 /**
  * @param {object} ctx   the shared context (events, player, weapons, input)
@@ -34,6 +51,21 @@ import { createSurvivorRules } from './survivors.js';
  *     down         true while the player is on the ground
  *     downs        times the player went down in this run (the result's count)
  *     store()      what a checkpoint keeps of the survivors: [{id, health, downs, boxes, dead}]
+ *     held         down: the id of the gun that was in the hand on going down; null on the feet
+ *     records      the records the rules work on (src/campaign/survivors.js), the human's first
+ *     lifted()     somebody else's hand puts the player on their feet, with rules.liftHealth
+ *                  and what standing up brings (the space, the grace): true when it did. The own
+ *                  box does the same by itself
+ *   Snapshot `survivor`: {health, regenCap, down, dead, bar, barMax, nextBar, downs, boxes, carry,
+ *   healing, heal, lastDown, grace, reach}. grace: seconds left in which nothing harms the
+ *   player. reach: null on the feet; on the ground {box, giveUp}:
+ *     box      null, or {x, z, metres, bearing}: the nearest lying medicine box whose way fits
+ *              rules.crawlSpeed times the seconds left on the bar times rules.reachShare, the
+ *              metres of that way, and which way to crawl as the yaw of a view that looks there
+ *              (the measure of player.yaw): straight at the box where the ground between is
+ *              open, else at the farthest point of the way that is. null as well while there is
+ *              no room for another box: the one carried is the way up
+ *     giveUp   {offered, ring}: giving up is offered; 0 to 1 of the hold on the use control
  */
 export function createSurvivor(ctx, host) {
   const R = CONFIG.campaign.rules;
@@ -51,6 +83,17 @@ export function createSurvivor(ctx, host) {
   let refused = false;          // the control is held and there is nothing to use: said once
   let dead = false;             // the bar has run out
   let ending = false;           // the death in progress is this part's own
+  let held = null;              // down: the id of the gun that was in the hand on going down
+  let grace = 0;                // seconds left in which nothing harms the player
+  let bodyDamage = null;        // the player's own damage(), while this part stands in front of it
+  const pushed = [];            // the infected a standing-up has shoved, still travelling: {z, ux, uz, left}
+  let box = null;               // down: the box in reach, {x, z, metres, bearing}, or null
+  let lookIn = 0;               // seconds until the next look for one
+  let lookedWith = 0;           // boxes carried at the last look
+  let offered = false;          // down: giving up is offered
+  let giving = 0;               // seconds the use control has been held for it
+  const probe = { x: 0, z: 0 };
+  const dir = { x: 0, z: 0 };
 
   const director = () => {
     const road = host.part('road');
@@ -75,17 +118,30 @@ export function createSurvivor(ctx, host) {
     mirror();
     if (!me.down) {
       if (!rules.goDown(me)) return;
+      // The guns put this one away for the pistol; it is the one in the hand again on standing.
+      held = ctx.weapons && ctx.weapons.current ? ctx.weapons.current.id : null;
       player.downed = true;
       downs += 1;
       healing = false;
       progress = 0;
       const run = host.run;
       lastDown = { count: downs, time: run.time, bar: me.bar, zone: run.zone, metres: run.metres, state: director() };
+      // What is in reach is known from the first frame on the ground: no view says "none" for a beat.
+      look();
       events.emit('campaign:down', { ...lastDown, x: player.pos.x, z: player.pos.z, boxes: me.boxes });
     } else {
       const cost = rules.hitWhileDown(me);
       events.emit('campaign:downhit', { cost, bar: me.bar });
     }
+  }
+
+  /**
+   * player.damage while a run is on: for the seconds of grace after standing up nothing harms
+   * the player, whatever it is (a blow, a glob, a blast); at every other time it is the body's own.
+   */
+  function shielded(amount, sourcePos, kind) {
+    if (grace > 0) return 0;
+    return bodyDamage.call(player, amount, sourcePos, kind);
   }
 
   function enter() {
@@ -97,12 +153,21 @@ export function createSurvivor(ctx, host) {
     refused = false;
     dead = false;
     ending = false;
+    held = null;
+    grace = 0;
+    pushed.length = 0;
+    box = null;
+    lookIn = 0;
+    offered = false;
+    giving = 0;
     Object.assign(me, rules.makeSurvivor({ id: 'human', human: true }));
-    // A start at a checkpoint: what was carried there, on the feet, with at least liftHealth.
+    // A start at a checkpoint: what was carried there, on the feet (also when it was written
+    // from the ground, D-3), with at least resumeHealth beyond the chapter's start (D-2) and
+    // with full health at the start itself. The bar's step is the stored one.
     const checkpoint = host.part('checkpoint');
     const resume = checkpoint ? checkpoint.resume : null;
     if (resume) {
-      rules.restore(list, resume.survivors);
+      rules.restore(list, resume.survivors, checkpoint.beyond ? R.resumeHealth : Infinity);
       player.health = me.health;
       if (ctx.weapons && typeof ctx.weapons.restore === 'function') ctx.weapons.restore(resume.weapons);
       downs = resume.tally ? resume.tally.downs : 0;
@@ -112,6 +177,8 @@ export function createSurvivor(ctx, host) {
     player.crawlSpeed = R.crawlSpeed;
     player.downEye = R.downEye;
     player.downed = false;
+    // A run started over without being left (a retry) finds the part in front of damage() already.
+    if (player.damage !== shielded && typeof player.damage === 'function') { bodyDamage = player.damage; player.damage = shielded; }
     mirror();
   }
 
@@ -120,12 +187,191 @@ export function createSurvivor(ctx, host) {
     on = false;
     healing = false;
     progress = 0;
+    grace = 0;
+    pushed.length = 0;
+    box = null;
+    offered = false;
+    giving = 0;
     const P = ctx.config.player;
     player.regenCap = P.regenCap;
     player.floor = null;
     player.crawlSpeed = 0;
     player.downEye = 0;
     player.downed = false;
+    if (player.damage === shielded) { player.damage = bodyDamage; bodyDamage = null; }
+  }
+
+  // ---- standing up clears a space (D-5) ----
+
+  /** True when a body of that record could stand at (x, z): inside the world and in nothing solid. */
+  function standsFree(z, x, zz) {
+    const world = ctx.world;
+    if (!world) return true;
+    const r = z.radius;
+    const b = world.bounds;
+    if (b && (x < b.minX + r || x > b.maxX - r || zz < b.minZ + r || zz > b.maxZ - r)) return false;
+    const cols = world.colliders;
+    if (!cols) return true;
+    for (let i = 0; i < cols.length; i++) {
+      const c = cols[i];
+      // What stops a body is what stops it in its own step (src/zombies.js, settle()).
+      if (!c.solid || c.active === false || c.minY >= z.height || c.maxY <= 0.05) continue;
+      if (x + r <= c.minX || x - r >= c.maxX || zz + r <= c.minZ || zz - r >= c.maxZ) continue;
+      probe.x = x;
+      probe.z = zz;
+      if (resolveCircleAABB(probe, r, c)) return false;
+    }
+    return true;
+  }
+
+  /** Moves a shoved body up to `metres` along its line, a short step at a time; false when it has met something. */
+  function travel(p, metres) {
+    const z = p.z;
+    const nav = ctx.nav;
+    const walkable = nav && typeof nav.isWalkable === 'function' ? nav : null;
+    while (metres > 1e-9) {
+      const d = Math.min(PUSH_STEP, metres);
+      const x = z.pos.x + p.ux * d;
+      const zz = z.pos.z + p.uz * d;
+      // Not into a solid, and not off the ground bodies walk on from a place that is on it.
+      if (!standsFree(z, x, zz)) return false;
+      if (walkable && walkable.isWalkable(z.pos.x, z.pos.z) && !walkable.isWalkable(x, zz)) return false;
+      z.pos.x = x;
+      z.pos.z = zz;
+      metres -= d;
+      p.left -= d;
+    }
+    return true;
+  }
+
+  /** The shoved travel on: `push` metres in `glide` seconds, each until it has arrived or met something. */
+  function glide(dt) {
+    const S = R.stand;
+    const metres = S.glide > 0 ? (S.push * dt) / S.glide : Infinity;
+    for (let i = pushed.length - 1; i >= 0; i--) {
+      const p = pushed[i];
+      if (!p.z.alive || !travel(p, Math.min(p.left, metres)) || p.left <= 1e-9) pushed.splice(i, 1);
+    }
+  }
+
+  /**
+   * Every infected that is awake within `shove` metres is pushed straight away from the player
+   * and kept from striking for `calm` seconds. Returns how many.
+   * It is cut short the way a blow cuts it short (src/zombies.js, damage(): the stagger), so a
+   * swing or a spit in its wind-up does not land, and its own clocks for the next one are held
+   * back. Bodies that cannot be staggered at all (the big ones, which the prologue does not
+   * have) only wait.
+   */
+  function clearSpace() {
+    const S = R.stand;
+    pushed.length = 0;
+    const horde = ctx.zombies && Array.isArray(ctx.zombies.list) ? ctx.zombies.list : [];
+    const px = player.pos.x;
+    const pz = player.pos.z;
+    let n = 0;
+    for (const z of horde) {
+      if (!z.alive || z.dormant) continue;
+      const dx = z.pos.x - px;
+      const dz = z.pos.z - pz;
+      const d = Math.hypot(dx, dz);
+      if (d > S.shove) continue;
+      // One that stands on the very spot goes the way the player looks.
+      const ux = d > 1e-4 ? dx / d : -Math.sin(player.yaw);
+      const uz = d > 1e-4 ? dz / d : -Math.cos(player.yaw);
+      if (z.state !== 'rising' && z.def && z.def.staggerChance > 0) {
+        z.state = 'stagger';
+        z.stateT = 0;
+        z.sub = 0;
+        z.acting = false;
+        z.flinch = 1;
+      }
+      for (const clock of ['atkCd', 'spitCd', 'chargeCd', 'slamCd']) if (!(z[clock] > S.calm)) z[clock] = S.calm;
+      pushed.push({ z, ux, uz, left: S.push });
+      n += 1;
+    }
+    return n;
+  }
+
+  /** On the feet again, by the own box or by a lift: the space, the grace, and the word of it. */
+  function standUp(by) {
+    player.downed = false;
+    held = null;
+    box = null;
+    offered = false;
+    giving = 0;
+    grace = R.stand.grace;
+    const shoved = clearSpace();
+    events.emit('campaign:stand', { health: player.health, by, boxes: me.boxes, time: host.run.time, shoved, grace });
+  }
+
+  // ---- down and alone without a box (D-6) ----
+
+  /**
+   * Which way to crawl to a thing that lies `metres` of the way off: the human's own path field
+   * leads from the thing to the player, so the way is walked from the thing, and the answer is
+   * the first of its points, counted from the thing, that the player can crawl straight to.
+   */
+  function wayTo(thing, metres) {
+    const nav = ctx.nav;
+    const px = player.pos.x;
+    const pz = player.pos.z;
+    let tx = thing.x;
+    let tz = thing.z;
+    let x = thing.x;
+    let z = thing.z;
+    for (let i = 0, n = Math.ceil(metres / TRACE_STEP) + 8; i < n; i++) {
+      if (nav.hasLineOfSight(px, pz, x, z)) { tx = x; tz = z; break; }
+      if (!nav.sampleDir(x, z, dir) || (dir.x === 0 && dir.z === 0)) break;
+      x += dir.x * TRACE_STEP;
+      z += dir.z * TRACE_STEP;
+      tx = x;
+      tz = z;
+      if (Math.hypot(x - px, z - pz) <= TRACE_STEP) break;
+    }
+    return Math.atan2(-(tx - px), -(tz - pz));
+  }
+
+  /**
+   * The nearest lying medicine box the crawl can reach in the time left on the bar, and whether
+   * giving up is offered. The metres are read from the human's path field as it stands (the
+   * frame keeps it; nothing is built here, so it costs the path fields nothing).
+   */
+  function look() {
+    lookIn = R.reachBeat;
+    lookedWith = me.boxes;
+    box = null;
+    const items = host.part('items');
+    const nav = ctx.nav;
+    if (me.down && items && me.boxes < me.carry && nav && typeof nav.distanceTo === 'function') {
+      const budget = R.crawlSpeed * me.bar * R.reachShare;
+      let best = null;
+      let least = Infinity;
+      for (const t of items.lying) {
+        // The way is never shorter than the straight line: what that rules out is not asked.
+        if (t.kind !== 'box' || Math.hypot(t.x - player.pos.x, t.z - player.pos.z) > budget) continue;
+        const metres = nav.distanceTo(t.x, t.z);
+        if (metres <= budget && metres < least) { best = t; least = metres; }
+      }
+      if (best) box = { x: best.x, z: best.z, metres: least, bearing: wayTo(best, least) };
+    }
+    offer();
+  }
+
+  /** Giving up is offered to a player who is down with no box carried, none in reach and nobody standing. */
+  function offer() {
+    offered = me.down && me.boxes <= 0 && box === null && rules.alone(me, list);
+  }
+
+  /** The use control on the ground: held for giveUpTime while giving up is offered, it ends the try. */
+  function giveUp(dt) {
+    const held = offered && !!(ctx.input && ctx.input.state && ctx.input.state.use);
+    if (!held) { giving = 0; return false; }
+    giving += dt;
+    if (giving < R.giveUpTime - 1e-9) return false;
+    giving = R.giveUpTime;
+    events.emit('campaign:giveup', {});
+    die();
+    return true;
   }
 
   function cancel() {
@@ -146,7 +392,7 @@ export function createSurvivor(ctx, host) {
     // Through the player's own heal(), so that whoever shows or sounds a heal hears of it.
     if (me.health > before) player.heal(me.health - before);
     mirror();
-    if (result.stood) events.emit('campaign:stand', { health: player.health, by: 'box', boxes: me.boxes, time: host.run.time });
+    if (result.stood) standUp('box');
     events.emit('campaign:heal', { phase: 'done', healed: player.health - before, health: player.health, stood: result.stood, boxes: me.boxes, bar: result.bar });
   }
 
@@ -177,6 +423,7 @@ export function createSurvivor(ctx, host) {
     ending = true;
     events.emit('campaign:dead', { time: host.run.time, downs, zone: host.run.zone, metres: host.run.metres, state: lastDown ? lastDown.state : null });
     player.floor = null;
+    grace = 0;
     player.damage(player.health + 1, null, 'bar');
     ending = false;
     host.fail();
@@ -185,10 +432,25 @@ export function createSurvivor(ctx, host) {
   function step(dt) {
     if (!on || dead) return;
     mirror();
+    // (A hair of a second left over by the sum of the steps is no grace.)
+    if (grace > 0) { grace -= dt; if (grace < 1e-9) grace = 0; }
+    if (pushed.length) glide(dt);
     // The medicine before the bar: a hold that ends in this step stands the player up.
     medicine(dt);
-    if (me.down && rules.update(dt, list).length > 0) die();
+    if (!me.down) return;
+    // The bars run. The chapter fails by the human's own bar, not by another record's.
+    rules.update(dt, list);
+    if (me.dead) { die(); return; }
+    // The way to a box is asked once a beat (and when a box was taken or used: the answer has
+    // changed); who carries one and who stands is known at every step.
+    lookIn -= dt;
+    if (lookIn <= 0 || me.boxes !== lookedWith) look();
+    else offer();
+    giveUp(dt);
   }
+
+  // A ring in progress starts again from zero after a pause (design 6.6): so does this one.
+  events.on('game:pause', () => { if (host.playing) giving = 0; });
 
   // With the floor in place nothing else kills in a run; if something does (a rule to come, a
   // tool), a dead player has failed the chapter all the same. The death comes out of the middle
@@ -207,6 +469,8 @@ export function createSurvivor(ctx, host) {
       bar: me.down ? me.bar : 0, barMax: me.down ? me.barMax : 0, nextBar: rules.barFor(me.downs),
       downs, boxes: me.boxes, carry: me.carry,
       healing, heal: progress, lastDown: lastDown ? { ...lastDown } : null,
+      grace,
+      reach: me.down ? { box: box ? { ...box } : null, giveUp: { offered, ring: Math.min(1, giving / R.giveUpTime) } } : null,
     };
   }
 
@@ -215,9 +479,30 @@ export function createSurvivor(ctx, host) {
     enter, leave, step, end, snapshot,
     takeBox: () => rules.takeBox(me),
     store: () => { mirror(); return rules.store(list); },
+    /**
+     * Somebody lifts the player (the squad of milestone 2 will): on the feet with at least
+     * rules.liftHealth, and with what standing up brings. False when the player is not down.
+     */
+    lifted() {
+      if (!on || dead || !me.down) return false;
+      mirror();
+      me.down = false;
+      me.bar = 0;
+      me.act = null;
+      healing = false;
+      progress = 0;
+      if (player.health < R.liftHealth) player.heal(R.liftHealth - player.health);
+      mirror();
+      standUp('lift');
+      return true;
+    },
     get boxes() { return me.boxes; },
     get carry() { return me.carry; },
     get down() { return me.down; },
     get downs() { return downs; },
+    /** The records the rules work on: the human's alone in the prologue; the squad of milestone 2 joins this list. */
+    get records() { return list; },
+    /** Down: the id of the gun that was in the hand when the player went down; else null. */
+    get held() { return me.down ? held : null; },
   };
 }

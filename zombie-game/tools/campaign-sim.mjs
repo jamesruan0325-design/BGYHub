@@ -17,10 +17,13 @@
 //   --set      an experiment: numbers of CONFIG changed for this run only (the JSON says which);
 //              a run with --set measures that experiment and not the game as it is
 //   --retries  a player who retries: after a failure the run is started again from the stored
-//              checkpoint (start({game: 'campaign', resume: true}), what the failed screen's
-//              first button does), up to this many times; the failed screen stands for 2 s
-//              before the press, and the bot's hands are back on the controls 0.25 s after it
-//              (two guesses at a person). Every run of this tool opens a browser
+//              checkpoint, up to this many times. The phone player does it itself: two seconds
+//              on the failed screen, then its thumb on the screen's first button, a touch like
+//              its others and held against the same limits (src/campaign/bot/thumbs.js); the
+//              tool only waits for it. For the other bots, which have no hand for a screen, the
+//              tool presses: start({game: 'campaign', resume: true}), what that button does,
+//              after the failed screen has stood for 2 s, and the bot plays again 0.25 s after
+//              the press (two guesses at a person). Every run of this tool opens a browser
 //              context of its own, so the stored checkpoint is this seed's and nobody else's.
 //              The JSON is then that of the last try, with `tries` (how many starts it took)
 //              and `attempts` (how each failed try ended); the counts that hold always (created
@@ -47,8 +50,8 @@
 // row for each drawn frame: time, x, z, draw calls, triangles, infected alive), `worst` (the
 // dearest frame by draw calls and by triangles, and where), `warmUp` (the first frame drawn, the
 // game's shader warm-up, which draws every hidden thing once and is kept out of `frames` and
-// `worst`), `lines` (the state every 5 game seconds), `errors` (what the page logged as
-// errors), and what the tool counts by itself:
+// `worst`), `frameCost` (see below; only when frames are drawn), `lines` (the state every 5 game
+// seconds), `errors` (what the page logged as errors), and what the tool counts by itself:
 //
 //   events     every 'campaign:*' event the page sent: [game time, name, payload]. A stage that
 //              adds an event needs no change here
@@ -60,7 +63,9 @@
 //              (owner's decision B-15). `inView` counts them and must be 0
 //   shots      {fired, hit}: rounds the guns fired ('weapon:fire'), and those that hit a zombie
 //   touches    the phone player only: every touch event as it arrived at the page's touch layer,
-//              [seconds on the tool's clock, type, the control's role, identifier, x, y];
+//              [seconds on the tool's clock, type, the control's role, identifier, x, y], and
+//              every touch on a button of a screen (the failed screen's, for a retry), whose
+//              role is the button's id;
 //              `thumbs`: what tools/lib/thumbs-check.mjs finds in them against the phone player's
 //              limits ({contacts, drags, presses, breaches: []}; a breach fails the run)
 //   kills      [time, type, headshot (1/0), source, asleep before the blow (1/0)]
@@ -76,6 +81,18 @@
 //   draws      what the run drew at its start: the gun on every weapon spot, and for every
 //              Stander spot whether one stands there (null, 'walker' or 'runner')
 //   tries, attempts   see --retries
+//   director   what the director did (summarise below): the share of time in each state, every
+//              tide, and its two rules beside the states: `passes` (Dreads that passed without a
+//              tide), `firstTide` ({clock, metres} of the first tide's warning, or null), `breaks`
+//              (1 when the dwell rule let that tide come before tide.firstAfter), `held` (the try
+//              began in the first shelter, so its first tide is one that waits). `start.rules` has
+//              the numbers of the two rules as this page ran them (after --set). A failed try's
+//              entry in `attempts` carries the same four
+//   frameCost  {n, median, p95, max}: milliseconds on the real clock around the page's whole frame
+//              function (the update and the render call) in the drawn frames of the play, the
+//              shader warm-up's frame left out; absent with --render 0. It is the script's
+//              cost with the processor as slow as --cpu makes it; what the graphics process does
+//              with the commands afterwards is not in it (the browser hands them on and returns)
 //   timeline   every half second: [time, metres, director's state, team strain, alive, awake, health]
 //   stuck      zombie-seconds spent hunting without moving, counted by the tool (an awake zombie
 //              on its way, farther than 3 m from the player, that has moved less than 0.5 m in
@@ -129,12 +146,17 @@ const CLOCK = ({ seed }) => {
   };
   const pump = window.__pump = {
     frame: 0,
+    cost: 0,                      // real milliseconds the page's frame callbacks took in the last frame
     after: null,                  // called after every frame
     reseed(v) { a = (v >>> 0) || 1; },
     run(frames, stepMs) {
       for (let i = 0; i < frames; i++) {
         now += stepMs; fireTimers();
-        const cbs = queue.splice(0); for (const cb of cbs) cb(now);
+        const cbs = queue.splice(0);
+        // The page's whole frame function on the real clock (frameCost): two readings a frame.
+        const t0 = realNow();
+        for (const cb of cbs) cb(now);
+        pump.cost = realNow() - t0;
         pump.frame += 1;
         if (pump.after) pump.after();
       }
@@ -178,9 +200,8 @@ export async function openCampaignPage({ root, seed = 1, page = 'desktop', prese
     }, [preset, ratio, stepMs]);
     return {
       ...g, stepMs, cdp,
-      /** Advance by n frames in batches of 5 game seconds; `each()` may return true to stop. */
-      async pump(n, each) {
-        const batch = HZ * 5;
+      /** Advance by n frames in batches of 5 game seconds (or `batch` frames); `each()` may return true to stop. */
+      async pump(n, each, batch = HZ * 5) {
         let left = Math.round(n);
         while (left > 0) {
           const k = Math.min(batch, left); left -= k;
@@ -194,7 +215,7 @@ export async function openCampaignPage({ root, seed = 1, page = 'desktop', prese
 }
 
 /** Runs in the page: start the chapter as the title's button does, and hang the counters on it. */
-const START = ([seed, chapter, bot, render, god, sets]) => {
+const START = ([seed, chapter, bot, render, god, sets, retries]) => {
   const G = window.__game; const ctx = G.ctx; const C = G.campaign;
   C.clock = window.__realNow;
   // --set: numbers of the configuration changed for this page only, before the run starts.
@@ -207,22 +228,31 @@ const START = ([seed, chapter, bot, render, god, sets]) => {
     at[last] = value;
   }
   const T = window.__sim = {
-    frames: [], calls: 0, triangles: 0, drawn: false,
+    frames: [], costs: [], calls: 0, triangles: 0, drawn: false,
     events: [], names: {}, created: [], kills: [], hurts: [], death: null, timeline: [],
     stuck: { seconds: 0, byZone: {}, samples: [] }, marks: new Map(), loot: 0, fates: [], last: null,
     best0: localStorage.getItem('zombie-night:best'),
-    shots: { fired: 0, hit: 0 }, touches: [], again: null, tries: 1,
+    shots: { fired: 0, hit: 0 }, touches: [], again: null, tries: 1, attempts: [],
   };
   ctx.events.on('weapon:fire', (e) => { if (ctx.game === 'campaign') { T.shots.fired += 1; if (e && e.hitZombie) T.shots.hit += 1; } });
   // The phone player: every touch event as the page's touch layer gets it, before the layer's own
   // listeners. The tool reads the thumbs' limits from this list, not from what the bot says it did.
   const layer = bot === 'thumbs' ? document.querySelector('#touch-root .tc-layer') : null;
   if (layer) {
+    // And every touch on a screen of the page (the failed screen's button): a thumb is the same
+    // thumb there, and its press is held against the same limits. Its role is the button's id.
+    const screens = document.querySelector('#hud-root');
     for (const type of ['touchstart', 'touchmove', 'touchend', 'touchcancel']) {
       layer.addEventListener(type, (e) => {
         for (const t of e.changedTouches) {
           const el = t.target && t.target.closest ? t.target.closest('[data-tc]') : null;
           T.touches.push([+(e.timeStamp / 1000).toFixed(4), type, el ? el.dataset.tc : '', t.identifier, +t.clientX.toFixed(2), +t.clientY.toFixed(2)]);
+        }
+      }, true);
+      screens.addEventListener(type, (e) => {
+        for (const t of e.changedTouches) {
+          const el = t.target && t.target.closest ? t.target.closest('button') : null;
+          T.touches.push([+(e.timeStamp / 1000).toFixed(4), type, el ? el.id || 'button' : 'screen', t.identifier, +t.clientX.toFixed(2), +t.clientY.toFixed(2)]);
         }
       }, true);
     }
@@ -235,6 +265,19 @@ const START = ([seed, chapter, bot, render, god, sets]) => {
   const emit = ctx.events.emit;
   ctx.events.emit = (name, payload) => {
     T.names[name] = (T.names[name] || 0) + 1;
+    // A try has failed and no retry is left: the phone player's hands come off the glass, or it
+    // would press the failed screen's button once more.
+    if (name === 'campaign:end' && payload && payload.failed && T.attempts.length >= retries) G.debug.bot = false;
+    // The failed screen's first button is pressed, by the phone player's thumb or by this tool:
+    // how the failed try ended is written down, its records are put away, and the next try begins.
+    if (name === 'ui:start' && payload && payload.game === 'campaign' && payload.resume && ctx.game === 'campaign' && C.snapshot().state === 'failed') {
+      const tried = T.attempt();
+      const result = emit(name, payload);
+      const c = C.snapshot();
+      tried.again = { mode: G.snapshot().mode, state: c.state, metres: c.metres, clock: c.clock, resumed: c.checkpoint ? c.checkpoint.resumed : null, retries: c.checkpoint ? c.checkpoint.retries : null };
+      T.attempts.push(tried);
+      return result;
+    }
     if (name.startsWith('campaign:')) {
       let plain = null;
       try { plain = JSON.parse(JSON.stringify(payload === undefined ? null : payload)); } catch (e) { plain = String(e); }
@@ -320,10 +363,24 @@ const START = ([seed, chapter, bot, render, god, sets]) => {
   T.again = () => {
     lastDown = null;
     T.death = null; T.events = []; T.kills = []; T.hurts = []; T.timeline = []; T.fates = []; T.last = null;
-    T.frames = []; T.shots = { fired: 0, hit: 0 }; T.stuck = { seconds: 0, byZone: {}, samples: [] };
+    T.frames = []; T.costs = []; T.shots = { fired: 0, hit: 0 }; T.stuck = { seconds: 0, byZone: {}, samples: [] };
     T.marks.clear(); live.clear(); asleep.clear();
     C.chapter.fields.stats.log = [];
     T.tries += 1;
+  };
+  // How a try that failed ended, in short; then its records are put away.
+  T.attempt = () => {
+    const c = C.snapshot();
+    const out = {
+      state: c.state, clock: c.clock, time: c.time, metres: c.metres, zone: c.zone, death: T.death,
+      checkpoint: c.checkpoint ? c.checkpoint.reached : null, retries: c.checkpoint ? c.checkpoint.retries : null,
+      downs: c.survivor ? c.survivor.downs : null, kills: T.kills.length,
+      tides: c.road ? c.road.tides.length : null, director: c.road ? c.road.state : null,
+      // The director's two rules in this try (absent on a page from before them).
+      ...(c.road && c.road.director ? c.road.director : { passes: null, firstTide: null, breaks: null, held: null }),
+    };
+    T.again();
+    return out;
   };
   window.__pump.reseed(seed);
   ctx.events.emit('ui:start', { game: 'campaign', chapter });
@@ -376,12 +433,22 @@ const START = ([seed, chapter, bot, render, god, sets]) => {
       }
     }
     if (!T.drawn) return;
-    if (playing) T.frames.push([+C.snapshot().time.toFixed(2), +ctx.player.pos.x.toFixed(1), +ctx.player.pos.z.toFixed(1), T.calls, T.triangles, ctx.zombies.count]);
+    if (playing) {
+      T.frames.push([+C.snapshot().time.toFixed(2), +ctx.player.pos.x.toFixed(1), +ctx.player.pos.z.toFixed(1), T.calls, T.triangles, ctx.zombies.count]);
+      T.costs.push(window.__pump.cost);
+    }
     T.calls = 0; T.triangles = 0; T.drawn = false;
   };
   const lights = {};
   ctx.scene.traverse((o) => { if (o.isLight) lights[o.type] = (lights[o.type] || 0) + 1; });
+  // The director's two rules as this page runs them (a page from before them has neither).
+  const D = ctx.config.campaign.director;
+  const rules = {
+    pass: typeof D.dread.pass === 'number' ? D.dread.pass : null,
+    firstAfter: D.tide.firstAfter ? { metres: D.tide.firstAfter.metres, clock: D.tide.firstAfter.clock } : null,
+  };
   return {
+    rules,
     game: ctx.game, mode: G.snapshot().mode, level: ctx.world.level && ctx.world.level.id, length: ctx.world.level && ctx.world.level.length,
     build: C.snapshot().buildMs, world: ctx.world.stats, lights, sceneChildren: ctx.scene.children.length,
     pixelRatio: r.getPixelRatio(), quality: ctx.quality.name, waveShown: getComputedStyle(document.querySelector('#hud-wave')).display,
@@ -408,6 +475,9 @@ const RESULT_PARTS = (waveEvents) => {
   // hidden thing is drawn once so that nothing compiles in the middle of a fight. It is no frame of
   // the play, in either game; it is kept apart and not counted among the worst.
   const warm = T.tries === 1 && T.frames.length ? T.frames.shift() : null;
+  if (warm) T.costs.shift();
+  const costs = T.costs.slice().sort((a, b) => a - b);
+  const cost = (q) => +costs[Math.min(costs.length - 1, Math.floor(q * costs.length))].toFixed(3);
   for (const f of T.frames) {
     if (!worstCalls || f[3] > worstCalls[3]) worstCalls = f;
     if (!worstTriangles || f[4] > worstTriangles[4]) worstTriangles = f;
@@ -437,39 +507,29 @@ const RESULT_PARTS = (waveEvents) => {
       scoreShown: getComputedStyle(document.querySelector('.scorebox')).display,
     },
     frames: T.frames,
+    frameCost: costs.length ? { n: costs.length, median: cost(0.5), p95: cost(0.95), max: cost(1) } : null,
   };
 };
 
 /**
- * A person who retries, in two guesses that are not measurements. RETRY_AFTER: seconds the
- * failed screen stands before its first button is pressed. HANDS_BACK: seconds from that press
- * until the hands are on the controls again; the bot is off for them. A new run makes the bot
- * let go of the glass and forget when it did, so without the second wait the phone player could
- * begin a drag in the step after the one it lifted in: inside no thumb's limits (a rest of
- * 0.12 s between two drags, 0.15 s from one control to another).
+ * A person who retries with the mouse, in two guesses that are not measurements; they are the
+ * tool's for the bots that have no hand for a screen (the shooter, the idle bot). RETRY_AFTER:
+ * seconds the failed screen stands before its first button is pressed. HANDS_BACK: seconds from
+ * that press until the hands are on the controls again; the bot is off for them.
+ * The phone player needs neither: it waits its own two seconds, presses the button with its own
+ * thumb, and its thumbs remember across the new start when they lifted (owner's decision D-22;
+ * shown with retried runs whose every touch, the press on the screen among them, is within a
+ * thumb's limits). RETRY_PATIENCE: seconds the tool waits for that press before it says the
+ * phone player did not retry.
  */
 const RETRY_AFTER = 2;
 const HANDS_BACK = 0.25;
+const RETRY_PATIENCE = 6;
 
-/** Runs in the page: how a try that failed ended, in short; then its records are put away. */
-const ATTEMPT = () => {
-  const G = window.__game; const C = G.campaign; const T = window.__sim; const c = C.snapshot();
-  const out = {
-    state: c.state, clock: c.clock, time: c.time, metres: c.metres, zone: c.zone, death: T.death,
-    checkpoint: c.checkpoint ? c.checkpoint.reached : null, retries: c.checkpoint ? c.checkpoint.retries : null,
-    downs: c.survivor ? c.survivor.downs : null, kills: T.kills.length,
-    tides: c.road ? c.road.tides.length : null, director: c.road ? c.road.state : null,
-  };
-  T.again();
-  return out;
-};
-
-/** Runs in the page: the failed screen's first button, "retry from checkpoint" (owner's decision B-6). */
+/** Runs in the page: the failed screen's first button, "retry from checkpoint" (owner's decision B-6), pressed by the tool. */
 const RETRY = ([chapter]) => {
   window.__game.ctx.events.emit('ui:start', { game: 'campaign', chapter, resume: true });
   window.__game.debug.bot = false;      // until the hands are back: runChapter switches it on again
-  const c = window.__game.campaign.snapshot();
-  return { mode: window.__game.snapshot().mode, state: c.state, metres: c.metres, clock: c.clock, resumed: c.checkpoint ? c.checkpoint.resumed : null, retries: c.checkpoint ? c.checkpoint.retries : null };
 };
 
 /**
@@ -516,8 +576,10 @@ export function tideRows(res) {
 }
 
 /**
- * What the director did, from the snapshot of the road part: the share of time in each state and
- * every tide {index, at, metres, total, out, strainBefore, strainPeak, end, seconds}.
+ * What the director did, from the snapshot of the road part: the share of time in each state,
+ * every tide {index, at, metres, total, out, strainBefore, strainPeak, end, seconds}, and its two
+ * rules beside the states: passes, firstTide ({clock, metres} or null), breaks, held (all null
+ * for a page from before the rules).
  */
 export function summarise(res) {
   const road = (res.end && res.end.road) || {};
@@ -529,7 +591,10 @@ export function summarise(res) {
     index: t.index, at: +t.at.toFixed(1), metres: +t.metres.toFixed(1), total: t.total, out: t.out,
     strainBefore: +t.strainBefore.toFixed(1), strainPeak: +t.strainPeak.toFixed(1), end: t.end, seconds: t.seconds === null ? null : +t.seconds.toFixed(1),
   }));
-  return { shares, tides, rest: states.rest || 0, outside: out };
+  const rules = road.director || {};
+  const first = rules.firstTide ? { clock: rules.firstTide.clock, metres: rules.firstTide.metres } : null;
+  const known = (v) => (v === undefined ? null : v);
+  return { shares, tides, rest: states.rest || 0, outside: out, passes: known(rules.passes), firstTide: first, breaks: known(rules.breaks), held: known(rules.held) };
 }
 
 /** "--set a.b=1,c.d=2" -> [['a.b', 1], ['c.d', 2]] */
@@ -568,10 +633,12 @@ export async function runChapter({ root, seed = 1, page = 'desktop', preset = 'l
   const sim = await openCampaignPage({ root, seed, page, preset, ratio, cpu });
   try {
     const wall0 = Date.now();
-    const start = await sim.page.evaluate(START, [seed, chapter, bot, render, god, set]);
+    const start = await sim.page.evaluate(START, [seed, chapter, bot, render, god, set, retries]);
     let lines = [];
     let frames = 0;
-    const attempts = [];
+    let tries = 1;
+    let unpressed = false;
+    const where = () => sim.page.evaluate(() => ({ state: window.__game.campaign.snapshot().state, tries: window.__sim.tries }));
     for (;;) {
       await sim.pump(max * HZ, async () => {
         frames += HZ * 5;
@@ -580,25 +647,36 @@ export async function runChapter({ root, seed = 1, page = 'desktop', preset = 'l
           return {
             mode: G.snapshot().mode, state: c.state, time: +c.time.toFixed(1), progress: +c.progress.toFixed(3), metres: +c.metres.toFixed(1), zone: c.zone,
             x: +P.pos.x.toFixed(1), z: +P.pos.z.toFixed(1), health: +P.health.toFixed(0), director: road.resting ? 'rest' : road.state,
-            strain: +(road.strain || 0).toFixed(0), alive: road.alive, awake: road.awake, asleep: road.asleep,
+            strain: +(road.strain || 0).toFixed(0), alive: road.alive, awake: road.awake, asleep: road.asleep, tries: window.__sim.tries,
           };
         });
+        // The phone player may have failed and pressed the retry between two looks: the lines are the new try's.
+        if (s.tries !== tries) { tries = s.tries; lines = []; }
         lines.push(s);
         return s.mode !== 'playing';
       });
       // A player who retries: a failed try is started again from the stored checkpoint.
-      const failed = await sim.page.evaluate(() => window.__game.campaign.snapshot().state === 'failed');
-      if (!failed || attempts.length >= retries) break;
-      // The failed screen stands before its button is pressed, and the hands take a moment to
-      // be back on the controls (RETRY_AFTER, HANDS_BACK).
-      await sim.pump(RETRY_AFTER * HZ);
-      const attempt = await sim.page.evaluate(ATTEMPT);
-      attempt.again = await sim.page.evaluate(RETRY, [chapter]);
-      await sim.pump(Math.round(HANDS_BACK * HZ));
-      if (bot !== 'none') await sim.page.evaluate(() => { window.__game.debug.bot = true; });
-      attempts.push(attempt);
+      let now = await where();
+      if (now.state === 'playing' && now.tries !== tries) { tries = now.tries; lines = []; continue; }   // the time ran out in a later try than it began in
+      if (now.state !== 'failed' || now.tries > retries) break;
+      if (bot === 'thumbs') {
+        // The phone player presses the failed screen's button itself; the tool waits for it.
+        await sim.pump(RETRY_PATIENCE * HZ, async () => (await where()).tries !== now.tries, 10);
+        const after = await where();
+        if (after.tries === now.tries) { unpressed = true; break; }
+      } else {
+        // The failed screen stands before its button is pressed, and the hands take a moment to
+        // be back on the controls (RETRY_AFTER, HANDS_BACK).
+        await sim.pump(RETRY_AFTER * HZ);
+        await sim.page.evaluate(RETRY, [chapter]);
+        await sim.pump(Math.round(HANDS_BACK * HZ));
+        if (bot !== 'none') await sim.page.evaluate(() => { window.__game.debug.bot = true; });
+      }
+      now = await where();
+      tries = now.tries;
       lines = [];
     }
+    const attempts = await sim.page.evaluate(() => window.__sim.attempts);
     const parts = await sim.page.evaluate(RESULT_PARTS, WAVE_EVENTS);
     const res = {
       seed, page, preset, bot, chapter, ratio, cpu, render, god, set,
@@ -616,6 +694,10 @@ export async function runChapter({ root, seed = 1, page = 'desktop', preset = 'l
       res.thumbs.notes = checkNotes(res.botStats.thumbs);
       res.thumbs.breaches.push(...res.thumbs.notes.breaches);
       if ((res.botStats.thumbs.missed || 0) > 0) res.thumbs.breaches.push(`the thumbs found no control where they meant to press, ${res.botStats.thumbs.missed} times`);
+      // A retry is a press of the failed screen's button by the right thumb: one for every try after the first.
+      res.thumbs.retryPresses = res.touches.filter((t) => t[1] === 'touchstart' && t[2] === 'btn-retry').length;
+      if (res.thumbs.retryPresses !== attempts.length) res.thumbs.breaches.push(`${attempts.length} tries were started again and the thumbs pressed the failed screen's button ${res.thumbs.retryPresses} times`);
+      if (unpressed) res.thumbs.breaches.push(`a try failed with a retry left, and the phone player did not press the failed screen's button within ${RETRY_PATIENCE} s`);
     }
     return res;
   } finally {
@@ -634,6 +716,11 @@ export function describe(res) {
     `most alive ${road.mostAlive}; kills ${res.kills.length} (${res.kills.filter((k) => k[4]).length} in their sleep); woke ${JSON.stringify(road.woke)}; removed ${JSON.stringify(road.removed)}; hurt ${res.hurts.length} times, ${res.hurts.reduce((a, h) => a + h[1], 0).toFixed(0)} health`);
   out.push(`  director: quiet ${pct(d.shares.quiet)}, dread ${pct(d.shares.dread)}, tide ${pct(d.shares.tide)}, lull ${pct(d.shares.lull)} of ${d.outside.toFixed(0)} s outside the shelter; ` +
     `${d.tides.length} tides${d.tides.map((t) => ` [${t.at} s, ${t.metres} m, ${t.out}/${t.total}, strain ${t.strainBefore} to ${t.strainPeak}, ${t.end}]`).join('')}`);
+  if (d.held !== null && d.held !== undefined) {
+    const F = (res.start.rules && res.start.rules.firstAfter) || { metres: 0, clock: 0 };
+    out.push(`  the first tide: ${d.firstTide ? `warned with ${d.firstTide.clock.toFixed(1)} s on the clock at ${d.firstTide.metres.toFixed(1)} m` : 'none'}` +
+      `${d.held ? ` (it waits for ${F.metres} m and ${F.clock} s; ${d.breaks ? 'THE DWELL RULE BROKE THE WAIT' : 'the dwell rule did not break the wait'})` : ' (a try from a checkpoint beyond the start: not held)'}; Dreads that passed without a tide: ${d.passes}`);
+  }
   for (const t of res.tides || []) {
     out.push(`  tide ${t.index + 1}: ${t.made} made of ${t.total} (${t.runners} runners) from ${t.side} at ${t.metres.toFixed(0)} m; within 10 m ${t.near10}, within 3 m ${t.near3}; ` +
       `the first within 10 m ${t.first10 === null ? 'never' : `${t.first10.toFixed(1)} s after the warning`}; strain ${t.strainBefore} to ${t.strainPeak}; ` +
@@ -667,7 +754,8 @@ export function describe(res) {
   if (res.thumbs) {
     const th = res.thumbs; const own = res.botStats.thumbs || {};
     out.push(`  thumbs: ${res.touches.length} touch events in ${th.contacts} contacts (${th.drags} drags of the view, ${th.presses} presses of a button); the bot found no control where it meant to press ${own.missed || 0} times; ` +
-      `against the phone player's limits: ${th.breaches.length ? `${th.breaches.length} BREACHES, the first: ${th.breaches[0]}` : 'no breach'}`);
+      `against the phone player's limits: ${th.breaches.length ? `${th.breaches.length} BREACHES, the first: ${th.breaches[0]}` : 'no breach'}` +
+      `${res.retries > 0 ? `; presses of the failed screen's button ${th.retryPresses}; the shortest way from one control to another ${th.shortestTravel === null ? 'none' : `${th.shortestTravel} s`}, the shortest rest between two drags ${th.shortestRest === null ? 'none' : `${th.shortestRest} s`}` : ''}`);
   }
   if (res.death) {
     const dn = res.death.down;
@@ -705,5 +793,9 @@ if (invoked) {
   const res = await runChapter(options);
   if (out) fs.writeFileSync(out, JSON.stringify(res));
   for (const line of describe(res)) console.log(line);
+  if (res.frameCost) {
+    const c = res.frameCost;
+    console.log(`  the frame's script with the draw (real ms around the page's frame function, ${c.n} drawn frames, cpu x${res.cpu}): median ${c.median.toFixed(2)} ms, 95th ${c.p95.toFixed(2)} ms, worst ${c.max.toFixed(2)} ms; what the graphics process does afterwards is not in it`);
+  }
   process.exit(clean(res) ? 0 : 1);
 }

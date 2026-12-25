@@ -10,6 +10,12 @@
 // The limits below are the owner's (brief of workflow B2, section 4). They describe a person with
 // two thumbs and are never tuned; test/campaign-touch.test.js holds each of them over a recorded
 // run of the whole chapter, read from the events that arrived at the layer.
+//
+// A try that failed is taken up again by the same thumbs (owner's decision D-22): the failed
+// screen stands for RETRY_WAIT seconds, then the right thumb taps its first button, on the
+// button itself. The thumbs are the same thumbs in the next try: a new run forgets what the
+// habits wished for, and keeps where the right thumb is and when it lifted, so that nothing
+// begins sooner after a retry than the limits allow.
 import { angleDelta, clamp } from '../../mathutil.js';
 
 export const LIMITS = {
@@ -42,6 +48,7 @@ const TAP_PATIENCE = 0.5;      // seconds after a tap on reload or the weapon bu
 const GUN_PATIENCE = 3;        // seconds a gun that was asked for is still wanted
 const STUBBORN = 0.6;          // seconds, beyond what the gun takes between two shots, that the crosshair lies on something awake and no shot comes before the thumb goes to the fire button
 const SEE = 60;                // metres the crosshair is followed to
+const RETRY_WAIT = 2;          // seconds the failed screen stands before the thumb presses its first button: what a person needs to take it in
 const EDGE = 6;                // px a thumb keeps from the edge of the zone it comes down in
 const CLEAR = 4;               // px a thumb that starts a drag keeps from every button
 
@@ -72,6 +79,7 @@ export function createThumbs(ctx, me) {
   let canFire = false;         // the gun in the hand has a round in it and is not being reloaded
   let cycle = 0;               // seconds the gun in the hand takes between two shots
   let stats = null;
+  let retry = null;            // the timer of the press on the failed screen that is on its way
 
   function fresh() {
     // What the thumbs did, for the harness: counts, the error drawn for every drag (radians, yaw and
@@ -81,10 +89,19 @@ export function createThumbs(ctx, me) {
     me.stats.thumbs = stats;
   }
 
+  /**
+   * A run begins. What the habits wished for is forgotten; the thumbs are not new ones: where the
+   * right thumb is, and when it last lifted, pressed and ended a drag, stay (as times before this
+   * run's first step), so the first drag and the first press of a try keep the limits against
+   * the last touch of the try before, the press on the failed screen included. The body's clock
+   * stands while nobody plays, so the rest it counts is never longer than the one that was.
+   */
   function reset() {
     letGo();
+    forget();
     wish.view = null; wish.move = null; wish.fire = null; wish.reload = false; wish.heal = false; wish.use = false;
-    right.at = null; right.job = null; right.liftedAt = -Infinity; right.pressedAt = -Infinity; right.dragEndedAt = -Infinity;
+    right.job = null;
+    right.liftedAt -= now; right.pressedAt -= now; right.dragEndedAt -= now;
     now = 0;
     wantGun = null;
     reloadQuiet = 0;
@@ -177,6 +194,60 @@ export function createThumbs(ctx, me) {
       right.liftedAt = now;
       right.job = null;
     }
+  }
+
+  // ---- between two tries: the failed screen -----------------------------------------------------------
+
+  /** The first button of the failed screen while that screen is up: {el, x, y} of its middle, or null. */
+  function firstButton() {
+    const doc = globalThis.document;
+    const root = doc && typeof doc.getElementById === 'function' ? doc.getElementById('hud-root') : null;
+    if (!root || !root.dataset || root.dataset.screen !== 'chapterend' || root.dataset.end !== 'failed') return null;
+    for (const el of root.querySelectorAll('button')) {
+      if (el.hidden || el.disabled) continue;
+      const rect = el.getBoundingClientRect();
+      if (!(rect.width > 0 && rect.height > 0)) continue;
+      return { el, x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+    }
+    return null;
+  }
+
+  function forget() {
+    if (retry !== null && typeof globalThis.clearTimeout === 'function') globalThis.clearTimeout(retry);
+    retry = null;
+  }
+
+  /**
+   * The try this body played has failed. After RETRY_WAIT seconds the right thumb taps the first
+   * button of the failed screen: it comes down on what lies at the button's middle, lifts
+   * TAP_TIME later, and the button gets the click a browser makes of a tap (a touch a script
+   * sends makes none by itself). `still()` is asked before the press: false, and nothing is pressed.
+   */
+  function failed(still = () => true) {
+    forget();
+    if (typeof globalThis.setTimeout !== 'function' || typeof globalThis.TouchEvent !== 'function' || typeof globalThis.Touch !== 'function') return;
+    letGo();
+    retry = globalThis.setTimeout(() => {
+      retry = null;
+      const button = still() ? firstButton() : null;
+      if (!button || right.down) return;
+      if (!stats) fresh();
+      if (!down(right, button.el, button.x, button.y)) return;
+      stats.taps += 1;
+      stats.retries = (stats.retries || 0) + 1;
+      retry = globalThis.setTimeout(() => {
+        retry = null;
+        // The thumb is over that button now, and has just pressed and lifted: the next try's first
+        // touch is a travel and a press's rest away.
+        up(right);
+        right.at = 'retry';
+        right.job = null;
+        right.pressedAt = now;
+        right.liftedAt = now;
+        const pressed = button.el;
+        if (still() && firstButton() && typeof pressed.click === 'function') pressed.click();
+      }, TAP_TIME * 1000);
+    }, RETRY_WAIT * 1000);
   }
 
   // ---- what the player sees ------------------------------------------------------------------------
@@ -413,6 +484,7 @@ export function createThumbs(ctx, me) {
 
   return {
     reset,
+    failed,
     begin(dt) {
       if (!stats || me.stats.thumbs !== stats) fresh();
       now += dt;

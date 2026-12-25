@@ -148,6 +148,10 @@ const ticked = { step: 0, notice: 0, ended: null, open: false };
  *   clock     the clock of the chapter being played (read it), or null
  *   start()   what the control box does: true when the gate started now
  *   speaker   the loudspeaker as a target: {alive, health, x, y, z}, or null
+ *   door      the id of the door the gate is, or null
+ *   through() true when every living survivor is beyond the gate and it counts: the event is
+ *             over, or the motor has reached the step from which passing ends the hold. The
+ *             checkpoint behind the gate is written by it
  *   side      which side of the gate is beyond it: {alongX, sign, edge}: with a gate that lies along x, a body at z
  *             is beyond when (z - edge) * sign is more than its radius (along z: the same of x); or null
  *   Snapshot `gate`: {id, state ('none' in a chapter without a gate), hold, step, steps, door,
@@ -184,6 +188,16 @@ export function createGateEvent(ctx, host) {
       if ((across - side.edge) * side.sign < r) return false;
     }
     return true;
+  }
+
+  /**
+   * A body is through the gate for good: every living survivor is beyond it, and either the
+   * event is over or the motor has reached the step from which passing ends the hold. Not before
+   * the control box was used: whoever stands there then did not come through the gate.
+   */
+  function through() {
+    if (!now || clock.state === 'idle') return false;
+    return (clock.state === 'over' || clock.step >= G.passFrom) && beyond();
   }
 
   function start() {
@@ -255,8 +269,11 @@ export function createGateEvent(ctx, host) {
     api.side = now ? now.side : null;
     if (!now) return;
     if (now.speaker) now.speaker.reset();
-    // The doors part has put the gate where the run begins. A gate that stands open has had its event.
-    if (now.door.step >= now.door.steps) { clock.state = 'over'; clock.step = G.steps; clock.elapsed = clock.seconds; }
+    // The doors part has put the gate where the run begins: shut, or, for a run that starts at
+    // the checkpoint behind it (owner's decision D-1; src/campaign/checkpoint.js), open all the
+    // way. A gate that stands open has had its event: no hold, no notice, the loudspeaker plays
+    // nothing, and the control box is not offered.
+    if (now.door.step >= now.door.steps) { clock.state = 'over'; clock.step = G.steps; clock.elapsed = clock.seconds; clock.speaker = false; }
     signal('gateButton', clock.state === 'idle');
     signal('beacon', false);
   }
@@ -325,6 +342,10 @@ export function createGateEvent(ctx, host) {
     };
   }
 
-  const api = { name: 'gate', build, enter, leave, step, snapshot, start, hold: null, clock: null, speaker: null, side: null };
+  const api = {
+    name: 'gate', build, enter, leave, step, snapshot, start, through, hold: null, clock: null, speaker: null, side: null,
+    /** The id of the door this chapter's gate is, or null. */
+    get door() { return now ? now.door.id : null; },
+  };
   return api;
 }

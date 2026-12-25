@@ -149,7 +149,9 @@ const out = { thing: null, by: null, progress: 0, done: null };
  *       work(progress, by)   called every step with the ring's progress on this thing, 0 when the
  *                 ring is empty or has broken: a shutter is seen to move by it
  *       done()    its time is up: do it. Called once for every full ring
- *   Snapshot `use`: {id, kind, verb, time, still, blocked, by, progress, speed}: the thing in
+ *   Snapshot `use`: {id, kind, verb, time, still, blocked, refused, by, progress, speed}
+ *   (blocked: the key of the string that says why the thing refuses, refused: its short name, as
+ *   'outside' or 'doorway' at the last shutter; both null when it does not refuse): the thing in
  *   reach (id null when none) and how the ring stands.
  */
 export function createUse(ctx, host) {
@@ -162,7 +164,9 @@ export function createUse(ctx, host) {
   const ring = createRing();
   const me = { x: 0, z: 0, speed: 0, use: false };
   const shown = { id: null, blocked: null };      // what the last 'campaign:use' said
-  const state = { id: null, kind: null, verb: null, time: 0, still: false, blocked: null, by: null, progress: 0, speed: 0 };
+  const state = { id: null, kind: null, verb: null, time: 0, still: false, blocked: null, refused: null, by: null, progress: 0, speed: 0 };
+  /** The short name of a refusal: the last word of its key ('campaign.use.outside' is 'outside'), or null. */
+  const refusal = (key) => (typeof key === 'string' && key ? key.slice(key.lastIndexOf('.') + 1) : null);
   let working = null;             // the thing whose ring is filling
   let lastX = 0;
   let lastZ = 0;
@@ -189,8 +193,8 @@ export function createUse(ctx, host) {
       shown.id = thing ? thing.id : null;
       shown.blocked = blocked;
       events.emit('campaign:use', thing
-        ? { id: thing.id, kind: thing.kind, verb: thing.verb || null, time: thing.time, still: !!thing.still, blocked }
-        : { id: null, kind: null, verb: null, time: 0, still: false, blocked: null });
+        ? { id: thing.id, kind: thing.kind, verb: thing.verb || null, time: thing.time, still: !!thing.still, blocked, refused: refusal(blocked) }
+        : { id: null, kind: null, verb: null, time: 0, still: false, blocked: null, refused: null });
     }
     state.id = thing ? thing.id : null;
     state.kind = thing ? thing.kind : null;
@@ -198,6 +202,7 @@ export function createUse(ctx, host) {
     state.time = thing ? thing.time : 0;
     state.still = thing ? !!thing.still : false;
     state.blocked = blocked;
+    state.refused = refusal(blocked);
   }
 
   function clear() {
@@ -206,7 +211,7 @@ export function createUse(ctx, host) {
     shown.id = null;
     shown.blocked = null;
     state.id = null; state.kind = null; state.verb = null; state.time = 0; state.still = false;
-    state.blocked = null; state.by = null; state.progress = 0; state.speed = 0;
+    state.blocked = null; state.refused = null; state.by = null; state.progress = 0; state.speed = 0;
   }
 
   function enter() {

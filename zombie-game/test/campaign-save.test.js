@@ -1,7 +1,9 @@
 // The campaign's save (src/campaign/save.js), against a stand-in for window.localStorage, through
 // the real src/storage.js. What it pins: a checkpoint written and read back is equal, magazines
 // and reserves included; damaged or foreign input reads as "no save" and throws nothing; the
-// version field decides; and only the key zombie-night:campaign is ever touched. Run: npm test
+// version field decides; and only the key zombie-night:campaign is ever touched. A save of the
+// preview (the build that went out before the best time and every try's times down were kept)
+// reads with defaults for what it lacks, under the same version. Run: npm test
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
@@ -42,7 +44,7 @@ function checkpoint() {
     },
     taken: [0, 1, 4],
     doors: { shutterA: 1, gate: 0 },
-    tally: { downs: 3, retries: 1 },
+    tally: { downs: 3, retries: 1, downsAll: 5 },
   };
 }
 
@@ -142,6 +144,8 @@ test('a checkpoint is all or nothing: one damaged part drops it and keeps the re
     'the tally is a number': (c) => { c.tally = 4; },
     'a count of the tally is negative': (c) => { c.tally.retries = -1; },
     'a count of the tally is missing': (c) => { delete c.tally.downs; },
+    'every try\'s times down is text': (c) => { c.tally.downsAll = 'many'; },
+    'every try\'s times down is a fraction': (c) => { c.tally.downsAll = 4.5; },
     'a list with a hundred thousand entries': (c) => { c.taken = Array.from({ length: 100000 }, (_, i) => i % 9); },
   };
   for (const [name, damage] of Object.entries(broken)) {
@@ -151,7 +155,7 @@ test('a checkpoint is all or nothing: one damaged part drops it and keeps the re
     const storage = standIn({ [KEY]: JSON.stringify({ v: 1, chapters: { 'c1-oldstreet': { done: true, lamps: 3, time: 281 } }, checkpoint: c, taught: ['chain'] }) });
     withStorage(storage, () => {
       assert.equal(save.readCheckpoint(), null, name);
-      assert.deepEqual(save.readSave(), { v: 1, chapters: { 'c1-oldstreet': { done: true, lamps: 3, time: 281 } }, checkpoint: null, taught: ['chain'] }, name);
+      assert.deepEqual(save.readSave(), { v: 1, chapters: { 'c1-oldstreet': { done: true, lamps: 3, time: 281, best: 281 } }, checkpoint: null, taught: ['chain'] }, name);
       assert.equal(save.writeCheckpoint(c), null, `${name}: a damaged checkpoint is not written either`);
     });
   }
@@ -215,7 +219,32 @@ test('clear removes the key itself, so that storage is as it was before the camp
 test('a checkpoint written before the result was counted reads with a tally of nothing', () => {
   const c = checkpoint();
   delete c.tally;
-  assert.deepEqual(save.validateCheckpoint(c).tally, { downs: 0, retries: 0 });
+  assert.deepEqual(save.validateCheckpoint(c).tally, { downs: 0, retries: 0, downsAll: 0 });
+});
+
+test('a save of the preview: a tally without every try\'s times down reads with its own, a finished chapter without a best time with its time', () => {
+  const c = checkpoint();
+  c.tally = { downs: 3, retries: 1 };
+  assert.deepEqual(save.validateCheckpoint(c).tally, { downs: 3, retries: 1, downsAll: 3 });
+  // Never fewer than the line's own, whatever was stored.
+  c.tally = { downs: 3, retries: 1, downsAll: 1 };
+  assert.deepEqual(save.validateCheckpoint(c).tally, { downs: 3, retries: 1, downsAll: 3 });
+  const old = { v: 1, chapters: { c1: { done: true, lamps: 1, time: 249.5 }, c2: { done: false, lamps: 0, time: null } }, checkpoint: null, taught: [] };
+  const read = save.validateSave(old);
+  assert.deepEqual(read.chapters, { c1: { done: true, lamps: 1, time: 249.5, best: 249.5 }, c2: { done: false, lamps: 0, time: null, best: null } });
+  // A best time that is not a number of seconds is not believed.
+  const odd = save.validateSave({ v: 1, chapters: { c1: { done: true, lamps: 1, time: 249.5, best: -3 } }, checkpoint: null, taught: [] });
+  assert.equal(odd.chapters.c1.best, 249.5);
+  const storage = standIn({ [KEY]: JSON.stringify(old) });
+  withStorage(storage, () => {
+    assert.deepEqual(save.chapterRecord('c1'), { done: true, best: 249.5 });
+    assert.deepEqual(save.chapterRecord('c2'), { done: false, best: null });
+    assert.equal(save.chapterRecord('c9'), null, 'a chapter never played');
+    // The next write keeps the version.
+    save.markTaught('box');
+    assert.equal(JSON.parse(storage.data.get(KEY)).v, 1);
+  });
+  withStorage(standIn(), () => assert.equal(save.chapterRecord('c1'), null, 'no save at all'));
 });
 
 test('a failed run adds one retry to the stored checkpoint and changes nothing else', () => {
@@ -227,7 +256,25 @@ test('a failed run adds one retry to the stored checkpoint and changes nothing e
     assert.deepEqual(save.readCheckpoint(), checkpoint());
     assert.ok(save.countRetry('c1-oldstreet'));
     assert.ok(save.countRetry('c1-oldstreet'));
-    assert.deepEqual(save.readCheckpoint(), { ...checkpoint(), tally: { downs: 3, retries: 3 } });
+    assert.deepEqual(save.readCheckpoint(), { ...checkpoint(), tally: { downs: 3, retries: 3, downsAll: 5 } });
+  });
+});
+
+test('a failed run leaves its times down on the stored checkpoint: every try\'s count grows and never shrinks', () => {
+  const storage = standIn();
+  withStorage(storage, () => {
+    save.writeCheckpoint(checkpoint());
+    // The try that failed went down twice after the checkpoint: 5 before it, 7 with it.
+    assert.ok(save.countRetry('c1-oldstreet', 7));
+    assert.deepEqual(save.readCheckpoint().tally, { downs: 3, retries: 2, downsAll: 7 });
+    // A count that is smaller, or no count at all, takes nothing away.
+    assert.ok(save.countRetry('c1-oldstreet', 6));
+    assert.ok(save.countRetry('c1-oldstreet', -1));
+    assert.ok(save.countRetry('c1-oldstreet', 'many'));
+    assert.deepEqual(save.readCheckpoint().tally, { downs: 3, retries: 5, downsAll: 7 });
+    // A chapter begun anew writes its start, with a tally of nothing.
+    save.writeCheckpoint({ ...checkpoint(), id: 'start', tally: { downs: 0, retries: 0, downsAll: 0 } });
+    assert.deepEqual(save.readCheckpoint().tally, { downs: 0, retries: 0, downsAll: 0 });
   });
 });
 
@@ -238,7 +285,7 @@ test('clearing the checkpoint keeps the chapters and the coach lines', () => {
     save.markTaught('chain');
     save.writeCheckpoint(checkpoint());
     assert.equal(save.clearCheckpoint(), true);
-    assert.deepEqual(save.readSave(), { v: 1, chapters: { c0: { done: true, lamps: 2, time: 400 } }, checkpoint: null, taught: ['chain'] });
+    assert.deepEqual(save.readSave(), { v: 1, chapters: { c0: { done: true, lamps: 2, time: 400, best: 400 } }, checkpoint: null, taught: ['chain'] });
     assert.equal(save.clearCheckpoint(), true, 'clearing nothing is no error');
   });
 });
@@ -264,13 +311,16 @@ test('finishing a chapter keeps the better result and forgets that chapter\'s ch
     save.writeCheckpoint(checkpoint());
     save.finishChapter('c1-oldstreet', { lamps: 2, time: 300 });
     assert.equal(save.readCheckpoint(), null);
-    assert.deepEqual(save.readSave().chapters['c1-oldstreet'], { done: true, lamps: 2, time: 300 });
+    assert.deepEqual(save.readSave().chapters['c1-oldstreet'], { done: true, lamps: 2, time: 300, best: 300 });
     save.finishChapter('c1-oldstreet', { lamps: 1, time: 100 });
-    assert.deepEqual(save.readSave().chapters['c1-oldstreet'], { done: true, lamps: 2, time: 300 }, 'fewer lamps do not replace more');
+    assert.deepEqual(save.readSave().chapters['c1-oldstreet'], { done: true, lamps: 2, time: 300, best: 100 }, 'fewer lamps do not replace more; the least clock is kept beside them');
     save.finishChapter('c1-oldstreet', { lamps: 2, time: 280 });
-    assert.deepEqual(save.readSave().chapters['c1-oldstreet'], { done: true, lamps: 2, time: 280 }, 'the same lamps in less time do');
+    assert.deepEqual(save.readSave().chapters['c1-oldstreet'], { done: true, lamps: 2, time: 280, best: 100 }, 'the same lamps in less time do');
     save.finishChapter('c1-oldstreet', { lamps: 4, time: 500 });
-    assert.deepEqual(save.readSave().chapters['c1-oldstreet'], { done: true, lamps: 4, time: 500 });
+    assert.deepEqual(save.readSave().chapters['c1-oldstreet'], { done: true, lamps: 4, time: 500, best: 100 });
+    save.finishChapter('c1-oldstreet', { lamps: 1, time: 99.5 });
+    assert.deepEqual(save.readSave().chapters['c1-oldstreet'], { done: true, lamps: 4, time: 500, best: 99.5 }, 'the least clock of any finished run');
+    assert.deepEqual(save.chapterRecord('c1-oldstreet'), { done: true, best: 99.5 });
     const other = { ...checkpoint(), chapter: 'c2' };
     save.writeCheckpoint(other);
     save.finishChapter('c1-oldstreet', { lamps: 4, time: 500 });

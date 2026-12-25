@@ -33,7 +33,9 @@ import { checkTouches, checkNotes, OWNER } from '../tools/lib/thumbs-check.mjs';
 // ---- a stand-in page ------------------------------------------------------------------------------
 const paint = new Proxy({}, { get: (o, k) => (k in o ? o[k] : () => paint), set: (o, k, v) => { o[k] = v; return true; } });
 const VIEW = { width: 844, height: 390 };
-const PAGE = { clock: 0, touches: null };      // milliseconds every event is stamped with; the record of what reached the layer
+// clock: milliseconds every event is stamped with; touches: the record of what reached the layer;
+// screens: the page's #hud-root while a test has put one up (the failed screen with its buttons).
+const PAGE = { clock: 0, touches: null, screens: null };
 const unitNow = () => clamp(Math.round(Math.min(VIEW.width, VIEW.height) * 0.15), 56, 72);
 
 // Where the style sheet puts each control, in button units from the right and the bottom edge, and how many across.
@@ -91,6 +93,7 @@ class Element {
     if ((m = /^\[data-tc="([a-z]+)"\]$/.exec(selector))) return this.dataset.tc === m[1];
     if ((m = /^\.([a-z-]+)$/.exec(selector))) return this.classes.has(m[1]);
     if (selector === 'span') return this.tagName === 'SPAN';
+    if (selector === 'button') return this.tagName === 'BUTTON';
     throw new Error(`stand-in page: no selector ${selector}`);
   }
   querySelectorAll(selector) { return [...this.all()].filter((el) => el.matches(selector)); }
@@ -111,10 +114,14 @@ class Element {
     }
     return true;
   }
+  /** A browser's own: a click goes to the element and bubbles. */
+  click() { for (let el = this; el; el = el.parentElement) for (const fn of el.listeners.click || []) fn({ type: 'click', target: this }); }
   getBoundingClientRect() {
     const W = VIEW.width; const H = VIEW.height; const u = unitNow();
     const box = (left, top, width, height) => ({ left, top, width, height, right: left + width, bottom: top + height });
     for (let el = this; el; el = el.parentElement) if (el.hidden) return box(0, 0, 0, 0);
+    // A button of a screen is where its test put it; what is not laid out has no box.
+    for (let el = this; el; el = el.parentElement) if (el.tagName === 'BUTTON') return el.place ? box(...el.place) : box(0, 0, 0, 0);
     if (this.classes.has('tc-move')) return box(0, 0, W * 0.45, H);
     if (this.classes.has('tc-look')) return box(W * 0.45, 0, W * 0.55, H);
     if (this.classes.has('tc-stick')) {
@@ -142,10 +149,20 @@ globalThis.window = {
 globalThis.document = {
   head, body: new Element('body'), hidden: false, documentElement: { dataset: {} },
   addEventListener() {},
-  getElementById: (id) => (id === 'touch-root' ? touchRoot : head.children.find((el) => el.id === id) || null),
+  getElementById: (id) => (id === 'touch-root' ? touchRoot : id === 'hud-root' ? PAGE.screens : head.children.find((el) => el.id === id) || null),
   createElement: (tag) => (tag === 'canvas' ? { width: 0, height: 0, style: {}, getContext: () => paint } : new Element(tag)),
   /** The control a finger at (x, y) comes down on: the topmost of the layer's that is shown there. */
   elementFromPoint(x, y) {
+    // A screen that is up lies over the controls: the first of its buttons that is laid out there,
+    // or whatever a test has put over it; the innermost part of the button is what a finger meets.
+    if (PAGE.screens && PAGE.screens.dataset.screen !== 'play') {
+      if (PAGE.screens.cover) return PAGE.screens.cover;
+      for (const el of PAGE.screens.querySelectorAll('button')) {
+        const r = el.getBoundingClientRect();
+        if (r.width > 0 && x >= r.left && x < r.right && y >= r.top && y < r.bottom) return el.children[0] || el;
+      }
+      return PAGE.screens;
+    }
     const layer = touchRoot.children[0];
     if (!layer || layer.hidden) return null;
     for (let i = layer.children.length - 1; i >= 0; i--) {
@@ -201,6 +218,7 @@ function stage(options = {}) {
   head.children = head.children.filter((el) => el.id !== 'touch-holds-style');
   storage.clear();
   PAGE.clock = 0;
+  PAGE.screens = null;
   PAGE.touches = [];
   const touches = PAGE.touches;
   const materials = {};
@@ -400,6 +418,60 @@ test('held buttons: USE is shown while something is in reach and says what a pre
   assert.equal(shown(s, 'med'), false);
   assert.equal(s.input.state.heal, false, 'and the finger still on the glass holds nothing');
   s.finger.lift(1);
+});
+
+test('held buttons: down with no box to crawl to, USE is the way out of the try and says so, and a finger held on it to the end gives the try up; standing, with a box in reach or with one carried, it is not', () => {
+  // The survivor part's own answer (its snapshot's `reach`) with the real rules: the touch part asks nothing else.
+  const s = stage();
+  s.start();
+  // On the road beyond the shut shutter: the nearest box lies in the shop, and no crawl gets to it.
+  s.put(0, -30);
+  s.run(0.3);
+  assert.equal(s.campaign.snapshot().survivor.reach, null);
+  assert.equal(shown(s, 'use'), false, 'standing with nothing in reach: no button');
+  s.ctx.debug.god = false;
+  s.fell();
+  assert.equal(s.player.downed, true);
+  s.run(0.1);
+  assert.deepEqual(s.campaign.snapshot().survivor.reach, { box: null, giveUp: { offered: true, ring: 0 } });
+  assert.equal(shown(s, 'use'), true, 'down, and the way out is offered');
+  assert.equal(s.control('use').getAttribute('aria-label'), t('campaign.down.touchGiveUp'), 'a screen reader is told what holding it does now');
+  assert.equal(s.campaign.snapshot().touch.use, true);
+  // A finger on it: the ring the down view draws rises, and at its end the try is over.
+  s.finger.press(1, ...s.centre('use'));
+  s.run(R.giveUpTime / 2);
+  const ring = s.campaign.snapshot().survivor.reach.giveUp.ring;
+  assert.ok(Math.abs(ring - 0.5) < 0.05, `half held: the ring at ${ring}`);
+  assert.deepEqual([s.of('campaign:giveup').length, s.ended.length], [0, 0]);
+  s.run(R.giveUpTime / 2 + 0.1);
+  assert.deepEqual([s.of('campaign:giveup').length, s.ended.length, s.ended[0] && s.ended[0].failed, s.player.alive], [1, 1, true, false]);
+  assert.ok(s.ended[0].next && s.ended[0].next.id === 'start', 'the result says where the next try begins');
+  s.finger.lift(1);
+
+  // With a box the crawl gets to (the one on the shop's table), nothing is offered and the button is not there.
+  const u = stage();
+  u.start();
+  const box = u.part('items').lying.find((thing) => thing.kind === 'box' && thing.zone === 'shelterA');
+  u.put(box.x + 3, box.z + 0.5);
+  u.run(0.3);
+  u.ctx.debug.god = false;
+  u.fell();
+  u.run(0.1);
+  const reach = u.campaign.snapshot().survivor.reach;
+  assert.ok(reach.box && reach.giveUp.offered === false, 'a box in reach');
+  assert.equal(shown(u, 'use'), false);
+
+  // With a box carried the way up is MED, and USE is not offered as the way out.
+  const v = stage();
+  v.start();
+  v.put(0, -30);
+  v.part('survivor').takeBox();
+  v.run(0.3);
+  v.ctx.debug.god = false;
+  v.fell();
+  v.run(0.1);
+  assert.deepEqual(v.campaign.snapshot().survivor.reach, { box: null, giveUp: { offered: false, ring: 0 } });
+  assert.deepEqual([shown(v, 'use'), shown(v, 'med')], [false, true]);
 });
 
 test('held buttons: the state is held for as long as a finger is on one, beside the keys; a finger that slides off has let go', () => {
@@ -844,6 +916,226 @@ test('thumbs: hurt and carrying a box it holds MED for three seconds, standing a
   assert.deepEqual(again.map((e) => e[1]), ['touchstart', 'touchend', 'touchstart']);
   assert.equal(s.wrote, 0);
   assert.deepEqual(checkTouches(s.touches, STEP).breaches, []);
+});
+
+// ---- the phone player between two tries (owner's decision D-22) -------------------------------------------
+
+test('thumbs: a new run keeps when the thumbs lifted: no drag sooner than the rest after the one a start cut off, no button sooner than the way to it', () => {
+  const s = stage({ god: true });
+  s.start();
+  s.run(0.2);
+  for (const z of [...s.ctx.zombies.list]) s.ctx.zombies.remove(z);
+  const me = { rand: mulberry32(5), stats: {}, awake: [], asleep: [] };
+  const body = createThumbs(s.ctx, me);
+  const sleeper = s.ctx.zombies.spawn('walker', s.player.pos.x + 3, s.player.pos.z, null, { rise: false, dormant: true });
+  const step = (wish) => {
+    PAGE.clock += STEP * 1000;
+    s.input.update(STEP);
+    body.begin(STEP);
+    wish();
+    body.end(STEP);
+    s.input.endFrame();
+  };
+  // The view is wanted far round: drag after drag. A new run begins in the middle of one.
+  const round = () => body.turn(s.player.yaw + 2.5, 0, STEP, null);
+  const lastLook = () => (s.touches.filter((e) => e[2] === 'look').at(-1) || [])[1];
+  /** Steps until a drag is a few frames under way. */
+  const intoDrag = () => {
+    for (let i = 0; i < 60 && lastLook() !== 'touchstart'; i++) step(round);
+    for (let i = 0; i < 4; i++) step(round);
+    assert.equal(lastLook(), 'touchmove', 'a drag is under way');
+  };
+  for (let i = 0; i < 20; i++) step(round);
+  intoDrag();
+  body.reset();
+  const cut = s.touches.at(-1);
+  assert.deepEqual([cut[1], cut[2]], ['touchend', 'look'], 'the new run lifted the thumb');
+  for (let i = 0; i < 30; i++) step(round);
+  const next = s.touches.find((e) => e[0] > cut[0] && e[1] === 'touchstart' && e[2] === 'look');
+  assert.ok(next[0] - cut[0] >= LIMITS.DRAG_REST - 1e-3, `the next drag began ${(next[0] - cut[0]).toFixed(3)} s after the start cut one off`);
+  assert.ok(next[0] - cut[0] < LIMITS.DRAG_REST + 3 * STEP, 'and no later than the rest asks');
+  // A new run in the middle of a drag, and the next thing wanted is the fire button: the way to it takes its time.
+  intoDrag();
+  body.reset();
+  const cut2 = s.touches.at(-1);
+  assert.deepEqual([cut2[1], cut2[2]], ['touchend', 'look']);
+  for (let i = 0; i < 30; i++) step(() => body.pull(sleeper));
+  const press = s.touches.find((e) => e[0] > cut2[0] && e[1] === 'touchstart');
+  assert.equal(press[2], 'fire');
+  assert.ok(press[0] - cut2[0] >= LIMITS.TRAVEL - 1e-3, `the press came ${(press[0] - cut2[0]).toFixed(3)} s after the thumb left the view`);
+  // Two presses with a new run between them are still a quarter of a second apart.
+  body.reset();
+  for (let i = 0; i < 30; i++) step(() => body.pull(sleeper));
+  body.idle();
+  const read = checkTouches(s.touches, STEP);
+  assert.deepEqual(read.breaches, [], 'over three starts, every touch is within a thumb\'s limits');
+  assert.ok(read.shortestRest >= LIMITS.DRAG_REST - 1e-3 && read.shortestTravel >= LIMITS.TRAVEL - 1e-3 && read.mostPresses <= LIMITS.PRESSES, JSON.stringify(read));
+  // The first run of a page has nothing before it: its first drag comes at once.
+  const fresh = createThumbs(s.ctx, { rand: mulberry32(5), stats: {}, awake: [], asleep: [] });
+  fresh.reset();
+  const from = s.touches.length;
+  PAGE.clock += 1000;
+  s.input.update(STEP); fresh.begin(STEP); fresh.turn(s.player.yaw + 2.5, 0, STEP, null); fresh.end(STEP); s.input.endFrame();
+  assert.deepEqual(s.touches.slice(from).map((e) => [e[1], e[2]]), [['touchstart', 'look']]);
+  fresh.idle();
+});
+
+/** The failed screen as the page has it: #hud-root with the buttons of every screen, of which the failed one lays out two. */
+function failedScreen(s) {
+  const root = new Element('div');
+  root.id = 'hud-root';
+  root.dataset.screen = 'play';
+  const button = (id, place) => {
+    const el = root.appendChild(new Element('button'));
+    el.id = id;
+    el.place = place;
+    el.appendChild(new Element('span'));
+    return el;
+  };
+  const other = button('btn-start', null);            // a button of another screen: in the page, not laid out
+  const retry = button('btn-retry', [322, 250, 200, 48]);
+  const quit = button('btn-quit', [322, 310, 200, 48]);
+  const record = [];
+  for (const type of ['touchstart', 'touchmove', 'touchend']) {
+    root.addEventListener(type, (e) => {
+      for (const t of e.changedTouches) record.push([+(e.timeStamp / 1000).toFixed(4), type, t.target.closest('button') ? t.target.closest('button').id : 'screen', t.identifier, t.clientX, t.clientY, t.target]);
+    });
+  }
+  const clicks = [];
+  retry.addEventListener('click', () => { clicks.push([PAGE.clock / 1000, 'btn-retry']); root.dataset.screen = 'play'; s.start({ resume: true }); });
+  quit.addEventListener('click', () => { clicks.push([PAGE.clock / 1000, 'btn-quit']); });
+  PAGE.screens = root;
+  return { root, other, retry, quit, record, clicks, up() { root.dataset.screen = 'chapterend'; root.dataset.end = 'failed'; } };
+}
+
+/** The page's timers on the test's clock, for as long as `fn` runs: a timer fires in the frame its time has come. */
+function withTimers(fn) {
+  const real = [globalThis.setTimeout, globalThis.clearTimeout];
+  const timers = new Map();
+  let next = 1;
+  globalThis.setTimeout = (f, ms) => { const id = next++; timers.set(id, { at: PAGE.clock + ms, f }); return id; };
+  globalThis.clearTimeout = (id) => { timers.delete(id); };
+  const fire = () => {
+    for (const [id, t] of [...timers]) if (t.at <= PAGE.clock + 1e-6 && timers.delete(id)) t.f();
+  };
+  try { return fn(fire, timers); } finally { [globalThis.setTimeout, globalThis.clearTimeout] = real; }
+}
+
+test('thumbs: a try that failed is taken up again with a thumb: two seconds on the failed screen, then a tap on its first button, and the new try keeps the thumb\'s limits', () => {
+  withTimers((fire, timers) => {
+    const s = stage({ seed: 2, god: true });
+    const screen = failedScreen(s);
+    s.ctx.debug.bot = true;
+    s.start();
+    s.play('thumbs', 6);
+    assert.ok(s.touches.length > 10, 'the phone player played');
+    // The try fails, as main.js ends one: the campaign's end, the screen, the event.
+    s.campaign.fail();
+    assert.equal(s.ctx.state.mode, 'chapterend');
+    screen.up();
+    const failedAt = PAGE.clock / 1000;
+    s.events.emit('campaign:end', s.ended[0]);
+    assert.ok(s.ended[0].failed);
+    // Both thumbs came off the glass when it failed, and nothing is on the screen yet.
+    const downAfter = (list, t) => list.filter((e) => e[0] >= t && e[1] === 'touchstart');
+    assert.deepEqual(downAfter(s.touches, failedAt), []);
+    const idle = (seconds) => { for (let i = Math.round(seconds / STEP); i > 0; i--) { s.frame(); fire(); } };
+    idle(1.95);
+    assert.deepEqual(screen.record, [], 'nothing is pressed before two seconds are up');
+    idle(0.2);
+    // One tap: down on what lies at the first laid-out button's middle, up 0.08 s later, then the click.
+    assert.deepEqual(screen.record.map((e) => [e[1], e[2], e[3]]), [['touchstart', 'btn-retry', 1], ['touchend', 'btn-retry', 1]]);
+    const [pressed, lifted] = screen.record;
+    assert.ok(Math.abs(pressed[0] - failedAt - 2) <= 2 * STEP, `pressed ${(pressed[0] - failedAt).toFixed(3)} s after the try failed`);
+    assert.ok(Math.abs(lifted[0] - pressed[0] - 0.08) <= 2 * STEP, `the thumb was on it ${(lifted[0] - pressed[0]).toFixed(3)} s`);
+    assert.deepEqual([pressed[4], pressed[5]], [422, 274], 'the middle of the button');
+    assert.equal(pressed[6], screen.retry.children[0], 'the touch went to the element a finger meets there, a part of the button');
+    assert.deepEqual(screen.clicks.map((c) => c[1]), ['btn-retry']);
+    assert.ok(Math.abs(screen.clicks[0][0] - lifted[0]) < 1e-3, 'the click comes with the lift');
+    assert.equal(timers.size, 0);
+    // The click started the next try, and the phone player plays on.
+    assert.equal(s.ctx.state.mode, 'playing');
+    assert.equal(s.campaign.snapshot().state, 'playing');
+    s.play('thumbs', 6);
+    const after = downAfter(s.touches, lifted[0]);
+    assert.ok(after.length > 3, 'it plays the new try');
+    const firstRight = after.find((e) => e[3] === 1);
+    assert.ok(firstRight[0] - lifted[0] >= LIMITS.TRAVEL - 1e-3, `the right thumb was on "${firstRight[2]}" ${(firstRight[0] - lifted[0]).toFixed(3)} s after it left the screen's button`);
+    // Every touch of both tries and the press between them, in the order they came, within a thumb's limits.
+    const all = [...s.touches, ...screen.record.map((e) => e.slice(0, 6))].sort((a, b) => a[0] - b[0]);
+    const read = checkTouches(all, STEP);
+    assert.deepEqual(read.breaches, []);
+    assert.equal(s.campaign.botStats.thumbs.missed, 0);
+  });
+});
+
+test('thumbs: no press on the failed screen when nobody plays any more, when another bot played, or when something lies over the button', () => {
+  withTimers((fire, timers) => {
+    const fail = (s, screen) => { s.campaign.fail(); screen.up(); s.events.emit('campaign:end', s.ended.at(-1)); };
+    const idle = (s, seconds) => { for (let i = Math.round(seconds / STEP); i > 0; i--) { s.frame(); fire(); } };
+    // The bot is switched off while the screen stands: the timer runs out and nothing is pressed.
+    let s = stage({ seed: 2, god: true });
+    let screen = failedScreen(s);
+    s.ctx.debug.bot = true;
+    s.start();
+    s.play('thumbs', 2);
+    fail(s, screen);
+    assert.equal(timers.size, 1, 'the press is on its way');
+    idle(s, 1);
+    s.ctx.debug.bot = false;
+    idle(s, 3);
+    assert.deepEqual([screen.record, screen.clicks], [[], []]);
+    // Switched off before the try failed: no timer at all.
+    s = stage({ seed: 2, god: true });
+    screen = failedScreen(s);
+    s.start();
+    s.play('thumbs', 2);
+    fail(s, screen);
+    assert.equal(timers.size, 0);
+    // The mouse player has no thumb for a screen.
+    s = stage({ seed: 2, god: true });
+    screen = failedScreen(s);
+    s.ctx.debug.bot = true;
+    s.start();
+    s.play('shooter', 2);
+    fail(s, screen);
+    assert.equal(timers.size, 0);
+    // A finished chapter is nothing to retry.
+    s = stage({ seed: 2, god: true });
+    screen = failedScreen(s);
+    s.ctx.debug.bot = true;
+    s.start();
+    s.play('thumbs', 2);
+    s.campaign.finish();
+    screen.root.dataset.screen = 'chapterend'; screen.root.dataset.end = 'done';
+    s.events.emit('campaign:end', s.ended.at(-1));
+    idle(s, 3);
+    assert.deepEqual([screen.record, screen.clicks, timers.size], [[], [], 0]);
+    // Something lies over the button (a sheet, a notice): the thumb finds no button there, says so, and presses nothing.
+    s = stage({ seed: 2, god: true });
+    screen = failedScreen(s);
+    s.ctx.debug.bot = true;
+    s.start();
+    s.play('thumbs', 2);
+    fail(s, screen);
+    screen.root.cover = new Element('div');
+    idle(s, 3);
+    assert.deepEqual([screen.record, screen.clicks], [[], []]);
+    assert.equal(s.campaign.botStats.thumbs.missed, 1);
+    // A new run started some other way while the press was on its way: the press is forgotten.
+    s = stage({ seed: 2, god: true });
+    screen = failedScreen(s);
+    s.ctx.debug.bot = true;
+    s.start();
+    s.play('thumbs', 2);
+    fail(s, screen);
+    idle(s, 1);
+    screen.root.dataset.screen = 'play';
+    s.start();
+    assert.equal(timers.size, 0);
+    s.play('thumbs', 3);
+    assert.deepEqual([screen.record, screen.clicks], [[], []]);
+  });
 });
 
 test('tools: the phone player is refused on the desktop page with a plain message', () => {

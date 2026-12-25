@@ -37,7 +37,7 @@
  *   stop(by)                                    the hold was let go (or the game paused): from zero again
  *   takeBox(s) -> boolean                       picks a box up if there is room
  *   shelter(list) -> [records that came back]   a shelter gives every bar back whole and the dead return
- *   store(list) -> plain data for a checkpoint;  restore(list, data) -> list
+ *   store(list) -> plain data for a checkpoint;  restore(list, data, least?) -> list
  */
 export function createSurvivorRules(cfg) {
   const B = cfg.box;
@@ -225,15 +225,17 @@ export function createSurvivorRules(cfg) {
   }
 
   /**
-   * A run starts again at a checkpoint with what was carried there: everybody is on their feet
-   * with at least liftHealth, and the dead are back.
+   * A run starts again at a checkpoint with what was carried there: everybody is on their feet,
+   * also who was on the ground when it was written, with at least `least` health
+   * (cfg.resumeHealth unless the caller says otherwise: the chapter's start gives all there is),
+   * and the dead are back. `downs`, which picks the next bar, is as it was stored.
    */
-  function restore(list, data) {
+  function restore(list, data, least = cfg.resumeHealth) {
     for (let i = 0; i < list.length; i++) {
       const s = list[i];
       const d = (data && (data.find((r) => r && r.id === s.id) || data[i])) || {};
       const health = Number.isFinite(d.health) ? d.health : s.maxHealth;
-      s.health = Math.min(s.maxHealth, Math.max(cfg.liftHealth, health));
+      s.health = Math.min(s.maxHealth, Math.max(least, health));
       s.downs = Number.isFinite(d.downs) ? Math.max(0, Math.floor(d.downs)) : 0;
       s.boxes = Number.isFinite(d.boxes) ? Math.min(s.carry, Math.max(0, Math.floor(d.boxes))) : 0;
       s.dead = false;

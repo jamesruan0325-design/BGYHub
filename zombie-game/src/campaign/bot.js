@@ -11,7 +11,9 @@
 //              and never uses medicine
 //   'thumbs'   a phone player with two thumbs: the shooter's habits, played through the touch
 //              controls and nothing else (src/campaign/bot/thumbs.js). Only on a page that has
-//              touch controls; on any other it does nothing at all
+//              touch controls; on any other it does nothing at all. A try that failed it takes
+//              up again itself, as a person does: two seconds on the failed screen, then a thumb
+//              on its first button (owner's decision D-22), for as long as debug.bot is on
 //
 // All work what the way is shut by: the chains of the shutters (standing still beside them), the
 // gate's control box (the use control, held), the hold at the gate, the last shutter. One that is
@@ -311,6 +313,12 @@ export function createBot(ctx, chapter, kind = () => 'shooter') {
     heal() { body.heal(); },
   };
   const thumbs = createThumbs(ctx, me);
+  // A try the phone player played has failed: its thumb presses the failed screen's first button.
+  // The other bots have no hand for a screen: whoever drives them starts the next try.
+  const playing = () => !!(ctx.debug && ctx.debug.bot) && body === thumbs && kind() === 'thumbs';
+  if (ctx.events && typeof ctx.events.on === 'function') {
+    ctx.events.on('campaign:end', (result) => { if (result && result.failed && playing()) thumbs.failed(playing); });
+  }
 
   const lists = {};
   for (const name of BOT_KINDS) lists[name] = HABITS.filter((h) => h.bots.includes(name));

@@ -29,7 +29,8 @@ import { CONFIG } from '../config.js';
 /** The words on the prompt of a chain, and why a chain refuses (keys of src/lang/campaign.js). */
 const VERB_OPEN = 'campaign.use.open';
 const VERB_CLOSE = 'campaign.use.close';
-const WHY_OUTSIDE = 'campaign.use.outside';
+const WHY_OUTSIDE = 'campaign.use.outside';       // somebody else is still on the road
+const WHY_DOORWAY = 'campaign.use.doorway';       // the one who pulls stands in the way of the shutter
 
 /**
  * @param {object} ctx   the shared context (events, player)
@@ -49,15 +50,27 @@ export function createDoors(ctx, host) {
   let closed = false;                 // the last shutter has come down: the chapter is finished
   let working = null;                 // id of the shutter whose chain is being worked
 
-  /** True when the whole body of every living survivor is inside the zone. */
-  function allInside(zone) {
+  /** True when the whole body of that survivor is inside the zone. */
+  function inside(zone, s) {
+    const r = s.radius || player.radius || 0;
+    const p = s.pos;
+    return !(p.x < zone.minX + r || p.x > zone.maxX - r || p.z < zone.minZ + r || p.z > zone.maxZ - r);
+  }
+
+  /**
+   * Why the last shutter cannot come down yet, as a key of the string table, or null when it can:
+   * every living survivor must be inside, the whole body. Somebody else out there is "outside"
+   * (owner's decision D-9: only then); the one at the chain not far enough in is told to step in.
+   */
+  function whyNot(zone) {
+    if (!zone) return WHY_OUTSIDE;
+    let doorway = false;
     for (const s of host.squad) {
-      if (s.alive === false) continue;
-      const r = s.radius || player.radius || 0;
-      const p = s.pos;
-      if (p.x < zone.minX + r || p.x > zone.maxX - r || p.z < zone.minZ + r || p.z > zone.maxZ - r) return false;
+      if (s.alive === false || inside(zone, s)) continue;
+      if (s.pos !== player.pos) return WHY_OUTSIDE;
+      doorway = true;
     }
-    return true;
+    return doorway ? WHY_DOORWAY : null;
   }
 
   function moved(door, more) {
@@ -102,7 +115,7 @@ export function createDoors(ctx, host) {
       } : {
         id, kind: 'chain', x: chain.x, z: chain.z, time: rules.chainTime, still: true, verb: VERB_CLOSE,
         on: () => mine() && door.step > 0 && !closed,
-        blocked: () => (zone && allInside(zone) ? null : WHY_OUTSIDE),
+        blocked: () => whyNot(zone),
         work: show,
         done() {
           working = null;

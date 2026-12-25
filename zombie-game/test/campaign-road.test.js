@@ -87,6 +87,24 @@ function stage(options = {}) {
   return { ctx, events, heard, names, of, player, games, campaign, start, step, run, ended, road: () => campaign.part('road') };
 }
 
+/**
+ * Runs `fn` with numbers of the director's two later rules changed, and puts them back after:
+ * `pass` (dread.pass) and `firstAfter` (tide.firstAfter). RULES_OFF is the director before them.
+ */
+const RULES_OFF = { pass: 0, firstAfter: { metres: 0, clock: 0 } };
+function withDirector(numbers, fn) {
+  const pass = D.dread.pass;
+  const first = { ...D.tide.firstAfter };
+  try {
+    if (numbers.pass !== undefined) D.dread.pass = numbers.pass;
+    if (numbers.firstAfter) Object.assign(D.tide.firstAfter, numbers.firstAfter);
+    return fn();
+  } finally {
+    D.dread.pass = pass;
+    Object.assign(D.tide.firstAfter, first);
+  }
+}
+
 /** The same for a body standing there: its middle or either edge, `half` metres to each side as seen from the eye. */
 function bodyInView(ctx, x, z, half) {
   const P = ctx.player.pos;
@@ -291,10 +309,14 @@ test('road: what the director orders is created standing on a place the eye cann
     created.push({ zombie, asleep: zombie.dormant, seen: bodyInView(s.ctx, zombie.pos.x, zombie.pos.z, zombie.radius), state: zombie.state, d: Math.hypot(zombie.pos.x - s.player.pos.x, zombie.pos.z - s.player.pos.z) });
   });
   // Stand on the county road, then on Old Street, and let the director work.
-  for (const [x, z, seconds] of [[0, -30, 90], [0, -100, 90], [14, -140, 90]]) {
-    s.player.pos.set(x, 0, z);
-    s.run(seconds);
-  }
+  // The director of this script is the one without the first tide's wait and without Dreads
+  // that pass: three stands of 90 s are to bring tides, and where their bodies land is the test.
+  withDirector(RULES_OFF, () => {
+    for (const [x, z, seconds] of [[0, -30, 90], [0, -100, 90], [14, -140, 90]]) {
+      s.player.pos.set(x, 0, z);
+      s.run(seconds);
+    }
+  });
   const ordered = created.filter((c) => !c.asleep);
   assert.ok(ordered.length >= 10, `${ordered.length} ordered zombies in 270 s`);
   assert.equal(s.of('campaign:spawn').length, ordered.length);
@@ -651,12 +673,13 @@ test('road: a zombie that hunts without moving, unseen, is taken out and one of 
  * control and a wait at the box until the gate may be passed, the last shutter's chain from
  * inside. Returns what the run sent and counted.
  */
-function walk(seed, { speed = 2.2, max = 420 } = {}) {
+function walk(seed, { speed = 2.2, max = 420, watch = null } = {}) {
   const random = Math.random;
   Math.random = mulberry32(seed + 1000);          // the horde's looks draw from here; seeded so that a walk repeats
   try {
     const s = stage({ seed, god: true });
     s.start();
+    if (watch) watch(s);                           // a test's own listeners, on before the first step
     const c = s.campaign.chapter;
     const dir = { x: 0, z: 0 };
     const log = [];
@@ -768,6 +791,77 @@ test('road: the same seed gives the same run, event for event; another seed give
   assert.deepEqual(b.snap.road, a.snap.road);
   const c = walk(6, { max: 200 });
   assert.notDeepEqual(c.log, a.log);
+});
+
+// ---- the first tide's wait, and the Dreads that pass (src/campaign/pacing.js) -----------------------------------
+
+/** A walk with numbers of the director's two rules changed for it (withDirector). */
+const walkWith = (seed, numbers, options) => withDirector(numbers, () => walk(seed, options));
+
+test('road: the first tide of a walk is warned after 45 m and 40 s of the chapter\'s clock, and the snapshot says where and when', () => {
+  const F = D.tide.firstAfter;
+  assert.deepEqual(F, { metres: 45, clock: 40 });
+  for (const seed of [1, 2, 3]) {
+    let warned = null;
+    const w = walkWith(seed, { pass: 0 }, {
+      max: 200,
+      watch: (s) => s.events.on('campaign:tide', (e) => { if (!warned) { const c = s.campaign.snapshot(); warned = { clock: c.clock, time: c.time, metres: e.metres }; } }),
+    });
+    const told = w.snap.road.director;
+    assert.ok(warned, `seed ${seed}: a tide in 200 s`);
+    // The walk is 2.2 m a second, so the 45 m are behind it long before the 40 s: the clock is what it waits for.
+    assert.ok(warned.metres >= F.metres && warned.clock >= F.clock - 1e-9, `seed ${seed}: warned at ${warned.metres.toFixed(1)} m with ${warned.clock.toFixed(2)} s on the clock`);
+    assert.ok(warned.time > warned.clock + 3, 'the clock is the chapter\'s, which the shutter started, not the seconds since the run was entered');
+    assert.ok(Math.abs(told.firstTide.clock - warned.clock) < 1e-9 && Math.abs(told.firstTide.metres - warned.metres) < 1e-9, JSON.stringify(told.firstTide));
+    assert.equal(told.breaks, 0);
+    assert.equal(told.passes, 0);
+    assert.equal(w.snap.road.tides[0].clock, told.firstTide.clock);
+  }
+  // With the wait switched off the same walks are warned sooner in at least one of three.
+  let sooner = 0;
+  for (const seed of [1, 2, 3]) {
+    const w = walkWith(seed, { pass: 0, firstAfter: { metres: 0, clock: 0 } }, { max: 200 });
+    if (w.snap.road.director.firstTide.clock < F.clock) sooner += 1;
+    assert.equal(w.snap.road.director.breaks, 0);
+  }
+  assert.ok(sooner >= 1, `${sooner} of three walks were warned before 40 s without the rule`);
+});
+
+test('road: a Dread that passes is told as the state\'s change with why "pass"; no tide is sent for it, and the snapshot counts it', () => {
+  // The chance at 1: the first Dread of a walk passes, the second is a tide, the third passes.
+  const w = walkWith(4, { pass: 1 }, { max: 240 });
+  const events = w.log.map((line) => { const m = /^([\d.]+) (campaign:\w+) (\{.*\}) p=/.exec(line); return { time: Number(m[1]), name: m[2], e: JSON.parse(m[3]) }; });
+  const state = events.filter((x) => x.name === 'campaign:state');
+  const passed = state.filter((x) => x.e.why === 'pass');
+  assert.ok(passed.length >= 1, `${passed.length} Dreads passed`);
+  assert.equal(w.snap.road.director.passes, passed.length);
+  for (const x of passed) assert.deepEqual([x.e.state, x.e.from], ['quiet', 'dread']);
+  // The first Dread's end: the state's change, and nothing a tide sends, until the next Dread.
+  const first = state.findIndex((x) => x.e.from === 'dread');
+  assert.equal(state[first].e.why, 'pass');
+  const until = state[first + 1].time;
+  const between = events.filter((x) => x.time >= state[first].time && x.time < until);
+  assert.deepEqual(between.filter((x) => x.name === 'campaign:tide'), []);
+  assert.deepEqual(between.filter((x) => x.name === 'campaign:spawn' && x.e.why === 'tide'), []);
+  assert.deepEqual(between.filter((x) => x.name === 'campaign:state').map((x) => x.e.state), ['quiet']);
+  // One warning for every tide of the walk, and a tide for every state 'tide'.
+  assert.equal(events.filter((x) => x.name === 'campaign:tide').length, w.snap.road.tides.length);
+  assert.equal(state.filter((x) => x.e.state === 'tide').length, w.snap.road.tides.length);
+  // Never twice running: between two Dreads that passed there is a tide.
+  const ends = state.filter((x) => x.e.from === 'dread' && (x.e.state === 'tide' || x.e.why === 'pass')).map((x) => x.e.why === 'pass');
+  for (let i = 1; i < ends.length; i++) assert.ok(!(ends[i] && ends[i - 1]), 'two Dreads passed running');
+  // The lamps dip for a warning and for nothing else (src/campaign/omens.js counts its warnings).
+  assert.equal(w.snap.omens.warnings, w.snap.road.tides.length);
+});
+
+test('road: with both rules off a walk draws from the run\'s stream what it drew before there were rules; with the chance on, more', () => {
+  const a = walkWith(5, RULES_OFF, { max: 200 });
+  const b = walkWith(5, RULES_OFF, { max: 200 });
+  assert.deepEqual(b.log, a.log);
+  assert.equal(b.draws, a.draws);
+  assert.deepEqual(a.snap.road.director.passes, 0);
+  const on = walkWith(5, { pass: 0.25, firstAfter: { metres: 0, clock: 0 } }, { max: 200 });
+  assert.notEqual(on.draws, a.draws, 'the question whether a Dread passes is one draw');
 });
 
 // ---- the wave game ---------------------------------------------------------------------------------------------

@@ -5,7 +5,9 @@
 // The stored form:
 //
 //   { v: 1,
-//     chapters: { [chapterId]: { done, lamps, time } },     what was finished, and how well
+//     chapters: { [chapterId]: { done, lamps, time, best } },   what was finished, and how well:
+//                               `time` is the time of the best result (more lamps; with as many,
+//                               the shorter time), `best` the least clock of any finished run
 //     checkpoint: null | {
 //       chapter, id,            the chapter and the checkpoint of it that was reached
 //       time,                   seconds of the run so far
@@ -15,12 +17,19 @@
 //                               reserve is null for a gun whose reserve is endless
 //       taken,                  indices of the item spots that were emptied
 //       doors,                  {[doorId]: step}
-//       tally,                  {downs, retries}: what the result counts (owner's decision B-7):
-//                               times the player went down on the way here, and how often the
-//                               chapter failed and was taken up again from a checkpoint
+//       tally,                  {downs, retries, downsAll}: what the result counts (owner's
+//                               decisions B-7 and D-10): times the player went down on the way
+//                               here, how often the chapter failed and was taken up again from a
+//                               checkpoint, and times the player went down in every try since the
+//                               chapter was begun, the lost ones included
 //     },
 //     taught: [ids]             the coach lines that were shown, once per save
 //   }
+//
+// The version stays 1: a preview of the game is in players' hands, and a save it wrote must load.
+// What was added since (`best` of a chapter, `downsAll` of a tally) is read with a default where
+// an older save lacks it: the best time is the time it kept, and every try's times down are at
+// least those of the line of play that reached the checkpoint.
 //
 // Whatever is read is checked before it is believed: storage is the player's to edit, another
 // build may have written it, and a phone may cut a write short. A value that is not this form
@@ -89,11 +98,15 @@ export function validateCheckpoint(c) {
     doors[id] = c.doors[id];
   }
   // The tally came with the rules of a run; a checkpoint written without one counts from nothing.
-  const tally = { downs: 0, retries: 0 };
+  const tally = { downs: 0, retries: 0, downsAll: 0 };
   if (c.tally !== undefined) {
     if (!isObject(c.tally) || !isCount(c.tally.downs) || !isCount(c.tally.retries)) return null;
     tally.downs = c.tally.downs;
     tally.retries = c.tally.retries;
+    // Every try's times down are never fewer than this line's own; a tally written before they
+    // were counted has just those.
+    if (c.tally.downsAll !== undefined && !isCount(c.tally.downsAll)) return null;
+    tally.downsAll = Math.max(tally.downs, c.tally.downsAll || 0);
   }
   return { chapter: c.chapter, id: c.id, time: c.time, draws, survivors, weapons, taken: c.taken.slice(), doors, tally };
 }
@@ -109,10 +122,14 @@ export function validateSave(value) {
     for (const id of Object.keys(value.chapters)) {
       const ch = value.chapters[id];
       if (!isId(id) || !isObject(ch) || Object.keys(save.chapters).length >= 64) continue;
+      const done = ch.done === true;
+      const time = isSeconds(ch.time) ? ch.time : null;
       save.chapters[id] = {
-        done: ch.done === true,
+        done,
         lamps: isCount(ch.lamps) ? Math.min(4, ch.lamps) : 0,
-        time: isSeconds(ch.time) ? ch.time : null,
+        time,
+        // A save written before the best time was kept: the time it holds is the best it knows.
+        best: isSeconds(ch.best) ? ch.best : done ? time : null,
       };
     }
   }
@@ -158,12 +175,16 @@ export function readCheckpoint() {
 
 /**
  * The run that started at the stored checkpoint has failed: one more retry on its tally.
- * Returns the save as written, or null when there is no checkpoint of that chapter.
+ * `downsAll`, when given, is how often the player has gone down in every try of the chapter up
+ * to this failure: the stored count grows to it, so that the times down of a lost try are not
+ * lost with it. Returns the save as written, or null when there is no checkpoint of that chapter.
  */
-export function countRetry(chapter) {
+export function countRetry(chapter, downsAll) {
   const save = readSave();
   if (!save || !save.checkpoint || save.checkpoint.chapter !== chapter) return null;
-  save.checkpoint.tally.retries += 1;
+  const tally = save.checkpoint.tally;
+  tally.retries += 1;
+  if (isCount(downsAll) && downsAll > tally.downsAll) tally.downsAll = downsAll;
   return saveJSON(SAVE_NAME, save) ? save : null;
 }
 
@@ -175,16 +196,31 @@ export function clearCheckpoint() {
   return saveJSON(SAVE_NAME, save);
 }
 
-/** A chapter was finished: its best result is kept (more lamps; with as many lamps, the shorter time). */
+/**
+ * A chapter was finished: its best result is kept (more lamps; with as many lamps, the shorter
+ * time), and beside it `best`, the least clock of any finished run, whatever its lamps.
+ */
 export function finishChapter(chapter, result) {
   return amend((save) => {
     const old = save.chapters[chapter];
+    const was = old && old.done ? old : null;
     const lamps = isCount(result && result.lamps) ? Math.min(4, result.lamps) : 0;
     const time = isSeconds(result && result.time) ? result.time : null;
-    const better = !old || !old.done || lamps > old.lamps || (lamps === old.lamps && time !== null && (old.time === null || time < old.time));
-    if (better) save.chapters[chapter] = { done: true, lamps, time };
+    const better = !was || lamps > was.lamps || (lamps === was.lamps && time !== null && (was.time === null || time < was.time));
+    const least = was && was.best !== null && (time === null || was.best <= time) ? was.best : time;
+    save.chapters[chapter] = better ? { done: true, lamps, time, best: least } : { ...was, best: least };
     if (save.checkpoint && save.checkpoint.chapter === chapter) save.checkpoint = null;
   });
+}
+
+/**
+ * What the save holds of a chapter, for a screen: null when nothing, else {done, best}: whether
+ * it was ever finished, and the least clock of a finished run in seconds (null when none).
+ */
+export function chapterRecord(chapter) {
+  const save = readSave();
+  const ch = save ? save.chapters[chapter] : null;
+  return ch ? { done: ch.done, best: ch.best } : null;
 }
 
 /** A coach line was shown. Returns true when it was new, so the caller shows each line once per save. */

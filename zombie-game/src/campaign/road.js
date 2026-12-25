@@ -23,7 +23,8 @@
 //
 // What leaves this part for the HUD, the sound and the tools (src/events.js): 'campaign:state',
 // 'campaign:tide', 'campaign:spawn', 'campaign:stander', 'campaign:wake', 'campaign:cull',
-// 'campaign:item'; and snapshot(), which campaign.snapshot() carries as `road`.
+// 'campaign:item'; and snapshot(), which campaign.snapshot() carries as `road` (its `director`
+// holds what the tools count of the first tide and of the Dreads that pass).
 //
 // The run's random draws all come from the page's one stream (ctx.rng), through the director and
 // the spawn picks, so a run with a seeded stream repeats. The director's own draw (which gun,
@@ -383,6 +384,7 @@ export function createRoad(ctx, host) {
     const orders = pacing.update(dt, {
       survivors,
       metres: run.metres,
+      clock: run.clock,
       zone: zones[run.zone] || null,
       awake: awakeNow.awake,
       alive: awakeNow.alive,
@@ -432,6 +434,11 @@ export function createRoad(ctx, host) {
       types: { ...stats.types }, woke: { ...stats.woke }, removed: { ...stats.removed }, states: { ...stats.states },
       picks: spawns ? { ...spawns.stats } : null,
       tides: p.tides,
+      // The two rules beside the states (src/campaign/pacing.js): Dreads that passed without a
+      // tide, where and when the first tide was warned, whether the dwell rule let it come
+      // before the first steps were done, and whether this run's first tide is one that waits
+      // (a run from a checkpoint beyond the start is not held).
+      director: { passes: p.passes, firstTide: p.firstTide, breaks: p.breaks, held: p.held },
     };
   }
 
