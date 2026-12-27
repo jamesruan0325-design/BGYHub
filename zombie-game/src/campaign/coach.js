@@ -1,6 +1,6 @@
 // A part of a campaign run (src/campaign/index.js): the coach lines (owner's decision B-21). Seven
-// sentences tell a first run what the play screen cannot show by itself, each at its first
-// occasion and once for a save:
+// sentences tell a first run what the play screen cannot show by itself, and three more a run
+// with companions (owner's decision I-5), each at its first occasion and once for a save:
 //
 //   take      a thing to take lies within 6 m, and       "Anything that glows: walk into it to take it"
 //             nothing has been taken yet
@@ -12,6 +12,19 @@
 //   gate      the gate's control box is in view,        "Once started it cannot be stopped: hold for 60 s"
 //             the gate not started
 //   speaker   the loudspeaker played a notice           "The loudspeaker calls them. Shoot it and you hold out 15 s less"
+//
+// With companions (a run of one has none of these occasions, and is told the seven as before):
+//
+//   lift      a companion lies on the ground within      "A companion is down. Stand still beside them, or hold E"
+//             `lift` metres of path, the player on
+//             their feet
+//   down      the player is on the ground and a          "You are down. The pistol still fires. A companion will come"
+//             companion stands who can come
+//   rejoin    a companion has died and a checkpoint      "Shitou is out for now. They rejoin at the next checkpoint"
+//             lies ahead
+//
+// And `box` reads otherwise there (src/hud.js chooses the words by the run: the line's id and its
+// fact are the same): a box can be given, and it is not what gets the player up.
 //
 // ('gate' was 'box-at-gate' in the preview: a save that holds the old id as taught has the new one.)
 // The words are in src/lang/campaign.js ('campaign.coach.…'); src/hud.js shows the line this part
@@ -41,6 +54,18 @@
 //     sentence came needs no sentence for it, and it is kept as taught without being said. (The
 //     first room's things are taken in the first seconds by most; said minutes later at the next
 //     thing on the road, the sentence told a player what they had done three times already.)
+//     `lift` is the same: whoever has lifted a companion needs no sentence for it.
+//   - `down` is the one line that is read on the ground (GROUND_LINES). It comes up while the
+//     player lies there, fight or no fight: the fight is what put them there, and the line says
+//     the one thing they can do in it. It still waits for whatever else is being told. The foot
+//     of the screen is the down view's then (and on a phone the thumbs'), so the line stands in
+//     the notice lane (the snapshot says `lane`), and its seconds run whatever else is up.
+//   - `rejoin` promises a return: it is said only while a checkpoint lies ahead, where the dead
+//     come back (src/campaign/squadlife.js). After the last one nothing is promised.
+//   - The companions' three lines speak of a moment and go when it is over (`over`), once they have
+//     stood `least` seconds: `lift` when nobody who fell lies on the ground any more, `down` when the
+//     player is on their feet, `rejoin` when the one it names is back. The others are rules of the
+//     road and stay their `show` seconds.
 //
 // What leaves this part (src/events.js): 'campaign:coach' when a line comes up; snapshot(), which
 // campaign.snapshot() carries as `coach`.
@@ -48,8 +73,17 @@ import { CONFIG } from '../config.js';
 import { markTaught, wasTaught } from './save.js';
 import { createBodySight } from './sight.js';
 
-/** The lines, in the order they are tried when several wait. */
-export const COACH_LINES = ['take', 'box', 'cap', 'sleeper', 'saved', 'gate', 'speaker'];
+/**
+ * The lines, in the order they are tried when several wait: what has just happened to somebody
+ * first (a companion's bar is running), then what lies about on the road.
+ */
+export const COACH_LINES = ['lift', 'down', 'rejoin', 'take', 'box', 'cap', 'sleeper', 'saved', 'gate', 'speaker'];
+
+/** The lines of a run with companions: a run of one has no occasion for them. */
+export const SQUAD_LINES = ['lift', 'down', 'rejoin'];
+
+/** The lines that are read on the ground: they come up while the player is down, and stand in the notice lane. */
+export const GROUND_LINES = ['down'];
 
 /** Ids the preview gave to a line that has another now: a save that was taught the old one has the new one. */
 export const COACH_WAS = { gate: 'box-at-gate' };
@@ -168,6 +202,50 @@ export const noticeHeard = (notice, speakerAlive) => !!notice && speakerAlive ==
  */
 export const speakerPointed = (hold, alive, metres, within) => hold === true && alive === true && metres <= within;
 
+/**
+ * `lift`: one of the companions who went down ('campaign:squad:down' named them: `fell(id)`) lies
+ * on the ground, alive, no more than `within` metres from the player, who is on their feet.
+ * `squad`: the survivors' bodies, the player first ({id, alive, downed, pos}); `metres(x, z)`: the
+ * way from the player to a place, in metres of path where a way is known (null or Infinity
+ * where none is: nobody is told to walk to somebody they cannot reach).
+ * @returns {string} the id of the nearest such companion, or ''
+ */
+export function mateToLift(squad, fell, within, metres) {
+  const me = squad[0];
+  if (!me || me.alive === false || me.downed) return '';
+  let who = '';
+  let least = within;
+  for (let i = 1; i < squad.length; i++) {
+    const b = squad[i];
+    if (b.alive === false || !b.downed || !fell(b.id)) continue;
+    const d = metres(b.pos.x, b.pos.z);
+    if (typeof d === 'number' && d <= least) { least = d; who = b.id; }
+  }
+  return who;
+}
+
+/**
+ * `down`: the player lies on the ground, alive, and a companion is on their feet: somebody can
+ * come. (With nobody standing the down view says so, and the box in the pack is the way up.)
+ */
+export function downWithHelp(squad) {
+  const me = squad[0];
+  if (!me || me.alive === false || !me.downed) return false;
+  for (let i = 1; i < squad.length; i++) if (squad[i].alive !== false && !squad[i].downed) return true;
+  return false;
+}
+
+/**
+ * `rejoin`: the first of the companions who died ('campaign:squad:dead' named them: `died(id)`)
+ * and are dead still, while a checkpoint lies ahead (`ahead`: how many do): there the dead come
+ * back. '' when nobody is, or when no checkpoint is left to come back at.
+ */
+export function mateToRejoin(squad, died, ahead) {
+  if (!(ahead > 0)) return '';
+  for (let i = 1; i < squad.length; i++) if (squad[i].alive === false && died(squad[i].id)) return squad[i].id;
+  return '';
+}
+
 /** Is a fight on at arm's length: an infected that is awake within `within` metres of (x, z)? */
 export function fightNear(x, z, zombies, within) {
   for (let i = 0; i < zombies.length; i++) {
@@ -181,13 +259,17 @@ export function fightNear(x, z, zombies, within) {
  * The turn-taking of the lines, without a game around it: which line waits, which is up, which
  * was dropped. `C` is CONFIG.campaign.coach ({show, gap, drop}); `taught(id)` says whether a line
  * was told before, `teach(id)` is called when one comes up.
- *   step(dt, there, free, still, covered)
+ *   step(dt, there, free, still, covered, over)
  *                                  one step. there[id]: the line's occasion is there now;
  *                                  free: a line may come up now (no fight, not down, nothing
- *                                  else being told); still(id): the line is still true to say;
+ *                                  else being told), or free(id) where the lines differ in
+ *                                  that (one is read on the ground); still(id): the line is
+ *                                  still true to say;
  *                                  covered: the line that is up cannot be seen (something else
  *                                  is being told, or the player is on the ground and reads the
- *                                  down view): its seconds are not spent. Returns the id of
+ *                                  down view): its seconds are not spent; over(id), where given:
+ *                                  the moment the line that is up speaks of has passed: it goes, once it
+ *                                  has been up C.least seconds. Returns the id of
  *                                  a line that came up in this step, or null.
  */
 export function createCoachTurns(C, taught, teach) {
@@ -210,10 +292,10 @@ export function createCoachTurns(C, taught, teach) {
   /** A line that still has something to tell in this run. */
   const open = (id) => !told.has(id) && !taught(id);
 
-  function step(dt, there, free, still, covered) {
+  function step(dt, there, free, still, covered, over) {
     if (up) {
       if (!covered) left -= dt;
-      if (left <= 0) { up = null; left = 0; rest = C.gap; }
+      if (left <= 0 || (over && left <= C.show - C.least && over(up))) { up = null; left = 0; rest = C.gap; }
     } else if (rest > 0) {
       rest -= dt;
     }
@@ -226,8 +308,9 @@ export function createCoachTurns(C, taught, teach) {
       }
     }
     if (up || rest > 0 || !free) return null;
+    const may = typeof free === 'function' ? free : null;
     for (const id of COACH_LINES) {
-      if (!waiting.has(id) || !still(id)) continue;
+      if (!waiting.has(id) || (may && !may(id)) || !still(id)) continue;
       waiting.delete(id);
       told.add(id);
       up = id;
@@ -271,6 +354,10 @@ export function createCoach(ctx, host) {
   let saved = false;              // a checkpoint beyond the start was stored since the last step
   let floor = 0;                  // the least health a start at the stored checkpoint gives, as that checkpoint's part said it
   let sleeperAt = -1;             // metres to the sleeper the screen shows (sleeperShown), -1 while it shows none
+  const fell = new Set();         // companions who went down in this run ('campaign:squad:down')
+  const died = new Set();         // companions who died in this run ('campaign:squad:dead')
+  let lifted = false;             // the player has lifted a companion since the last step: lifting is learned by doing
+  let gone = '';                  // the companion the line about a death names (the one it was said of, once it is up)
   const eye = { x: 0, y: 0, z: 0, yaw: 0, pitch: 0 };
   const view = { tanX: 0, tanY: 0 };
   const there = {};
@@ -284,6 +371,7 @@ export function createCoach(ctx, host) {
 
   const turns = createCoachTurns(C, (id) => known.has(id), (id) => {
     keep(id);
+    if (id === 'rejoin') gone = there.rejoin;
     // The sleeper's line says how far the figure it was said of stood: the harness counts it.
     if (id === 'sleeper') events.emit('campaign:coach', { id, args: argsOf(id), metres: Math.round(sleeperAt * 10) / 10 });
     else events.emit('campaign:coach', { id, args: argsOf(id) });
@@ -300,8 +388,12 @@ export function createCoach(ctx, host) {
     return kept && kept.floor > 0 ? Math.round(kept.floor) : 0;
   }
 
-  /** What a line's sentence is filled with: the cap, the floor, the seconds of the hold, the seconds a shot saves. */
+  /**
+   * What a line's sentence is filled with: the cap, the floor, the seconds of the hold, the seconds a shot
+   * saves; for the line about a death, who died (`who`: the HUD has their name).
+   */
   function argsOf(id) {
+    if (id === 'rejoin') return { who: gone };
     if (id === 'cap') return { n: player.regenCap };
     if (id === 'saved') return { n: floor };
     if (id === 'gate') return { n: gate ? gate.seconds : 0 };
@@ -341,8 +433,16 @@ export function createCoach(ctx, host) {
     saved = false;
     floor = 0;
     sleeperAt = -1;
+    fell.clear();
+    died.clear();
+    lifted = false;
+    gone = '';
   }
 
+  // The companions' facts (src/events.js). In a run of one nobody sends them.
+  events.on('campaign:squad:down', (e) => { if (host.playing && e && e.who) fell.add(e.who); });
+  events.on('campaign:squad:dead', (e) => { if (host.playing && e && e.who) died.add(e.who); });
+  events.on('campaign:squad:lift', (e) => { if (host.playing && e && e.phase === 'done' && e.by === 'you') lifted = true; });
   events.on('campaign:take', (e) => { if (host.playing) { tookAny = true; if (boxTaken(e)) took = true; } });
   events.on('campaign:notice', () => { if (host.playing) noticed = true; });
   events.on('campaign:checkpoint', (e) => { if (host.playing && checkpointSaved(e)) { saved = true; floor = floorOf(); } });
@@ -374,6 +474,20 @@ export function createCoach(ctx, host) {
     const snap = g && g.snapshot ? g.snapshot() : null;
     return snap ? snap.state : null;
   };
+  /** The way from the player to a place, in metres of path (the player's own field), or the straight line where there is no field. */
+  const walkTo = (x, z) => {
+    const nav = ctx.nav;
+    if (nav && typeof nav.distanceTo === 'function') return nav.distanceTo(x, z);
+    return Math.hypot(x - player.pos.x, z - player.pos.z);
+  };
+  /** How many checkpoints lie ahead of the run (src/campaign/checkpoint.js). */
+  const checkpointsAhead = () => {
+    const c = host.part('checkpoint');
+    const snap = c && c.snapshot ? c.snapshot() : null;
+    return snap && snap.ahead ? snap.ahead.length : 0;
+  };
+  const hasFallen = (id) => fell.has(id);
+  const hasDied = (id) => died.has(id);
 
   /** Is the line still true to say where the player stands now? */
   function still(id) {
@@ -385,6 +499,18 @@ export function createCoach(ctx, host) {
     if (id === 'saved') return floor > 0;
     if (id === 'gate') return gateState() === 'idle';
     if (id === 'speaker') return speakerShown();
+    if (id === 'lift') return there.lift !== '';
+    if (id === 'down') return there.down === true;
+    if (id === 'rejoin') return there.rejoin !== '';
+    return false;
+  }
+
+  /** The moment line `id` speaks of has passed (asked of the line that is up; only the companions' lines have one). */
+  function over(id) {
+    const squad = host.squad;
+    if (id === 'lift') return !squad.some((b, i) => i > 0 && b.alive !== false && b.downed);
+    if (id === 'down') return !squad[0].downed;
+    if (id === 'rejoin') return !squad.some((b, i) => i > 0 && b.alive === false && b.id === gone);
     return false;
   }
 
@@ -414,19 +540,33 @@ export function createCoach(ctx, host) {
     there.saved = saved;
     there.gate = turns.open('gate') && !!gate && gateBoxInView(eye, gateState(), gate.at, C.gateBox, halfView(), sees);
     there.speaker = noticeHeard(noticed, speakerAlive());
+    // The companions' lines: a run of one has nobody, and looks for nothing.
+    const squad = host.squad;
+    const four = !!squad && squad.length > 1;
+    // Lifted before it was told: learned by doing, as `take` is.
+    if (lifted && turns.open('lift')) keep('lift');
+    there.lift = four && turns.open('lift') ? mateToLift(squad, hasFallen, C.lift, walkTo) : '';
+    there.down = four && turns.open('down') && downWithHelp(squad);
+    there.rejoin = four && turns.open('rejoin') && died.size > 0 ? mateToRejoin(squad, hasDied, checkpointsAhead()) : '';
     took = false;
     noticed = false;
     saved = false;
+    lifted = false;
     const busy = telling();
-    const free = player.alive && !down && !fightNear(eye.x, eye.z, zombies, C.fight) && !busy;
+    const onFeet = player.alive && !down && !fightNear(eye.x, eye.z, zombies, C.fight) && !busy;
+    const onGround = player.alive && down && !busy;
     // On the ground the down view is what is read: a line that is up stands covered, as under a toast.
-    turns.step(dt, there, free, still, busy || down);
+    // The line that is read there stands in the notice lane, and nothing covers it.
+    const read = turns.up !== null && GROUND_LINES.includes(turns.up);
+    turns.step(dt, there, (id) => (GROUND_LINES.includes(id) ? onGround : onFeet), still, read ? false : busy || down, over);
   }
 
   function snapshot() {
     const up = turns.up;
     return {
       line: up, args: up ? argsOf(up) : null, left: turns.left,
+      // The line that is up is read in the notice lane (src/hud.js), not at the foot of the screen.
+      lane: up !== null && GROUND_LINES.includes(up),
       waiting: turns.waiting, told: turns.told, dropped: turns.dropped,
       taught: COACH_LINES.filter((id) => known.has(id)),
     };

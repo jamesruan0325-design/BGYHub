@@ -29,6 +29,9 @@
 import { CONFIG } from '../config.js';
 import { lerp, mulberry32 } from '../mathutil.js';
 
+/** The catalogue's sound of each of the companions' guns (CONFIG.campaign.squad.guns). */
+export const GUN_SOUNDS = { smg: 'squadSmg', rifle: 'squadRifle', shotgun: 'squadShotgun' };
+
 /**
  * @param {object} ctx   the shared context (events, player, audio once main.js has made it)
  * @param {object} host  the frame of the run; the parts 'road' and 'survivor' are read
@@ -36,7 +39,10 @@ import { lerp, mulberry32 } from '../mathutil.js';
  *   cues, peak, played, dropped, heart, held}: the sound system has the mode's sound open; the
  *   bed asked for; cues sounding now and the most at once in this run; cues played and left
  *   out; the part beats the heart; which held cues run ('work', 'motor', 'notice', 'hands',
- *   'warning')
+ *   'warning'); guns {now, peak, played, dropped, own, live}: the voices the companions' guns
+ *   hold now and the most they held in this run, their rounds played and left out, the most
+ *   voices companions and cues held together, and the most one-shot voices of the whole pool
+ *   that sounded at once in this run
  */
 export function createSound(ctx, host) {
   const S = CONFIG.campaign.sound;
@@ -60,7 +66,7 @@ export function createSound(ctx, host) {
   let down = false;
   let beatIn = 0;
   let creakIn = 0;
-  let base = { peakCues: 0, played: 0, dropped: 0 };      // the sound system's counters when this run began
+  let base = { peakCues: 0, played: 0, dropped: 0, guns: 0, gunsDropped: 0 };      // the sound system's counters when this run began
 
   const hear = (name, fn) => offs.push(events.on(name, (payload) => { if (on) fn(payload || {}); }));
   const cue = (id, params, pos) => (road ? road.cue(id, params || null, pos || null, 0) : null);
@@ -215,6 +221,20 @@ export function createSound(ctx, host) {
     cue('wakeStart', { type: p.type, pitch: 0.94 + 0.12 * random() }, { x: p.x, y: S.wakeY, z: p.z });
   }
 
+  // A companion's gun (src/campaign/squadguns.js): every round it fires is told as the round's
+  // streak, 'weapon:trace' with source 'squad', which names the gun, whose it is and the muzzle.
+  // The sound is the gun's own, from that place; the sound system keeps the companions quieter
+  // than the player's gun and to two voices each (audio.road.gun). A reload is one click.
+  function onRound(p) {
+    if (!p || p.source !== 'squad' || !road || !road.gun) return;
+    const id = GUN_SOUNDS[p.weaponId];
+    if (id) road.gun(p.index, id, p.from);
+  }
+
+  function onReload(p) {
+    if (road && road.gun) road.gun(p.index, 'squadReload', p);
+  }
+
   // ---- the part ------------------------------------------------------------------------------------
 
   function close() {
@@ -240,8 +260,11 @@ export function createSound(ctx, host) {
     road = ctx.audio && ctx.audio.road ? ctx.audio.road : null;
     if (road) {
       road.open();
-      base = { peakCues: road.stats.peakCues, played: road.stats.played, dropped: road.stats.dropped };
+      base = { peakCues: road.stats.peakCues, played: road.stats.played, dropped: road.stats.dropped, guns: road.stats.gunsPlayed || 0, gunsDropped: road.stats.gunsDropped || 0 };
       road.stats.peakCues = 0;
+      road.stats.peakGuns = 0;
+      road.stats.peakOwn = 0;
+      road.stats.peakLive = 0;
     }
     hear('campaign:tide', onTide);
     hear('campaign:ring', onRing);
@@ -258,6 +281,8 @@ export function createSound(ctx, host) {
     hear('campaign:checkpoint', onCheckpoint);
     hear('campaign:take', onTake);
     hear('campaign:wake', onWake);
+    hear('weapon:trace', onRound);
+    hear('campaign:squad:reload', onReload);
     hear('game:pause', onPause);
     hear('game:resume', onResume);
     setBed(director && !director.resting ? director.state : 'room', S.roomIn);
@@ -316,6 +341,11 @@ export function createSound(ctx, host) {
       cues: road ? road.count() : 0, peak: stats ? stats.peakCues : 0,
       played: stats ? stats.played - base.played : 0, dropped: stats ? stats.dropped - base.dropped : 0,
       heart: down, held: SLOTS.filter((slot) => held[slot]),
+      guns: {
+        now: road && road.guns ? road.guns() : 0, peak: stats ? stats.peakGuns || 0 : 0,
+        played: stats ? (stats.gunsPlayed || 0) - base.guns : 0, dropped: stats ? (stats.gunsDropped || 0) - base.gunsDropped : 0,
+        own: stats ? stats.peakOwn || 0 : 0, live: stats ? stats.peakLive || 0 : 0,
+      },
     };
   }
 

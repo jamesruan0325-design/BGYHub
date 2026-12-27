@@ -61,12 +61,16 @@ import { createPacing, gateHold, gaugeThreat, strainWeight, STATES } from '../sr
 // easy side, with fewer infected at once in the one place where first tries are lost). C names
 // the design's count on its own, so that the scripts of the hold count by it whatever the game
 // has, and a test of its own holds the game's.
+// The squad's numbers were moved too, when the road was sized for four: C has the design's again
+// (a tide of 18 + 8p in pulses of 6, the gate's 10 rising to 16), and neither of the two numbers a
+// squad may have of its own (runners and mercy of its tides): in C the shared ones hold for four as
+// for one, and the test of the two sets them itself.
 const SHIPPED = CONFIG.campaign;
 const START_VALUES = {
-  tide: { solo: { base: 7, perProgress: 5 }, runners: 0.2, firstAfter: { metres: 0, clock: 0 } },
+  tide: { solo: { base: 7, perProgress: 5 }, squad: { base: 18, perProgress: 8, pulse: 6 }, runners: 0.2, firstAfter: { metres: 0, clock: 0 } },
   lull: { notWhile: { count: 4 } },
   dread: { pass: 0 },
-  gate: { solo: { awake: [5, 8] } },
+  gate: { solo: { awake: [5, 8] }, squad: { awake: [10, 16], refill: 4, notice: 3, runners: 0.35 } },
 };
 function withStartValues(cfg) {
   const c = structuredClone(cfg);
@@ -74,6 +78,8 @@ function withStartValues(cfg) {
   c.director.tide.solo.base = START_VALUES.tide.solo.base;
   c.director.tide.solo.perProgress = START_VALUES.tide.solo.perProgress;
   c.director.tide.runners = START_VALUES.tide.runners;
+  c.director.tide.squad = { ...START_VALUES.tide.squad };
+  c.events.gate.squad = structuredClone(START_VALUES.gate.squad);
   c.director.lull.notWhile.count = START_VALUES.lull.notWhile.count;
   c.director.tide.firstAfter = { ...START_VALUES.tide.firstAfter };
   c.director.dread.pass = START_VALUES.dread.pass;
@@ -158,7 +164,7 @@ test('the five states, and the director\'s numbers as the game ships them: desig
   assert.deepEqual(S.tide.solo, { base: 10, perProgress: 7, pulse: 4 });
   assert.equal(S.tide.runners, 0.45);
   assert.deepEqual(S.lull.notWhile, { count: 0, within: 14 });
-  assert.deepEqual(S.tide.squad, { base: 18, perProgress: 8, pulse: 6 });
+  assert.deepEqual(S.tide.squad, { base: 18, perProgress: 8, pulse: 10, runners: 0.9, mercy: 101 });
   assert.deepEqual([S.tide.pulseEvery, S.tide.tightLess, S.tide.maxTime, S.tide.endAwake, S.tide.mercy, S.tide.mercyFor, S.tide.warn], [2.5, 2, 45, 4, 85, 3, 3]);
   assert.deepEqual([S.lull.length, S.lull.afterDown, S.lull.endAwake], [[10, 18], [20, 28], 3]);
   assert.deepEqual(S.hold, { refillEvery: 4, mercy: 85, mercyFor: 3, mercyOff: 6, mercyMax: 2 });
@@ -168,7 +174,9 @@ test('the five states, and the director\'s numbers as the game ships them: desig
   // Its refill, its notices and its own share of runners (owner's decision D-20) are at their
   // start values, and so is everything of the director.
   assert.deepEqual(SHIPPED.events.gate.solo, { awake: [5, 8], refill: 3, notice: 2, runners: 0.35 });
-  assert.deepEqual(SHIPPED.events.gate.squad, { awake: [10, 16], refill: 4, notice: 3, runners: 0.35 });
+  assert.deepEqual(SHIPPED.events.gate.squad, { awake: [14, 12], refill: 4, notice: 3, runners: 0.5 });
+  // Tuned together with the two rows for a squad above: what a companion's round takes.
+  assert.equal(SHIPPED.squad.damageMul, 0.72);
   // The transitions below run with the start values and with the two later rules off, and
   // nothing else differs between the two sets.
   assert.deepEqual([D.tide.solo, D.tide.runners, D.lull.notWhile], [{ base: 7, perProgress: 5, pulse: 4 }, 0.2, { count: 4, within: 14 }]);
@@ -184,6 +192,8 @@ test('the five states, and the director\'s numbers as the game ships them: desig
   back.director.tide.firstAfter = { ...S.tide.firstAfter };
   back.director.dread.pass = S.dread.pass;
   back.events.gate.solo.awake = [...SHIPPED.events.gate.solo.awake];
+  back.director.tide.squad = { ...S.tide.squad };
+  back.events.gate.squad = structuredClone(SHIPPED.events.gate.squad);
   assert.deepEqual(back, SHIPPED);
 });
 
@@ -1075,6 +1085,41 @@ test('who is in a tide: from p 0.35 one lobber (squad two), from p 0.5 one burst
     runners += out.filter((o) => o.type === 'runner').length;
   }
   assert.ok(Math.abs(runners / rest - 0.2) < 0.02, `runners ${runners / rest}`);
+});
+
+test('two numbers a squad may have of its own: how many of its tides run and the strain that ends one; the shared ones hold where it has none, and always for one alone', () => {
+  const own = structuredClone(C);
+  own.director.tide.squad.runners = 0.7;
+  own.director.tide.squad.mercy = 101;
+  // The runners of the tides, over 200 seeds.
+  const share = (cfg, solo) => {
+    let all = 0; let runners = 0;
+    for (let seed = 1; seed <= 200; seed++) {
+      const pacing = createPacing(cfg, mulberry32(seed));
+      pacing.reset({ level, metres: 0.2 * level.length, shelter: false, solo });
+      const log = [];
+      run(pacing, 130, calm({ metres: 0.2 * level.length, awake: 9 }), log);
+      const tide = spawns(log).filter((o) => o.why === 'tide');
+      all += tide.length; runners += tide.filter((o) => o.type === 'runner').length;
+    }
+    return runners / all;
+  };
+  assert.ok(Math.abs(share(own, false) - 0.7) < 0.03, 'a squad: its own share');
+  assert.ok(Math.abs(share(C, false) - 0.2) < 0.03, 'a squad with none of its own: the shared share');
+  assert.ok(Math.abs(share(own, true) - 0.2) < 0.03, 'one alone never reads it');
+  // Mercy: strain 90 and more, held for 6 s (nobody has more than 100).
+  const mercy = (cfg, solo) => {
+    const pacing = make(0.5, { solo }, cfg);
+    const log = intoTide(pacing, calm({ zone: TIGHT }));
+    run(pacing, 3.2, calm({ zone: TIGHT, awake: 9 }), log);
+    run(pacing, 6, calm({ zone: TIGHT, awake: 9, survivors: [me({ health: 5, near: 2 })] }), log);
+    return pacing.tides[0].end;
+  };
+  assert.equal(mercy(own, false), null, 'at 101 a squad\'s tide is never let go');
+  assert.equal(mercy(C, false), 'mercy');
+  assert.equal(mercy(own, true), 'mercy');
+  own.director.tide.squad.mercy = 85;
+  assert.equal(mercy(own, false), 'mercy');
 });
 
 test('the same totals on every preset: the director knows no preset, and no preset\'s own limit cuts a tide', () => {

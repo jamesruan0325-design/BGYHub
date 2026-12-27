@@ -1,0 +1,458 @@
+// A part of a campaign run (src/campaign/index.js): what the companions say (design 4.5, owner's
+// decision H-7). Twenty occasions with a line each, as text in the notice lane with a two-note
+// blip before it; no voice is recorded or made. One occasion has two wordings (owner's decision
+// I-5): a medicine box handed to the player is 'give' while the giver has another and 'giveLast'
+// when it was their last, so nobody says "there's more in the box" over an empty one.
+//
+// The part listens to the run's facts and looks at the road, and each thing worth a line is an
+// OCCASION: its line, who would say it, who it is about. The choosing is a small thing of its
+// own (createTalk below, no page needed) and holds the rules:
+//
+//   one line at a time, and at most one every `every` seconds (CONFIG.campaign.squad.lines)
+//   the same line not again within `repeat` seconds
+//   of the occasions that wait, the most important first: rescue, then a special infected,
+//       then a tide and what else threatens, then small talk; of two alike the older
+//   an occasion waits only as long as it is worth a line (squadHud.talk.keep, by its class):
+//       a warning said ten seconds late is not said
+//   an occasion that is over is not spoken of: the one who gives it may say how to tell that it
+//       still holds (`still`), and a line whose occasion has ended while it waited is dropped.
+//       Nobody says "Lao Zhou is down!" of somebody who stands again, "I'm coming" to a player
+//       who is up, "Reloading!" with the magazine in, "Breathe." into the next tide
+//   no small talk while somebody of the four lies on the ground, nor for squadHud.talk.after seconds
+//       after a companion's death: nobody says "Breathe." in the second a friend dies
+//   a companion who is down or dead says nothing. A line that is theirs alone ("Reloading!",
+//       "Owe you one.") is dropped with them; any other is taken by the next companion on
+//       their feet, never by the one it is about
+//   nothing is said while the game is paused (the part is not stepped then) or once the try
+//       is over
+//
+// What leaves the part: 'campaign:squad:say' {who, key, about} (src/events.js), which the HUD
+// shows and the blips (src/campaign/squadblip.js) sound, and snapshot(): {lines, said {line: n},
+// silence, waiting, last}.
+//
+// In a run of one there is nobody to speak: the part hears nothing and does nothing. It makes
+// no object of the scene and draws no number from the page's random stream.
+import { CONFIG } from '../config.js';
+import { createBodySight } from './sight.js';
+
+/** The companions, in the order another speaker is looked for. */
+export const SPEAKERS = ['zhou', 'hui', 'shitou'];
+/** The classes of an occasion, the least important first. */
+export const RANKS = ['talk', 'tide', 'special', 'rescue'];
+/** Before a line's name stands this, and the whole is its key in the string table. */
+export const LINE_KEY = 'campaign.squad.line.';
+
+/**
+ * The lines. by: who says it as the design writes it. rank: its class. own: the line is the
+ * speaker's about themselves, and nobody else can say it. An occasion may name its speaker
+ * (the one who reloads, who comes, who lifts) and the companion it is about (the one down).
+ */
+export const LINES = {
+  open:     { by: 'zhou',   rank: 'talk' },
+  standers: { by: 'shitou', rank: 'tide' },
+  hush:     { by: 'hui',    rank: 'tide' },
+  tide:     { by: 'zhou',   rank: 'tide' },
+  behind:   { by: 'hui',    rank: 'tide' },
+  reload:   { by: 'zhou',   rank: 'tide', own: true },
+  mateDown: { by: 'hui',    rank: 'rescue' },
+  hang:     { by: 'shitou', rank: 'rescue', own: true },
+  lifting:  { by: 'hui',    rank: 'rescue', own: true },
+  thanks:   { by: 'zhou',   rank: 'rescue', own: true },
+  low:      { by: 'shitou', rank: 'rescue' },
+  give:     { by: 'shitou', rank: 'rescue', own: true },
+  giveLast: { by: 'shitou', rank: 'rescue', own: true },
+  burster:  { by: 'zhou',   rank: 'special' },
+  butcher:  { by: 'shitou', rank: 'special' },
+  spitter:  { by: 'hui',    rank: 'special' },
+  far:      { by: 'zhou',   rank: 'talk' },
+  supplies: { by: 'shitou', rank: 'talk' },
+  gate:     { by: 'zhou',   rank: 'tide' },
+  lull:     { by: 'zhou',   rank: 'talk' },
+  inside:   { by: 'hui',    rank: 'talk' },
+};
+
+/**
+ * The line for a medicine box that was handed over: `left` is what the giver carries after it.
+ * 'give' ("There's more in the box.") only while that is true.
+ */
+export const giveLine = (left) => (left > 0 ? 'give' : 'giveLast');
+
+/**
+ * Who says a line: the one the occasion names, or the one the design gives it, when they can
+ * speak; for a line that is not the speaker's own, otherwise the next who can and whom the
+ * line is not about. null: nobody, and the line is not said.
+ * @param {(id: string) => boolean} able  can that companion speak (on their feet, alive)?
+ */
+export function speakerOf(line, wanted, about, able) {
+  const first = wanted || line.by;
+  if (first !== about && able(first)) return first;
+  if (line.own) return null;
+  for (const id of SPEAKERS) if (id !== first && id !== about && able(id)) return id;
+  return null;
+}
+
+/**
+ * The choosing. Times are seconds on any one clock that stands still while the game is paused.
+ * @param {{every: number, repeat: number, keep: {[rank: string]: number}}} rules
+ * @returns {{raise, choose, clear, waiting}}
+ *   raise(name, now, who?, about?, still?)  an occasion for the line `name`; who: the companion
+ *       who would say it, where the occasion knows; about: the companion it names; still: a
+ *       function that answers whether the occasion holds yet (asked while it waits: once it
+ *       answers false the occasion is gone). An occasion that waits already is not doubled (who,
+ *       about and still are brought up to date). false when the line was said less than
+ *       `repeat` seconds ago and the occasion is not taken
+ *   choose(now, able, grave?)  the line to say now, {name, who, about}, or null. Said is said: the
+ *       clock of the `every` seconds and of the line's `repeat` run from `now`. grave: this is no
+ *       moment for small talk (the class 'talk' waits, and is dropped when its time is over)
+ *   clear()            nothing waits and nothing was said (a run begins)
+ *   waiting()          how many occasions wait
+ */
+export function createTalk(rules) {
+  const waiting = [];
+  const said = {};
+  let last = -Infinity;
+
+  function raise(name, now, who, about, still) {
+    const line = LINES[name];
+    if (!line) return false;
+    if (name in said && now - said[name] < rules.repeat) return false;
+    for (const w of waiting) {
+      if (w.name !== name) continue;
+      w.who = who || w.who;
+      w.about = about || w.about;
+      w.still = still || w.still;
+      return true;
+    }
+    waiting.push({ name, who: who || null, about: about || null, still: still || null, at: now, until: now + rules.keep[line.rank], rank: RANKS.indexOf(line.rank) });
+    return true;
+  }
+
+  function choose(now, able, grave = false) {
+    // What has waited too long, and what is no longer so, is not said.
+    for (let i = waiting.length - 1; i >= 0; i--) {
+      const w = waiting[i];
+      if (now > w.until || (w.still && !w.still(w))) waiting.splice(i, 1);
+    }
+    if (now - last < rules.every) return null;
+    let best = null;
+    let who = null;
+    for (const w of waiting) {
+      if (w.name in said && now - said[w.name] < rules.repeat) continue;
+      if (grave && LINES[w.name].rank === 'talk') continue;
+      if (best && (w.rank < best.rank || (w.rank === best.rank && w.at >= best.at))) continue;
+      const speaker = speakerOf(LINES[w.name], w.who, w.about, able);
+      if (!speaker) continue;
+      best = w;
+      who = speaker;
+    }
+    if (!best) return null;
+    waiting.splice(waiting.indexOf(best), 1);
+    said[best.name] = now;
+    last = now;
+    return { name: best.name, who, about: best.about };
+  }
+
+  function clear() {
+    waiting.length = 0;
+    for (const name of Object.keys(said)) delete said[name];
+    last = -Infinity;
+  }
+
+  return { raise, choose, clear, waiting: () => waiting.length };
+}
+
+/** The whole body of one who stands at `pos` is inside the zone. */
+function within(zone, pos, radius) {
+  return !(pos.x < zone.minX + radius || pos.x > zone.maxX - radius || pos.z < zone.minZ + radius || pos.z > zone.maxZ - radius);
+}
+
+/**
+ * @param {object} ctx   the shared context (events, player, zombies)
+ * @param {object} host  the frame of the run; the parts 'road', 'doors' and 'items' are read
+ * @returns the part {name: 'squadtalk', enter, leave, step, end, snapshot, raise}. raise(name,
+ *   who?, about?): an occasion from outside (a tool that stages a line; the run's own come from
+ *   its facts).
+ */
+export function createSquadTalk(ctx, host) {
+  const L = CONFIG.campaign.squad.lines;
+  const T = CONFIG.campaign.squadHud.talk;
+  const events = ctx.events;
+  const player = ctx.player;
+  const talk = createTalk({ every: L.every, repeat: L.repeat, keep: T.keep });
+  const offs = [];                // what takes this run's listeners off the bus again
+  const sights = new Map();       // chapter -> the sight test over its level
+  const able = (id) => {
+    for (const s of host.squad) if (s.id === id) return s.alive !== false && !s.downed;
+    return false;
+  };
+
+  let on = false;                 // a run with companions is being played
+  let clock = 0;                  // seconds of play in this run
+  let lookIn = 0;
+  let sees = null;
+  let endZone = null;             // the shelter the last shutter closes
+  let opened = false;             // the first shutter has gone up (or stood open)
+  let tide = false;               // the director's state is a tide
+  let comingSaid = false;         // "I'm coming" was raised for this time on the ground
+  let lull = false;               // the director's state is a lull
+  let liftBy = null;              // the companion whose hand is on the player now ('campaign:squad:lift')
+  // What was called already and is not called again while it lasts: the player low, the player
+  // far away, Standers in sight and near, each special in reach, everybody inside.
+  const flags = { low: false, far: false, standers: false, hush: false, burster: false, butcher: false, spitter: false, inside: false };
+  let farFor = 0;
+  let diedAt = -Infinity;         // when a companion died last
+  const called = new Set();       // rounds on the road that were called, by the thing's id
+  const stats = { lines: 0, said: {}, silence: 0, last: 0 };
+
+  const hear = (name, fn) => offs.push(events.on(name, (e) => { if (on) fn(e || {}); }));
+  // (A line that has been said as often as a try may hear it, T.most, is not raised again.)
+  const raise = (name, who, about, still) => (on && !((stats.said[name] || 0) >= T.most[name]) ? talk.raise(name, clock, who, about, still) : false);
+  /** One of the three, by the id a fact carries (not the player, and nobody unknown). */
+  const mate = (id) => (SPEAKERS.includes(id) ? id : null);
+  /** The medicine boxes companion `id` carries now (the squad's records; where there are none to ask, none). */
+  const boxesOf = (id) => {
+    const squad = host.part('squad');
+    const recs = squad && typeof squad.records === 'function' ? squad.records() : null;
+    if (recs) for (const r of recs) if (r.id === id) return r.boxes > 0 ? r.boxes : 0;
+    return 0;
+  };
+
+  // ---- does an occasion still hold? (asked of a line that waits; see `still` above) ----
+  const youDown = () => player.alive !== false && player.downed === true;
+  /** The companion `id` lies on the ground, alive. */
+  const lies = (id) => {
+    for (const s of host.squad) if (s.id === id) return s.alive !== false && s.downed === true;
+    return false;
+  };
+  /** The companion `id` is changing a magazine (the squad's guns say; where there are none to ask, nobody is). */
+  const reloads = (id) => {
+    const squad = host.part('squad');
+    const guns = squad ? squad.guns : null;
+    if (!guns || typeof guns.of !== 'function') return false;
+    for (let i = 0; i < SPEAKERS.length; i++) { const g = guns.of(i); if (g && g.who === id) return g.reloading > 0; }
+    return false;
+  };
+  const STILL = {
+    mateDown: (w) => lies(w.about),
+    // "I'm coming" is for the way there: once a hand is on the player the other line is the one.
+    hang: () => youDown() && liftBy === null,
+    lifting: (w) => youDown() && liftBy !== null && liftBy === w.who,
+    reload: (w) => reloads(w.who),
+    lull: () => lull,
+    low: () => flags.low,
+    far: () => flags.far,
+    standers: () => flags.standers,
+    hush: () => flags.hush,
+    burster: () => flags.burster,
+    butcher: () => flags.butcher,
+    spitter: () => flags.spitter,
+  };
+
+  function listen() {
+    hear('campaign:door', (e) => {
+      if (opened || e.kind !== 'shutter' || e.open !== true) return;
+      opened = true;
+      if (!e.resumed) raise('open');
+    });
+    hear('campaign:tide', (e) => raise(e.side === 'behind' ? 'behind' : 'tide'));
+    hear('campaign:state', (e) => {
+      tide = e.state === 'tide';
+      lull = e.state === 'lull';
+      if (lull) raise('lull', null, null, STILL.lull);
+    });
+    hear('campaign:gate', (e) => { if (e.state === 'start') raise('gate'); });
+    hear('campaign:down', () => { comingSaid = false; liftBy = null; });
+    hear('campaign:stand', () => { liftBy = null; });
+    // The rules' facts (brief 9.3). A line needs the companion the fact names.
+    hear('campaign:squad:reload', (e) => { if (e.pressed === true && mate(e.who)) raise('reload', e.who, null, STILL.reload); });
+    hear('campaign:squad:down', (e) => { if (mate(e.who)) raise('mateDown', null, e.who, STILL.mateDown); });
+    hear('campaign:squad:dead', () => { diedAt = clock; });
+    hear('campaign:squad:coming', (e) => {
+      // Said by one who has a way to go: from beside the player it is the hand that speaks ("Up you get").
+      if (e.whom !== 'you' || !mate(e.who) || comingSaid || liftBy !== null) return;
+      if (typeof e.metres === 'number' && e.metres < T.hangFrom) return;
+      comingSaid = raise('hang', e.who, null, STILL.hang);
+    });
+    hear('campaign:squad:lift', (e) => {
+      if (e.whom === 'you') liftBy = e.phase === 'start' && mate(e.by) ? e.by : null;
+      if (e.phase === 'start' && e.whom === 'you' && mate(e.by)) raise('lifting', e.by, null, STILL.lifting);
+      else if (e.phase === 'done' && e.by === 'you' && mate(e.whom)) raise('thanks', e.whom);
+    });
+    // The fact comes when the box has left the giver's pack: what they carry now is what is left.
+    hear('campaign:squad:give', (e) => { if (e.whom === 'you' && mate(e.by)) raise(giveLine(boxesOf(e.by)), e.by); });
+  }
+
+  /** An occasion that lasts is raised once, when it begins; it may be raised again when it has ended and begun anew. */
+  function lasting(flag, is, name, who) {
+    if (is && !flags[flag]) raise(name, who, null, STILL[name]);
+    flags[flag] = is;
+  }
+
+  /** The companion on their feet who stands nearest to (x, z) within `reach` metres, or null. */
+  function nearestMate(x, z, reach) {
+    let best = null;
+    let least = reach * reach;
+    for (let i = 1; i < host.squad.length; i++) {
+      const s = host.squad[i];
+      if (s.alive === false || s.downed) continue;
+      const d = (s.pos.x - x) * (s.pos.x - x) + (s.pos.z - z) * (s.pos.z - z);
+      if (d <= least) { least = d; best = s; }
+    }
+    return best;
+  }
+
+  /** A look at the road: what stands and lies there that somebody would speak of. */
+  function look() {
+    const squad = host.squad;
+    const me = squad[0];
+    const px = player.pos.x;
+    const pz = player.pos.z;
+    const up = me.alive !== false && !me.downed;
+
+    // The player is hurt, no tide is on, and they carry a medicine box: time to use it. (To a
+    // player who carries none the line would ask for what they cannot do; the box that is
+    // brought to them then has a line of its own.)
+    const survivor = host.part('survivor');
+    const carries = !!survivor && survivor.boxes > 0;
+    lasting('low', up && me.health > 0 && me.health < T.low && !tide && carries, 'low');
+
+    // The player has walked away from everybody who could follow.
+    const anybody = squad.some((s, i) => i > 0 && s.alive !== false && !s.downed);
+    const alone = up && anybody && nearestMate(px, pz, T.far) === null;
+    farFor = alone ? farFor + T.look : 0;
+    lasting('far', alone && farFor >= T.farFor, 'far');
+
+    // The infected: Standers that can be seen from where the player is, and the specials that are awake.
+    let standers = false;
+    let hush = false;
+    let burster = false;
+    let butcher = false;
+    let spitter = false;
+    const list = ctx.zombies ? ctx.zombies.list : null;
+    if (list) {
+      for (let i = 0; i < list.length; i++) {
+        const z = list[i];
+        if (!z || z.alive === false || !z.pos) continue;
+        const d = Math.hypot(z.pos.x - px, z.pos.z - pz);
+        if (z.dormant === true) {
+          if (d > T.standers || (standers && (hush || d > T.hush))) continue;
+          if (sees && !sees(z.pos.x, z.pos.z, px, pz)) continue;
+          standers = true;
+          if (d <= T.hush) hush = true;
+        } else if (z.type === 'exploder') burster = burster || d <= T.burster;
+        else if (z.type === 'brute') butcher = butcher || d <= T.butcher;
+        else if (z.type === 'spitter') spitter = spitter || d <= T.spitter;
+      }
+    }
+    // Close to them nobody calls out that they are ahead: the one line is "not a sound".
+    lasting('hush', hush, 'hush');
+    lasting('standers', standers && !hush, 'standers');
+    lasting('burster', burster, 'burster');
+    lasting('butcher', butcher, 'butcher');
+    lasting('spitter', spitter, 'spitter');
+
+    // Rounds that lie on the road, called by the companion who stands at them. What lies on the
+    // tables of the first room is the objective's (E-5), and nobody calls it.
+    const items = opened ? host.part('items') : null;
+    const lying = items ? items.lying : null;
+    if (lying) {
+      for (let i = 0; i < lying.length; i++) {
+        const thing = lying[i];
+        if (thing.kind !== 'ammo' || thing.gear === true || called.has(thing.id)) continue;
+        const by = nearestMate(thing.x, thing.z, T.supplies);
+        if (!by) continue;
+        called.add(thing.id);
+        raise('supplies', by.id, null, () => lying.includes(thing));       // not of rounds somebody has picked up since
+        break;
+      }
+    }
+
+    // Everybody who lives stands in the last shelter, and its shutter is still up. (The chain asks
+    // less while the companions only walk: it does not wait for them. The line does.)
+    const doors = endZone ? host.part('doors') : null;
+    if (doors && !flags.inside && opened && !doors.snapshot().closed) {
+      let all = true;
+      for (const s of squad) {
+        if (s.alive === false) continue;
+        if (!within(endZone, s.pos, s.radius || player.radius || 0)) { all = false; break; }
+      }
+      if (all) { flags.inside = true; raise('inside', null, null, () => !doors.snapshot().closed); }
+    }
+  }
+
+  /** Somebody of the four lies on the ground, or a companion has just died. */
+  const grave = () => clock - diedAt < T.after || host.squad.some((s) => s.alive !== false && s.downed === true);
+
+  function quiet() {
+    for (const off of offs) off();
+    offs.length = 0;
+    on = false;
+  }
+
+  return {
+    name: 'squadtalk',
+    raise,
+
+    enter(chapter) {
+      quiet();                    // a retry enters again without leaving
+      talk.clear();
+      clock = 0;
+      lookIn = 0;
+      opened = false;
+      tide = false;
+      lull = false;
+      liftBy = null;
+      comingSaid = false;
+      farFor = 0;
+      diedAt = -Infinity;
+      for (const name of Object.keys(flags)) flags[name] = false;
+      called.clear();
+      stats.lines = 0;
+      stats.said = {};
+      stats.silence = 0;
+      stats.last = 0;
+      sees = null;
+      endZone = null;
+      if (host.squad.length <= 1) return;      // nobody walks with the player: nothing is heard, nothing is said
+      on = true;
+      if (!sights.has(chapter)) sights.set(chapter, createBodySight(chapter.level, CONFIG.campaign.road.body));
+      sees = sights.get(chapter);
+      const doors = host.part('doors');
+      const close = doors ? doors.chains(chapter).find((c) => c.role === 'close') : null;
+      endZone = close ? chapter.level.zones.find((zone) => zone.id === close.zone) || null : null;
+      listen();
+    },
+
+    leave() {
+      quiet();
+      talk.clear();
+    },
+
+    step(dt) {
+      if (!on) return;
+      clock += dt;
+      lookIn -= dt;
+      if (lookIn <= 0) { lookIn = T.look; look(); }
+      const line = talk.choose(clock, able, grave());
+      if (!line) return;
+      if (clock - stats.last > stats.silence) stats.silence = clock - stats.last;
+      stats.last = clock;
+      stats.lines += 1;
+      stats.said[line.name] = (stats.said[line.name] || 0) + 1;
+      events.emit('campaign:squad:say', { who: line.who, key: LINE_KEY + line.name, about: line.about });
+    },
+
+    /** The try is over, either way: nobody says anything more. */
+    end() {
+      if (on && clock - stats.last > stats.silence) stats.silence = clock - stats.last;
+      quiet();
+    },
+
+    snapshot() {
+      // `lane`: what the HUD's notice lane holds, may hold and has held at the most since the run began
+      // (src/hud.js notices()); null where there is no HUD (the tests in Node).
+      const lane = ctx.hud && typeof ctx.hud.notices === 'function' ? ctx.hud.notices() : null;
+      return { lines: stats.lines, said: { ...stats.said }, silence: stats.silence, last: stats.last, waiting: talk.waiting(), lane };
+    },
+  };
+}

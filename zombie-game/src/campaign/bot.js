@@ -18,7 +18,9 @@
 // All work what the way is shut by: the chains of the shutters (standing still beside them), the
 // gate's control box (the use control, held), the hold at the gate, the last shutter. One that is
 // down does what a person on the ground can: it crawls, shoots with the pistol and uses its box;
-// it does not make for a chain or the control box (owner's decision B-24).
+// it does not make for a chain or the control box (owner's decision B-24). Beside companions
+// who can lift, it lies still for them instead and keeps its box; and the shooter and the phone
+// player go to a companion who is on the ground and stand beside them (src/campaign/bot/mates.js).
 //
 // A bot has a BODY: the hands the habits' wishes go through. The shooter and the idle bot have
 // the keys and the mouse (createKeys below): they write ctx.input.state before the player moves
@@ -64,6 +66,7 @@ import { createTake } from './bot/take.js';
 import { createChain } from './bot/chain.js';
 import { createGate } from './bot/gate.js';
 import { createWalk } from './bot/walk.js';
+import { createLie, createLift } from './bot/mates.js';
 import { createThumbs, LIMITS as THUMBS } from './bot/thumbs.js';
 import { CONFIG } from '../config.js';
 
@@ -75,6 +78,10 @@ export const HABITS = [
   { make: createSpeaker, bots: ['shooter', 'thumbs'] },
   { make: createFight, bots: ['shooter', 'thumbs'] },
   { make: createCareful, bots: ['shooter', 'thumbs'] },
+  // Beside companions (src/campaign/bot/mates.js): on the ground it waits for the one who comes;
+  // on its feet it goes to one of them who is on the ground, when nothing awake is near.
+  { make: createLie, bots: ['shooter', 'idle', 'thumbs'] },
+  { make: createLift, bots: ['shooter', 'thumbs'] },
   // A thing that lies near comes before a chain or the gate: the table is emptied before the
   // shutter goes up, and the errand is over in a few seconds either way.
   { make: createTake, bots: ['shooter', 'thumbs'] },
@@ -183,7 +190,7 @@ function createKeys(ctx, stats) {
  * @param {() => string} [kind]  which bot plays now ('shooter' when absent or unknown)
  * @returns {{step: (dt: number) => void, reset: () => void, stats: object, me: object}}
  *   step   one simulation step, before the player moves. reset: a run begins.
- *   stats  {stuck, shots, sniped, backed, reloads, heals, swaps, took, habit, seconds, thumbs}:
+ *   stats  {stuck, shots, sniped, gaveUp, backed, reloads, heals, swaps, took, habit, seconds, thumbs}:
  *          how often it found itself not getting on and stepped aside, trigger pulls, shots at
  *          sleeping Standers, steps spent backing off, reloads asked for, medicine boxes it began
  *          to use, guns it changed to, things it went for and got, the name of the habit that had
@@ -191,7 +198,7 @@ function createKeys(ctx, stats) {
  *          phone player's thumbs did (src/campaign/bot/thumbs.js; empty for the other bots)
  */
 export function createBot(ctx, chapter, kind = () => 'shooter') {
-  const stats = { stuck: 0, shots: 0, sniped: 0, backed: 0, reloads: 0, heals: 0, swaps: 0, took: 0, habit: '', seconds: {}, thumbs: {} };
+  const stats = { stuck: 0, shots: 0, sniped: 0, gaveUp: 0, backed: 0, reloads: 0, heals: 0, swaps: 0, took: 0, habit: '', seconds: {}, thumbs: {} };
   const origin = { x: 0, y: 0, z: 0, set(x, y, z) { this.x = x; this.y = y; this.z = z; return this; } };
   const ray = { x: 0, y: 0, z: 0 };
   const head = { x: 0, y: 0, z: 0, set(x, y, z) { this.x = x; this.y = y; this.z = z; return this; } };
@@ -327,7 +334,7 @@ export function createBot(ctx, chapter, kind = () => 'shooter') {
   const habitsOf = (name) => (lists[name] || lists.shooter).map((h) => made.get(h));
 
   function reset() {
-    stats.stuck = stats.shots = stats.sniped = stats.backed = stats.reloads = stats.heals = stats.swaps = stats.took = 0;
+    stats.stuck = stats.shots = stats.sniped = stats.gaveUp = stats.backed = stats.reloads = stats.heals = stats.swaps = stats.took = 0;
     stats.habit = '';
     stats.seconds = {};
     stats.thumbs = {};

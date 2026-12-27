@@ -49,8 +49,9 @@ function walkAndPick({ squad, every, each, seed, sight, eye }) {
     const survivors = [];
     for (let s = 0; s < squad; s++) survivors.push(person(walk[k - s * gap]));
     fields.bySurvivor = fieldsFor(survivors).bySurvivor;
-    const lead = Math.min(...survivors.map((s) => route.distanceTo(s.x, s.z)));
-    const rear = Math.max(...survivors.map((s) => route.distanceTo(s.x, s.z)));
+    // Ahead and behind are told by the first of the list, the player (the companions keep to them).
+    const lead = route.distanceTo(survivors[0].x, survivors[0].z);
+    const rear = lead;
     const placed = [];
     for (const side of ['ahead', 'behind']) {
       for (let n = 0; n < each; n++) {
@@ -112,13 +113,56 @@ test('over 2 000 picks along the walk: none in sight of the survivor, none outsi
   assert.ok(r.waiting / r.orders <= 0.03, `${pct(r.waiting, r.orders)} kept waiting`);
 });
 
-test('a squad of four, 3 m apart: hidden from all four, in the band of the nearest, ahead of the first or behind the last', (t) => {
+test('a squad of four, 3 m apart: hidden from all four, in the band of the nearest, ahead of the player or behind the player', (t) => {
   const eye = createEyeSight(level);
   const r = walkAndPick({ squad: 4, every: 10, each: 4, seed: 20262, eye });
   t.diagnostic(`squad of four: ${r.orders} orders at ${r.places} places 5 m apart: ${r.cell} on a hidden cell (${pct(r.cell, r.orders)}), ${r.entry} by an entry (${pct(r.entry, r.orders)}), ${r.waiting} kept waiting (${pct(r.waiting, r.orders)})`);
   assert.ok(r.orders >= 400);
   assert.deepEqual([r.seen, r.eyeSeen, r.offBand, r.offSide, r.badEntry], [0, 0, 0, 0, 0]);
   assert.ok(r.cell / r.orders >= 0.7, `only ${pct(r.cell, r.orders)} found a hidden cell`);
+});
+
+test('ahead and behind are told by the player: a companion who has fallen far back moves neither', () => {
+  const k = Math.floor(walk.length / 2);
+  const human = person(walk[k]);
+  const left = route.distanceTo(human.x, human.z);
+  // A companion 40 m of walk back.
+  const back = person(walk[k - 80]);
+  assert.ok(route.distanceTo(back.x, back.z) > left + 30);
+  for (const mates of [[back]]) {
+    const survivors = [human, ...mates];
+    const fields = { route, bySurvivor: fieldsFor(survivors).bySurvivor };
+    const spawns = createSpawns(level, fields, D, mulberry32(77));
+    let behind = 0;
+    let between = 0;
+    for (let n = 0; n < 200; n++) {
+      const p = spawns.pickHidden('behind', BAND, survivors);
+      if (!p) continue;
+      behind += 1;
+      const at = route.distanceTo(p.x, p.z);
+      assert.ok(at > left, `(${p.x}, ${p.z}) is behind the player`);
+      if (at < route.distanceTo(back.x, back.z)) between += 1;
+      assert.equal(spawns.seen(p.x, p.z, survivors), false, 'and seen by nobody of the list');
+      const ahead = spawns.pickHidden('ahead', BAND, survivors);
+      if (ahead) assert.ok(route.distanceTo(ahead.x, ahead.z) < left, 'ahead is ahead of the player');
+    }
+    assert.ok(behind >= 20, `${behind} of 200 picks behind the player`);
+    assert.ok(between > 0, 'some of them ahead of the companion who fell back');
+  }
+  // Without the player it is the living who are left: ahead of the first of them, behind the last.
+  const dead = { ...human, alive: false };
+  const front = person(walk[k + 40]);
+  const pair = [dead, front, back];
+  const fields = { route, bySurvivor: fieldsFor(pair).bySurvivor };
+  const spawns = createSpawns(level, fields, D, mulberry32(78));
+  let found = 0;
+  for (let n = 0; n < 200; n++) {
+    const p = spawns.pickHidden('behind', BAND, pair);
+    if (!p) continue;
+    found += 1;
+    assert.ok(route.distanceTo(p.x, p.z) > route.distanceTo(back.x, back.z), 'behind the last of the living');
+  }
+  assert.ok(found > 0);
 });
 
 test('with the path grid\'s test alone, as the design words it: hidden on the grid, and often in plain view', (t) => {

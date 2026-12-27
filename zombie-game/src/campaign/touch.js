@@ -8,10 +8,12 @@
 // that plays waves has the touch layer the released game has, before a visit and after it.
 //
 //   USE shows while something is in reach ('campaign:use' carries an id), and a screen reader is
-//       told what a press would do (the verb the event carries). It also shows while a player
+//       told what a press would do (the verb the event carries; for a companion in reach, to lift
+//       them or to give them medicine). It also shows while a player
 //       who is down with no medicine box to crawl to is offered the way out of the try (the
 //       survivor part's snapshot: reach.giveUp.offered): holding it gives the try up
-//   MED shows while a medicine box is carried, standing or on the ground
+//   MED shows while a medicine box is carried, standing or on the ground; while the box would go to a
+//       companion under the aim (the survivor part's boxFor) a screen reader is told so
 //
 // One thing more is the touch page's alone (owner's decision E-7): its auto-fire takes the gate's
 // loudspeaker while the hold runs. For the length of a run this part hands the input layer the
@@ -23,11 +25,37 @@
 //
 // On a page without touch controls the input layer does nothing with any of it.
 const GIVE_UP = 'campaign.down.touchGiveUp';      // what a screen reader is told the button does then
+// A companion in reach is named by what is done for them ('campaign:use' with kind 'mate' and the verb
+// 'lift' or 'give'): the button's name for a screen reader, which the prompt on the screen says with their name.
+// The two verbs are two buttons': a companion on the ground is lifted with USE; the medicine box goes to a
+// companion under the aim with MED (USE does not work a gift, so it is not put up for one).
+const MATE = { lift: 'campaign.squad.touch.lift', give: 'campaign.squad.touch.give' };
+
+/**
+ * What the USE button is named for the thing in reach, from the event that says it ('campaign:use'):
+ * a key of the string table, true when the thing names nothing, null when nothing is in reach that USE works.
+ */
+export function useName(e) {
+  if (!e || !e.id) return null;
+  if (e.kind === 'mate') return e.verb === 'lift' ? MATE.lift : null;
+  return e.verb || true;
+}
+
+/**
+ * What the MED button is: false with no box, and false while the box waits (`waits`: the player is on the
+ * ground and a companion is on their feet: the rules refuse the box then, and a button that does nothing is
+ * not put up); the key of its name while the box would go to a companion (`boxFor`: their id, the survivor
+ * part's); true for the player's own.
+ */
+export function healName(boxes, boxFor, waits) {
+  if (!(boxes > 0) || waits === true) return false;
+  return boxFor ? MATE.give : true;
+}
 
 export function createTouch(ctx, host) {
   let on = false;              // a run is being played or has ended and was not left yet
   let use = null;              // the verb of the thing in reach, true when it names none, null when nothing is
-  let heal = false;            // a medicine box is carried
+  let heal = false;            // a medicine box is carried: true, or the key of the button's name while it would go to a companion
   let give = false;            // down, and the way out of the try is offered
 
   /** What the page's auto-fire is answered while a run is on: the gate's loudspeaker, where the gate part says it is found. */
@@ -56,12 +84,12 @@ export function createTouch(ctx, host) {
 
   function carried() {
     const survivor = host.part('survivor');
-    return !!survivor && survivor.boxes > 0;
+    return survivor ? healName(survivor.boxes, survivor.boxFor, survivor.boxWaits) : false;
   }
 
   ctx.events.on('campaign:use', (e) => {
     if (!host.playing) return;
-    use = e && e.id ? (e.verb || true) : null;
+    use = useName(e);
     show();
   });
 
@@ -91,6 +119,6 @@ export function createTouch(ctx, host) {
       give = way;
       show();
     },
-    snapshot() { return { use: give || !!use, heal }; },
+    snapshot() { return { use: give || !!use, heal: !!heal }; },
   };
 }

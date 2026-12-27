@@ -546,7 +546,7 @@ input[type="checkbox"]:focus-visible { outline: 2px solid var(--sodium); outline
 /* A campaign counts no waves and keeps no score: the plate, the score, the combo and the points that rise from a
    kill are the wave game's (src/hud.js writes the game that is on into data-game). */
 [data-game="campaign"] :is(.wave:not(.cg-goal), .scorebox) { display: none; }
-[data-screen="pause"] :is(.reticle, .tip, .coach, .announce, .toasts, .unlock, .vitals, .arsenal, .cg-act, .cg-tide, .cg-mark, .cg-pin, .cg-edge) { visibility: hidden; }   /* the menu owns the lower half */
+[data-screen="pause"] :is(.reticle, .tip, .coach, .announce, .toasts, .unlock, .vitals, .arsenal, .cg-act, .cg-tide, .cg-mark, .cg-pin, .cg-edge, .cg-arc) { visibility: hidden; }   /* the menu owns the lower half */
 
 .bar { position: relative; overflow: hidden; background: var(--well); outline: 1px solid var(--bone-30); }
 .bar i { position: absolute; inset: 0; transform-origin: 0 50%; }
@@ -1640,6 +1640,7 @@ html:lang(en) #fatal { text-wrap: balance; }
 .cg-med b { font-size: var(--fs-lead); font-weight: 700; line-height: 1; }
 .cg-med.is-none { color: var(--ash); }
 .cg-med.is-using { color: var(--sodium); }
+.cg-med.is-waiting .cg-key { visibility: hidden; }
 .cg-key { min-width: 1.35em; margin-left: .2rem; padding: 0; border: 1px solid currentColor; background: none; color: var(--ash); font: inherit; font-size: var(--fs-micro); line-height: 1.3; text-align: center; }
 .is-touch .cg-med { margin: 0 0 .1rem .1rem; gap: .18rem; }
 .is-touch .cg-med .icon { width: .85rem; height: .85rem; }
@@ -1653,7 +1654,7 @@ html:lang(en) #fatal { text-wrap: balance; }
    (its top is at most 10.2rem up, its left end 34.3rem from the right edge). The ring's band, whose ink ends at
    97 % of the radius, keeps off it: it reaches no further down than the strip's top (--c), or, where the strip
    begins right of the middle, no further than toward its near corner (.8 c + .6 x is never more than that far). */
-.cg-tide {
+.cg-tide, .cg-arc {
   --c: calc(var(--app-h) / 2 - 10.2rem);
   --d: min(calc(min(var(--app-w), var(--app-h)) * .6), calc(var(--app-w) * .37), calc(max(var(--c), var(--c) * .8 + max(0px, var(--app-w) / 2 - 34.3rem) * .6) * 2.06));
   top: 50%; left: 50%; width: var(--d); height: var(--d); margin: calc(var(--d) / -2) 0 0 calc(var(--d) / -2); opacity: 0;
@@ -1661,7 +1662,7 @@ html:lang(en) #fatal { text-wrap: balance; }
 .cg-tide.is-on { opacity: 1; animation: throb .7s ease-in-out infinite; }
 /* On a touch page the gun strip lies under the ammo counter, across the top of that ring (its foot is 6.9rem
    down). There the ring is no taller than lets its band, whose ink ends at 97 % of the radius, pass below it. */
-.is-touch .cg-tide { --d: min(calc(min(var(--app-w), var(--app-h)) * .6), calc(var(--app-w) * .37), calc((var(--app-h) - 14.5rem) * 1.03)); }
+.is-touch :is(.cg-tide, .cg-arc) { --d: min(calc(min(var(--app-w), var(--app-h)) * .6), calc(var(--app-w) * .37), calc((var(--app-h) - 14.5rem) * 1.03)); }
 .cg-tide svg { display: block; width: 100%; height: 100%; fill: var(--sodium); filter: drop-shadow(0 0 .3rem rgb(0 0 0 / .85)); }
 
 /* The loudspeaker's bracket: four corners around the point on the screen where it hangs (--s across). */
@@ -1692,7 +1693,7 @@ html:lang(en) #fatal { text-wrap: balance; }
 /* The screens that end a run keep the full-screen layer (the wash over a dying view is on it): the run's own marks
    on that layer go with the HUD. This rule stands after the marks' own: a bracket that was up when the run ended
    has `is-on`, and of two rules of one weight the later one holds. */
-:is([data-screen="gameover"], [data-screen="chapterend"]) :is(.cg-tide, .cg-mark, .cg-pin, .cg-edge) { display: none; }
+:is([data-screen="gameover"], [data-screen="chapterend"]) :is(.cg-tide, .cg-mark, .cg-pin, .cg-edge, .cg-arc) { display: none; }
 
 /* The toasts and the new-weapon plate of a campaign run. They are the wave game's own, in the places it gives
    them, except where such a place is one of the two parts of a touch screen that are kept for the thumbs (the
@@ -1774,18 +1775,123 @@ html:lang(en) #fatal { text-wrap: balance; }
   #hud-root[data-game="campaign"]:not(.is-touch) .cg-act { bottom: calc(50% + 2.4rem); }
 }
 
+/* ---------- the companions of a campaign run ---------- */
+/* src/hud.js puts these nodes on the page for a run that has companions, and takes them out with the run's
+   other nodes: a run of one, and a page that plays the wave game, hold none of them. A companion is a shape and
+   one character in their colour (the same numbers as CONFIG.campaign.squadLook.colours; test/hud-squad.test.js
+   holds the two together): on their plate, at the tip of their trouble arc, before their line in the notice
+   lane, and on their lamp of the result. The player among them is a diamond in bone. */
+#hud-root { --mate-zhou: #ffb347; --mate-hui: #6affb0; --mate-shitou: #4fd8ff; }
+.cg-who-zhou { --mate: var(--mate-zhou); }
+.cg-who-hui { --mate: var(--mate-hui); }
+.cg-who-shitou { --mate: var(--mate-shitou); }
+.cg-who-you { --mate: var(--bone); }
+.cg-shape { fill: var(--mate); }
+
+/* The plates: work badges, one to a companion, where the wave game has its score (the corner on a mouse page;
+   between the gun strip and the pause button on a phone on its side). Shape, character, health as a bar of the
+   HUD's own family, and at the end a dot for a medicine box that is carried. Hurt: the bar in amber. Down: the
+   seconds left in the place of the dot, the bar counting them down, all of it pulsing. Dead: dark, struck
+   through. A plate is never wider than the radar is: the objective and the toasts keep that much clear of the
+   corner on the other side, and so of this one. */
+.cg-mates { top: var(--pad); right: var(--pad); display: flex; flex-direction: column; gap: .18rem; width: min(7.6rem, var(--radar)); }
+.cg-mate { display: flex; align-items: center; gap: .3rem; height: 1.25rem; padding: 0 .3rem 0 .28rem; background: var(--plate); border-left: 2px solid var(--mate); }
+.cg-mate .cg-shape { width: .62rem; height: .62rem; filter: drop-shadow(0 1px 1px rgb(0 0 0 / .8)); }
+.cg-glyph { flex: none; width: 1em; color: var(--mate); font-size: var(--fs-micro); font-weight: 700; line-height: 1; letter-spacing: 0; text-align: center; }
+.cg-mate-bar { flex: 1; min-width: .9rem; height: .38rem; }
+.cg-mate-end { flex: none; display: flex; align-items: center; justify-content: flex-end; gap: .16rem; min-width: 1.1rem; }
+.cg-mate-help { display: none; }
+.cg-mate-help .cg-shape { width: .5rem; height: .5rem; }
+.cg-mate[data-state="down"] .cg-mate-help:not(:empty) { display: block; }
+.cg-mate-box { display: none; width: .36rem; height: .36rem; border-radius: 50%; background: var(--bone); box-shadow: 0 1px 1px rgb(0 0 0 / .8); }
+.cg-mate.has-box .cg-mate-box { display: block; }
+.cg-mate-secs { display: none; color: var(--bone); font-size: var(--fs-small); font-weight: 700; line-height: 1; }
+.cg-mate[data-state="hurt"] .bar-fill { background: var(--sodium); }
+.cg-mate[data-state="down"] { background: var(--plate-strong); border-left-color: var(--blood-hot); animation: throb .8s ease-in-out infinite; }
+.cg-mate[data-state="down"] .bar-fill { background: var(--blood-hot); }
+.cg-mate[data-state="down"] .cg-mate-secs { display: block; }
+.cg-mate[data-state="down"] .cg-mate-box, .cg-mate[data-state="dead"] .cg-mate-box { display: none; }
+.cg-mate[data-state="dead"] { border-left-color: var(--ash); opacity: .55; }
+.cg-mate[data-state="dead"] .cg-shape { fill: var(--ash); }
+.cg-mate[data-state="dead"] .cg-glyph { color: var(--ash); text-decoration: line-through; text-decoration-thickness: 1.5px; }
+.is-touch .cg-mates { right: calc(var(--pad) + var(--corner) + .5rem); width: 7.6rem; }
+/* A mouse page up to 640px wide lets the objective reach the right margin: with plates in the corner it keeps
+   as far from that side as the radar keeps it from the other. */
+@media (max-width: 640px) {
+  #hud-root[data-squad]:not(.is-touch) .cg-goal { right: calc(var(--pad) + var(--radar) + 1rem); }
+}
+/* Under 500px of width there is no corner to spare: the plates are a row under the objective's line, from the
+   radar to the right margin, its foot level with the radar's. */
+@media (max-width: 499px) {
+  .cg-mates, .is-touch .cg-mates {
+    top: calc(var(--pad) + var(--radar) - 1.25rem); left: calc(var(--pad) + var(--radar) + .5rem); right: var(--pad); width: auto;
+    flex-direction: row; gap: .25rem;
+  }
+  .cg-mate { flex: 1; min-width: 0; gap: .22rem; padding: 0 .22rem 0 .2rem; }
+  .cg-mate-end { min-width: .95rem; }
+}
+
+/* A companion is down: an arc in the tide's square (so it clears what the tide's band clears: the gun strip, the
+   corners, the thumbs' parts), turned to where they lie, its ink inside the tide's (54 to 78 % of the radius), at
+   the inner edge of the damage crescents. A short band in their colour with their shape over it at the tip; the
+   tide's is a wide amber band, the damage arcs are red crescents. */
+.cg-arc.is-on { opacity: 1; animation: throb .9s ease-in-out infinite; }
+.cg-arc svg { display: block; width: 100%; height: 100%; fill: var(--mate); filter: drop-shadow(0 0 .22rem rgb(0 0 0 / .95)); }
+.cg-arc-tip { transform-box: view-box; transform-origin: 100px 32px; }
+
+/* The view of a player who is down says who is on the way and from how far, or that nobody can come: a line of
+   its own under the bar, the companion's shape before it. */
+.cg-down-mate { display: none; align-items: center; justify-content: center; gap: .35rem; margin-top: .22rem; color: var(--bone); font-size: var(--fs-micro); font-weight: 700; letter-spacing: .08em; line-height: 1.3; white-space: nowrap; }
+.cg-down-mate.is-on { display: flex; }
+.cg-down-who:empty { display: none; }
+.cg-down-who .cg-shape { width: .62rem; height: .62rem; }
+@media (orientation: portrait) {
+  /* Between the stick and the buttons the view is narrow: the English line may take two lines there. */
+  .is-touch .cg-down-mate { letter-spacing: .02em; white-space: normal; text-align: center; text-wrap: balance; line-height: 1.2; }
+}
+@media (orientation: portrait) and (max-width: 360px) {
+  /* On the narrowest the line takes the place of the note about the pistol, and where nobody can come and the
+     way out of the try is offered, of the line that says no box is near (the way out is offered for that very
+     reason): with all of them the view would reach the buttons. */
+  .is-touch .cg-down.has-mate .cg-down-note { display: none; }
+  .is-touch .cg-down.has-mate:has(> .cg-down-give.is-on) .cg-down-lines { display: none; }
+  /* ... and the lines are set closer: the English one about the companion takes two lines there, and so may the next. */
+  .is-touch .cg-down.has-mate { padding-bottom: .22rem; }
+  .is-touch .cg-down.has-mate :is(.cg-down-mate, .cg-down-lines) { margin-top: .1rem; line-height: 1.15; }
+}
+@media (orientation: landscape) and (max-height: 400px) {
+  /* A phone on its side: under the objective there is room for the bar and three lines, set closer. */
+  .is-touch .cg-down.has-mate:has(> .cg-down-give.is-on) :is(.cg-down-mate, .cg-down-lines) { margin-top: .1rem; line-height: 1.15; }
+  .is-touch .cg-down.has-mate:has(> .cg-down-give.is-on) .cg-down-give { margin-top: .14rem; padding-top: .14rem; line-height: 1.15; }
+}
+
+/* A companion's line in the notice lane: their shape before it, and the row's edge in their colour. */
+.toast-icon .cg-shape { width: .68rem; height: .68rem; filter: drop-shadow(0 1px 1px rgb(0 0 0 / .8)); }
+.toast:has(.cg-who-zhou) { --mate: var(--mate-zhou); }
+.toast:has(.cg-who-hui) { --mate: var(--mate-hui); }
+.toast:has(.cg-who-shitou) { --mate: var(--mate-shitou); }
+.toast:has(.cg-shape) .toast-body { border-left-color: var(--mate); }
+
+/* The result of a run with companions: a lamp for each survivor, lit in their colour for those who arrived. */
+.end-lamps { display: flex; align-items: center; gap: .4rem; min-height: calc(var(--fs-title) * 1.1); }
+.end-lamp { box-sizing: border-box; width: 1.3rem; height: 1.3rem; padding: .3rem; border: 1px solid var(--bone-30); border-radius: 50%; }
+.end-lamp[hidden] { display: none; }
+.end-lamp .cg-shape { width: 100%; height: 100%; fill: var(--ash); opacity: .45; }
+.end-lamp.is-lit { border-color: var(--mate); background: radial-gradient(circle, color-mix(in srgb, var(--mate) 38%, transparent) 0, transparent 72%); box-shadow: 0 0 .5rem color-mix(in srgb, var(--mate) 55%, transparent); }
+.end-lamp.is-lit .cg-shape { fill: var(--mate); opacity: 1; }
+
 /* A notice of the loudspeaker is a sentence or two in a toast: set closer, on two lines at the most. */
 .toast.is-notice .toast-body { align-items: flex-start; }
 .toast.is-notice .toast-icon { margin-top: .1rem; }
 .toast.is-notice .toast-text { font-size: var(--fs-micro); letter-spacing: .04em; line-height: 1.3; }
 
 @media (prefers-reduced-motion: reduce) {
-  .cg-tide.is-on, .cg-down-bar .cg-notch.is-on, .cg-pin svg { animation: none; }
+  .cg-tide.is-on, .cg-down-bar .cg-notch.is-on, .cg-pin svg, .cg-arc.is-on, .cg-mate[data-state="down"] { animation: none; }
   .cg-use.is-breaking .cg-ring-fill { transition-duration: .01s; }
 }
 html:lang(en) :is(.cg-verb, .cg-word, .cg-down-title) { font-family: var(--font-caps); font-stretch: 75%; text-transform: uppercase; letter-spacing: .08em; }
 html:lang(en) .cg-goal-text { letter-spacing: .05em; text-transform: none; }
-html:lang(en) :is(.cg-how, .cg-down-lines, .cg-down-give, .btn-cost, #btn-campaign-line, .btn--two .best) { letter-spacing: .01em; text-transform: none; }
+html:lang(en) :is(.cg-how, .cg-down-lines, .cg-down-give, .cg-down-mate, .btn-cost, #btn-campaign-line, .btn--two .best) { letter-spacing: .01em; text-transform: none; }
 html:lang(en) :is(.btn-cost, #btn-campaign-line, .btn--two .best) { font-family: var(--font-body); font-stretch: normal; }
 html:lang(en) .toast.is-notice .toast-text { letter-spacing: 0; }
 html:lang(en) .coach:is(.is-line, .is-road) { font-family: var(--font-body); font-stretch: normal; letter-spacing: .01em; text-transform: none; }

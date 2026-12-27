@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Renders the sounds of the second game, and three of the wave game beside them, offline in
 // headless Chromium through the builders the game itself plays them with (src/audio.js), measures
-// each one, writes it as a WAV with a picture of its spectrum, and checks four things that must
+// each one, writes it as a WAV with a picture of its spectrum, and checks five things that must
 // hold between them. The page that does the rendering is tools/lib/sound-page.js; how a sound is
 // rendered and what each measure means is told there.
 //
@@ -9,7 +9,7 @@
 //
 //   --out        where the WAVs and pictures go (default: .shots/sound under the game's folder)
 //   --only       render only these (names as the table prints them); the checks that lack a row are told as not run
-//   --no-minute  leave out the scripted minute (the fourth check is then not run)
+//   --no-minute  leave out the scripted minute (the fourth and fifth checks are then not run)
 //   --json       the table as data
 //
 // What is printed for every sound: its length, its peak, its loudness, the band its energy lies in.
@@ -19,7 +19,7 @@
 //   level    LUFS, beds only: the K-weighted mean over the steady render
 //   energy   Hz: 5 % of the energy lies below the first number and 5 % above the second; then its centre of gravity
 //
-// The four checks:
+// The five checks:
 //   1  no cue of the mode peaks above the loudest shot of the six guns
 //   2  no bed is nearer than 12 dB to a pistol shot: the loudest 50 ms of each ("punch"), the bed with the
 //      night's wind in it. A shot is over in a twentieth of a second, so a 400 ms window reads it
@@ -28,6 +28,10 @@
 //   3  the tide's warning is at least 6 dB above the Dread bed (the loudest 400 ms of each), also heard from behind
 //   4  the full mix of the scripted minute (tools/lib/sound-minute.js), played through the game's own
 //      sound system at full volume, does not clip after the master chain: no sample at full scale
+//   5  the same minute with the three companions firing through all of it (each as fast as its gun
+//      fires, magazine after magazine): by the sound system's own counts never more than 24
+//      one-shot voices at once, the companions and the cues together never more than 16 of them
+//      (8 are never theirs), every round and reload of theirs asked for; and no sample at full scale
 // Exit code 0 when every check that ran holds.
 import fs from 'node:fs';
 import path from 'node:path';
@@ -97,8 +101,8 @@ try {
 
   if (opt.minute && !opt.only) {
     console.log('');
-    for (const campaign of [true, false]) {
-      const m = await h.page.evaluate(([c, files]) => window.__sound.minute(c, files), [campaign, true]);
+    for (const [campaign, squad] of [[true, false], [false, false], [true, true]]) {
+      const m = await h.page.evaluate(([c, files, q]) => window.__sound.minute(c, files, q), [campaign, true, squad]);
       if (m.png) fs.writeFileSync(path.join(opt.out, `${m.name}.png`), Buffer.from(m.png, 'base64'));
       if (m.wav) fs.writeFileSync(path.join(opt.out, `${m.name}.wav`), Buffer.from(m.wav, 'base64'));
       delete m.png;
@@ -106,6 +110,7 @@ try {
       minutes.push(m);
       console.log(`${m.name}: ${m.played} sounds played (${m.cues} cues of the mode, at most ${m.cuePeak} at once; ${m.cuesLeftOut} left out, ${m.cuesGaveWay} gave way), ${m.dropped} dropped, at most ${m.peakVoices} voices`);
       console.log(`${' '.repeat(m.name.length)}  after the master chain at full volume: peak ${fixed(m.peak, 2)} dBFS (sample ${m.peakSample} at ${m.peakAt} s), ${m.full} samples at full scale, ${m.knee} % of the samples in the soft clip's bend; whole minute ${fixed(m.level)} LUFS, loudest 400 ms ${fixed(m.loud)} LUFS`);
+      if (squad) console.log(`${' '.repeat(m.name.length)}  the companions: ${m.squadRounds} rounds and ${m.squadReloads} reloads sent, ${m.guns} played, ${m.gunsLeftOut} left out; at most ${m.gunPeak} voices of theirs at once, ${m.ownPeak} with the cues; at most ${m.livePeak} one-shot voices at once of 24`);
     }
   }
 
@@ -140,6 +145,11 @@ try {
     const wave = minutes.find((m) => m.name === 'minute-wave-only');
     say(4, mix.full === 0 && mix.peakSample < 1, `the minute's full mix peaks at ${fixed(mix.peak, 2)} dBFS after the master chain, no sample at full scale; the same minute without the mode's sounds peaks at ${fixed(wave.peak, 2)} dBFS`);
   } else say(4, null, 'the scripted minute was left out');
+  const crowd = minutes.find((m) => m.name === 'minute-squad');
+  if (crowd) {
+    say(5, crowd.livePeak <= 24 && crowd.ownPeak <= 16 && crowd.guns + crowd.gunsLeftOut === crowd.squadSent && crowd.guns > 0 && crowd.full === 0 && crowd.peakSample < 1,
+      `with the three companions firing through the minute: at most ${crowd.livePeak} one-shot voices at once (24), the companions and the cues together at most ${crowd.ownPeak} (16: ${24 - crowd.ownPeak} never theirs), ${crowd.guns} of their ${crowd.squadSent} rounds and reloads played and ${crowd.gunsLeftOut} left out; the mix peaks at ${fixed(crowd.peak, 2)} dBFS, ${crowd.full} samples at full scale`);
+  } else say(5, null, 'the scripted minute was left out');
 
   const errors = realErrors(h.errors);
   if (errors.length) {

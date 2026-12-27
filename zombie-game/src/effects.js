@@ -37,6 +37,14 @@ const TRACER_LOOKS = {
   sniper: { width: 2.4, life: 0.16 },
 };
 const TRACER_MIN_LENGTH = 1.5;        // shorter shots show no streak, only the impact
+// A companion's round that passes the camera (the second game; source 'squad'): a streak is as wide
+// on the screen as it is near, so one that passes within SQUAD_NEAR_LINE metres of the camera is
+// drawn at SQUAD_NEAR_WIDTH of its width over the part within SQUAD_NEAR_PART metres of the camera.
+// A piece shorter than SQUAD_MIN_PIECE is not drawn. The player's own streak is never asked.
+const SQUAD_NEAR_LINE = 1.5;
+const SQUAD_NEAR_PART = 3;
+const SQUAD_NEAR_WIDTH = 1 / 3;
+const SQUAD_MIN_PIECE = 0.05;
 const MUZZLE_MAX_FROM_EYE = 3;        // a reported muzzle farther than this from the ray origin is ignored
 
 // The muzzle light brightens a large part of the picture, so rapid fire must not turn it into a
@@ -111,8 +119,9 @@ const D_SEQ = 15;             // spawn order, to find the oldest
 const D_STRIDE = 16;
 
 // Tracer simulation record.
-const T_X0 = 0, T_Y0 = 1, T_Z0 = 2, T_X1 = 3, T_Y1 = 4, T_Z1 = 5, T_AGE = 6, T_LIFE = 7, T_WIDTH = 8;
-const T_STRIDE = 9;
+// (T_FROM, T_TO: the part of the line this streak draws, as shares of the line; 0 and 1 for a whole streak.)
+const T_X0 = 0, T_Y0 = 1, T_Z0 = 2, T_X1 = 3, T_Y1 = 4, T_Z1 = 5, T_AGE = 6, T_LIFE = 7, T_WIDTH = 8, T_FROM = 9, T_TO = 10;
+const T_STRIDE = 11;
 const TR_STRIDE = 8;          // floats per tracer instance on the GPU (2 × vec4)
 
 // ---- particle looks ---------------------------------------------------------------------------
@@ -984,7 +993,12 @@ function createTracerPool(capacity, renderOrder) {
   let cursor = 0;
   let live = 0;
 
-  function spawn(x0, y0, z0, x1, y1, z1, width, life) {
+  /**
+   * A streak along the line from (x0, y0, z0) to (x1, y1, z1). With `from` and `to` (shares of the
+   * line, 0 at its start) it is one piece of a line drawn in pieces of different widths: the piece
+   * keeps the line's own timing, so the tail of the whole line races through it and past it.
+   */
+  function spawn(x0, y0, z0, x1, y1, z1, width, life, from = 0, to = 1) {
     const o = cursor * T_STRIDE;
     cursor = cursor + 1 < capacity ? cursor + 1 : 0;   // ring: the oldest streak is replaced
     sim[o + T_X0] = x0; sim[o + T_Y0] = y0; sim[o + T_Z0] = z0;
@@ -992,6 +1006,8 @@ function createTracerPool(capacity, renderOrder) {
     sim[o + T_AGE] = 0;
     sim[o + T_LIFE] = life;
     sim[o + T_WIDTH] = width;
+    sim[o + T_FROM] = from;
+    sim[o + T_TO] = to;
   }
 
   function update(dt) {
@@ -1010,15 +1026,30 @@ function createTracerPool(capacity, renderOrder) {
       sim[o + T_AGE] = age;
       // The whole line shows at once, then its tail races after the bullet while it fades.
       const t = sim[o + T_AGE] / life;
-      const tail = t * t * 0.9;
+      let tail = t * t * 0.9;
+      // A piece of a line: it begins where the line's tail is, or at its own start if the tail has
+      // not come that far; once the tail is past its end there is nothing of it left to draw.
+      const from = sim[o + T_FROM];
+      const to = sim[o + T_TO];
+      if (tail < from) tail = from;
+      top = i;
+      live++;
+      if (tail >= to) {
+        out[w + 7] = 0;
+        continue;
+      }
       out[w] = sim[o + T_X0] + (sim[o + T_X1] - sim[o + T_X0]) * tail;
       out[w + 1] = sim[o + T_Y0] + (sim[o + T_Y1] - sim[o + T_Y0]) * tail;
       out[w + 2] = sim[o + T_Z0] + (sim[o + T_Z1] - sim[o + T_Z0]) * tail;
       out[w + 3] = sim[o + T_WIDTH];
-      out[w + 4] = sim[o + T_X1]; out[w + 5] = sim[o + T_Y1]; out[w + 6] = sim[o + T_Z1];
+      if (to >= 1) {
+        out[w + 4] = sim[o + T_X1]; out[w + 5] = sim[o + T_Y1]; out[w + 6] = sim[o + T_Z1];
+      } else {
+        out[w + 4] = sim[o + T_X0] + (sim[o + T_X1] - sim[o + T_X0]) * to;
+        out[w + 5] = sim[o + T_Y0] + (sim[o + T_Y1] - sim[o + T_Y0]) * to;
+        out[w + 6] = sim[o + T_Z0] + (sim[o + T_Z1] - sim[o + T_Z0]) * to;
+      }
       out[w + 7] = 1 - t * t;
-      top = i;
-      live++;
     }
     mesh.visible = top >= 0;
     quads.commit(top + 1);
@@ -1262,6 +1293,36 @@ function createLightPool(scene, count) {
 }
 
 // ---- the system -------------------------------------------------------------------------------
+/**
+ * The part of the line from a to b that lies within `part` metres of the point c, when the line
+ * passes within `near` metres of c (near <= part): out[0] and out[1] are where it begins and ends,
+ * as shares of the line (0 at a, 1 at b). Returns false, and leaves `out`, when it does not pass
+ * that near.
+ * @param {number[]} out  two numbers
+ */
+export function nearPart(ax, ay, az, bx, by, bz, cx, cy, cz, near, part, out) {
+  const dx = bx - ax;
+  const dy = by - ay;
+  const dz = bz - az;
+  const ox = ax - cx;
+  const oy = ay - cy;
+  const oz = az - cz;
+  const A = dx * dx + dy * dy + dz * dz;
+  if (!(A > 1e-12)) return false;
+  const B = ox * dx + oy * dy + oz * dz;           // half of the usual b
+  const o2 = ox * ox + oy * oy + oz * oz;
+  // The nearest point of the piece between a and b.
+  const t = Math.min(1, Math.max(0, -B / A));
+  const nearest2 = o2 + 2 * B * t + A * t * t;
+  if (!(nearest2 < near * near)) return false;
+  const disc = B * B - A * (o2 - part * part);
+  if (!(disc > 0)) return false;
+  const root = Math.sqrt(disc);
+  out[0] = Math.min(1, Math.max(0, (-B - root) / A));
+  out[1] = Math.min(1, Math.max(0, (-B + root) / A));
+  return out[1] > out[0];
+}
+
 export function createEffects(ctx) {
   const scene = ctx.scene;
   const camera = ctx.camera;
@@ -1520,6 +1581,29 @@ export function createEffects(ctx) {
 
   // ---- event handlers -------------------------------------------------------------------------
   const muzzle = new THREE.Vector3();
+  const nearShares = [0, 0];
+
+  /**
+   * A companion's streak that passes the camera: thin where it is near, in up to three pieces from
+   * the gun on. The pieces are parts of the one line and keep its timing (its tail races from the
+   * gun to the round's end through all of them), so the streak is seen as long as it was, no longer.
+   */
+  function squadStreak(x0, y0, z0, x1, y1, z1, width, life) {
+    const c = camera.position;
+    if (!nearPart(x0, y0, z0, x1, y1, z1, c.x, c.y, c.z, SQUAD_NEAR_LINE, SQUAD_NEAR_PART, nearShares)) {
+      tracers.spawn(x0, y0, z0, x1, y1, z1, width, life);
+      return;
+    }
+    const dx = x1 - x0;
+    const dy = y1 - y0;
+    const dz = z1 - z0;
+    const length = Math.sqrt(dx * dx + dy * dy + dz * dz);
+    const u0 = nearShares[0];
+    const u1 = nearShares[1];
+    if (u0 * length >= SQUAD_MIN_PIECE) tracers.spawn(x0, y0, z0, x1, y1, z1, width, life, 0, u0);
+    tracers.spawn(x0, y0, z0, x1, y1, z1, width * SQUAD_NEAR_WIDTH, life, u0, u1);
+    if ((1 - u1) * length >= SQUAD_MIN_PIECE) tracers.spawn(x0, y0, z0, x1, y1, z1, width, life, u1, 1);
+  }
 
   function onTrace(e) {
     if (!e || !e.to) return;
@@ -1537,11 +1621,16 @@ export function createEffects(ctx) {
     let sz = 0;
     let haveMuzzle = false;
     const weapons = ctx.weapons;
-    if (weapons && typeof weapons.getMuzzleWorldPosition === 'function') {
+    // A round of somebody else's gun (source 'squad': a companion of the second game) names its
+    // own muzzle in `from`: the streak starts there, and the player's gun has no part in it.
+    const own = e.source === 'squad';
+    if (!own && weapons && typeof weapons.getMuzzleWorldPosition === 'function') {
       weapons.getMuzzleWorldPosition(muzzle);
       haveMuzzle = muzzle.distanceToSquared(from) < MUZZLE_MAX_FROM_EYE * MUZZLE_MAX_FROM_EYE;   // false for NaN too
     }
-    if (haveMuzzle) {
+    if (own) {
+      sx = from.x; sy = from.y; sz = from.z;
+    } else if (haveMuzzle) {
       sx = muzzle.x; sy = muzzle.y; sz = muzzle.z;
     } else {
       // No usable muzzle: start low and to the right of the eye, where a gun would be.
@@ -1557,8 +1646,13 @@ export function createEffects(ctx) {
     if (length >= TRACER_MIN_LENGTH) {
       const lead = 0.35 / length;   // leave the muzzle flash itself clear
       const lookFor = TRACER_LOOKS[e.weaponId];
-      tracers.spawn(sx + tx * lead, sy + ty * lead, sz + tz * lead, to.x, to.y, to.z,
-        lookFor ? lookFor.width : 1, lookFor ? lookFor.life : TRACER_LIFE);
+      if (own) {
+        squadStreak(sx + tx * lead, sy + ty * lead, sz + tz * lead, to.x, to.y, to.z,
+          lookFor ? lookFor.width : 1, lookFor ? lookFor.life : TRACER_LIFE);
+      } else {
+        tracers.spawn(sx + tx * lead, sy + ty * lead, sz + tz * lead, to.x, to.y, to.z,
+          lookFor ? lookFor.width : 1, lookFor ? lookFor.life : TRACER_LIFE);
+      }
     }
 
     if (e.kind === 'world' || e.kind === 'barrel') {

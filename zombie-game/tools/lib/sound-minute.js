@@ -10,10 +10,21 @@
 // a blow on the ground, standing up. Gunfire runs through most of it: single pistol shots, the
 // rifle and the submachine gun at their own rates of fire, with hits, kills and groans.
 //
+// With `squad` asked for, the three companions fire through all of it as well, each as fast as
+// its gun fires, magazine after magazine (the submachine gun without the rests between its
+// bursts): more than any tide asks of them, and what the sound system must still carry.
+//
 // Plain JavaScript with no import: it runs in Node and in a page alike.
 
 export const MINUTE_SECONDS = 60;
 export const MINUTE_STEP = 1 / 60;
+
+/** Where the three companions stand round a player at the origin who looks north, and what each carries. */
+export const MINUTE_COMPANY = [
+  { id: 'zhou', gun: 'rifle', at: { x: 0, y: 1.4, z: 3.4 } },
+  { id: 'hui', gun: 'shotgun', at: { x: -1.7, y: 1.4, z: 2 } },
+  { id: 'shitou', gun: 'smg', at: { x: 1.7, y: 1.4, z: 2 } },
+];
 
 /** The level the stage's sound part reads its places from: one chain, one gate, one loudspeaker. */
 export const MINUTE_LEVEL = {
@@ -137,8 +148,11 @@ export function minuteScript(CONFIG) {
  * moves the audio clock itself.
  * @param {{CONFIG, createEvents, createAudio, createSound}} modules
  * @param {{campaign?: boolean}} [options]  campaign false: the same minute with the mode's part
- *   left out, so that only the wave game's sounds are heard (what the mix is compared with)
- * @returns {{ctx, events, audio, part, script, begin(), frame(time, dt): number, end()}}
+ *   left out, so that only the wave game's sounds are heard (what the mix is compared with).
+ *   squad true: the three companions fire through the whole minute (their rounds' streaks and
+ *   their reloads are sent as the game sends them); `squad` of the stage then counts
+ *   {rounds, reloads} sent
+ * @returns {{ctx, events, audio, part, script, squad, begin(), frame(time, dt): number, end()}}
  *   begin: the run is entered. frame: send what the script holds up to `time`, step the part and
  *   the sound system; returns how many entries were sent. end: the run is left
  */
@@ -162,6 +176,25 @@ export function createMinuteStage(modules, options = {}) {
   const part = options.campaign === false ? null : createSound(ctx, host);
   const script = minuteScript(CONFIG);
   let next = 0;
+  // The companions' guns, when asked for: when each fires next, and what its magazine holds.
+  const squad = { rounds: 0, reloads: 0 };
+  const guns = options.squad && part ? MINUTE_COMPANY.map((w) => ({ ...w, def: CONFIG.campaign.squad.guns[w.gun], next: 0, left: CONFIG.campaign.squad.guns[w.gun].mag })) : [];
+
+  function fireSquad(time) {
+    for (let i = 0; i < guns.length; i++) {
+      const g = guns[i];
+      if (time < g.next - 1e-9) continue;
+      events.emit('weapon:trace', { from: g.at, to: { x: 0, y: 1, z: -20 }, kind: 'zombie', normal: null, headshot: false, weaponId: g.gun, source: 'squad', who: g.id, index: i });
+      squad.rounds += 1;
+      g.left -= 1;
+      g.next = time + g.def.interval;
+      if (g.left > 0) continue;
+      events.emit('campaign:squad:reload', { who: g.id, index: i, gun: g.gun, seconds: g.def.reload, pressed: true, ...g.at });
+      squad.reloads += 1;
+      g.left = g.def.mag;
+      g.next = time + g.def.reload;
+    }
+  }
 
   function begin() {
     ctx.audio.unlock();
@@ -179,6 +212,7 @@ export function createMinuteStage(modules, options = {}) {
       else if (what === 'health') player.health = payload;
       else if (part || !what.startsWith('campaign:')) events.emit(what, payload);
     }
+    if (guns.length) fireSquad(time);
     host.run.time = time;
     if (part) part.step(dt);
     ctx.audio.update(dt);
@@ -189,5 +223,5 @@ export function createMinuteStage(modules, options = {}) {
     if (part) part.leave();
   }
 
-  return { ctx, events, audio: ctx.audio, part, script, director, survivor, host, chapter, begin, frame, end };
+  return { ctx, events, audio: ctx.audio, part, script, squad, director, survivor, host, chapter, begin, frame, end };
 }

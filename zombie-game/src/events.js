@@ -29,7 +29,7 @@
 //                                                      can pass. A shutter that opens while the director rests starts the road.
 //                                                      resumed: nobody worked it, the run began beyond it
 //  campaign:use      { id, kind, verb, time, still, blocked, refused }   the thing in reach of the player changed (id null:
-//                                                      nothing). kind 'kick'|'lift'|'fuse'|'chain'|'event'; verb and blocked are
+//                                                      nothing). kind 'kick'|'mate'|'fuse'|'chain'|'event'; verb and blocked are
 //                                                      keys of the string table; time: seconds to work it; still: standing
 //                                                      beside it works it; refused: null, or why it cannot be worked now, the
 //                                                      short name of `blocked`: at the last shutter 'outside' (another
@@ -71,6 +71,58 @@
 //                                                      try is given up. 'campaign:dead' and the failed run follow at once
 //  campaign:dead     { time, downs, zone, metres, state }   the bar ran out; `state`: the director's at the last going
 //                                                      down. The chapter has failed
+//  campaign:squad:placed { who, why:'far'|'lost', x, z, metres, from }   a companion that had lost the squad (farther
+//                                                      than squad.placeBeyond metres of path from the player, or
+//                                                      with no way to them for squad.placeAfter seconds) was put
+//                                                      at (x, z), `metres` of path behind the player, where no
+//                                                      survivor saw it; from {x, z}: where it stood
+//  campaign:squad:fire   { who, index, gun:'rifle'|'shotgun'|'smg', shots, target, x, y, z }   a companion's shot or
+//                         burst began (src/campaign/squadguns.js): who (its id) and its place in the squad after the
+//                         player (index 0, 1, 2), the gun, the rounds the burst sets out with (1 for the rifle and the
+//                         shotgun; a burst that loses its target ends early), the id of the infected shot at, and the
+//                         place of the gun's muzzle. Every round of it is told as its streak: 'weapon:trace' with
+//                         source 'squad' (below). A companion never sends 'weapon:fire': that is the player's shot
+//  campaign:squad:reload { who, index, gun, seconds, pressed, x, y, z }   a companion began to change a magazine, which
+//                         takes `seconds`; pressed: an awake infected was within CONFIG.campaign.squad.fight.threat
+//                         metres of it; (x, y, z): where the gun is
+//  (squad: rules. Harm, lifts and medicine among four, src/campaign/squadlife.js. `who`, `by`, `whom` are a companion's
+//  id ('zhou'|'hui'|'shitou') or 'you' for the player. None of these is said in a run of one, or with
+//  CONFIG.campaign.squad.armed off.)
+//  campaign:squad:hurt   { who, amount, health }        a companion lost `amount` health (half of what the blow would
+//                         have cost the player); on the blow that fells them 'campaign:squad:down' is said first
+//  campaign:squad:down   { who, count, bar, x, z }      a companion went down: their `count`-th fall, `bar` seconds to live
+//  campaign:squad:coming { who, whom, metres }          a companion has set out to lift `whom` and has `metres` of path
+//                         to go (null: no way known); said again, at most every CONFIG.campaign.squad.coming seconds,
+//                         while the whole metres change
+//  campaign:squad:lift   { phase:'start'|'done'|'broken', by, whom, seconds }   a lift began beside the one on the ground,
+//                         was finished after `seconds`, or was broken (the one on the ground is out of reach, the one
+//                         who lifts went down or was called away, the player let go; a blow on the one who lifts only
+//                         when CONFIG.campaign.rules.lift.blowBack is the whole ring); by 'you': the player's ring on
+//                         a companion
+//  campaign:squad:setback { by, whom, seconds, at, back }   a blow on the one who lifts took `back` seconds from the ring
+//                         of a lift that goes on (CONFIG.campaign.rules.lift.blowBack, never under nothing): of
+//                         `seconds` the ring now holds `at`. A reader that draws the ring steps it back to at / seconds
+//  campaign:squad:give   { by, whom, health }           a medicine box was used on somebody else: a companion's on the
+//                         player (whom 'you'), or the player's on a companion (by 'you'); health: theirs after it
+//  campaign:squad:heal   { who, health }                a companion used their own box on themselves
+//  campaign:squad:take   { who, kind:'box', spot }      a companion picked a medicine box up from item spot `spot`
+//                         ('campaign:take' is the player's alone)
+//  campaign:squad:dead   { who, x, z }                  a companion's bar ran out: dead, where they lie, until the player
+//                         passes the next checkpoint
+//  campaign:squad:back   { who, health, at }            a dead companion stands again, at checkpoint `at`
+//  Beside a squad that can be harmed these carry more: 'campaign:use' has kind 'mate' with `who` (verb 'lift': a
+//  companion on the ground in reach; verb 'give': the companion the player's medicine box would go to, time 0, no
+//  ring); 'campaign:heal' has `whom` (a companion's id) on start, cancel and done when the box is for a companion, and
+//  refused has why 'wait' (on the ground with a box, while a companion on their feet can lift); 'campaign:dead' has
+//  why:'bar'|'giveup'|'allDown'; 'campaign:end' has lost:'bar'|'giveup'|'allDown'|'other' on a failed try and
+//  arrived:['you', ...ids] on a finished chapter; 'campaign:squad:placed' has why 'door' for a companion put beside
+//  the player because a door or the gate's hold had waited CONFIG.campaign.squad.doorWait seconds for them.
+//  campaign:squad:say { who, key, about }             a companion says a line (src/campaign/squadtalk.js, which alone
+//                                                      sends it): who 'zhou'|'hui'|'shitou'; key: the line's entry in
+//                                                      the string table ('campaign.squad.line.…', filled with {who},
+//                                                      the speaker's name, and {name}, the name of `about`); about: the
+//                                                      companion the line names, or null. The HUD shows it in the
+//                                                      notice lane and src/campaign/squadblip.js sounds its two notes
 //  campaign:checkpoint { id, zh, en, time, how:'start'|'passed'|'resume'|'refused', stored }   a checkpoint was reached
 //                                                      and stored (refused: storage would not take it), or a run began
 //                                                      at the stored one
@@ -79,9 +131,11 @@
 //                                                      'none' (src/campaign/guide.js), key: the objective line's key in
 //                                                      the string table, place: the id of the next named place ahead
 //  campaign:coach    { id, args }                       a coach line came up: id 'take'|'box'|'cap'|'sleeper'|'saved'|
-//                                                      'gate'|'speaker' (src/campaign/coach.js), args: what its sentence is
-//                                                      filled with; 'sleeper' also has metres: how far the sleeper it
-//                                                      was said of stood. Once for a save
+//                                                      'gate'|'speaker', and in a run with companions 'lift'|'down'|
+//                                                      'rejoin' (src/campaign/coach.js), args: what its sentence is
+//                                                      filled with ('rejoin': who, the companion's id); 'sleeper'
+//                                                      also has metres: how far the sleeper it was said of stood.
+//                                                      Once for a save
 //  game:pause        {}        game:resume {}
 //  resize            { width, height }                   viewport size in CSS pixels
 //  quality:change    { quality }                         ctx.quality was replaced/mutated
@@ -103,6 +157,9 @@
 //
 //  weapon:fire       { weaponId, muzzle:Vec3, dir:Vec3, hitZombie:boolean }   one trigger pull, after its pellets resolved
 //  weapon:trace      { from:Vec3, to:Vec3, kind:'zombie'|'world'|'barrel'|'none', normal:Vec3|null, headshot:boolean, weaponId }
+//                    A round of a companion's gun (the second game) is told the same way with three fields more:
+//                    source:'squad', who (the companion's id) and index (its place in the squad after the player);
+//                    its `from` is that gun's own muzzle, where the streak starts (the player's rounds have no `source`)
 //  weapon:hit        { weaponId }                        a launcher shell's blast hurt a zombie (a bullet's hit is weapon:fire's hitZombie)
 //  weapon:dryfire    { weaponId }
 //  weapon:reload     { weaponId, duration }              reload started
@@ -118,7 +175,8 @@
 //                                                        tens of cm of its path): where its trail of sparks goes
 //
 //  zombie:spawn      { zombie }
-//  zombie:hit        { zombie, damage, point:Vec3, dir:Vec3, headshot, killed, source }   source: 'bullet'|'explosion'
+//  zombie:hit        { zombie, damage, point:Vec3, dir:Vec3, headshot, killed, source }   source: 'bullet'|'explosion',
+//                    or 'squad' for a companion's round in the second game (then weaponId in zombie:killed is its gun)
 //  zombie:killed     { zombie, type, position:Vec3, headshot, source, weaponId }
 //  zombie:attack     { zombie, type, position:Vec3 }     melee swing started
 //  zombie:groan      { type, position:Vec3 }             idle vocalisation

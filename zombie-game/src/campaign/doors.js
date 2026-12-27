@@ -73,7 +73,9 @@ export function createDoors(ctx, host) {
     if (!zone) return WHY_OUTSIDE;
     let doorway = false;
     for (const s of host.squad) {
-      if (s.alive === false || inside(zone, s)) continue;
+      // A stand-in holds nobody up (src/campaign/squad.js): it is not asked to be inside. Neither
+      // is a companion who is on the ground or dead: whoever is not on their feet is left (H-5).
+      if (s.alive === false || s.standIn || (s.downed && s.pos !== player.pos) || inside(zone, s)) continue;
       if (s.pos !== player.pos) return WHY_OUTSIDE;
       doorway = true;
     }

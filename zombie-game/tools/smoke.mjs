@@ -46,6 +46,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { openGame, realErrors, screenshot, watchPage } from './lib/browser.mjs';
 import { HTML_LANG, LANGUAGES, LANGUAGE_NAMES, stringTables } from '../src/i18n.js';
+import { CONFIG } from '../src/config.js';
+import { SQUAD_MARK_KEY, SQUAD_ORDER, coachKey } from '../src/hud.js';
 
 const EVERY_LANGUAGE = 'both';
 const USAGE = `usage: node tools/smoke.mjs [--lang ${[...LANGUAGES, EVERY_LANGUAGE].join('|')}] [--waves n] [--timeout seconds] [--scale n] [--shots dir] [--no-fallback] [--no-mobile]`;
@@ -402,6 +404,15 @@ const otherLanguage = (lang) => LANGUAGES.find((other) => other !== lang);
 // same way: an entry of the tables may keep its words together with no-break spaces.
 const tidied = (text) => text.replace(/\s+/g, ' ').trim();
 const PARAMETER = /\{\w+\}/g;
+// A page whose runs have companions (CONFIG.campaign.squad.size over 1) offers the second game as its first
+// chapter and says what comes after it (owner's decision H-8; src/hud.js CG_WORDS): the entries a page of a
+// run of one reads, and those a page of four reads in their place.
+const FOUR = CONFIG.campaign.squad.size > 1;
+const FOUR_WORDING = {
+  'campaign.title.about': 'campaign.squad.title.about', 'campaign.title.done': 'campaign.squad.title.done', 'campaign.title.fresh': 'campaign.squad.title.fresh',
+  'campaign.pause.restart': 'campaign.squad.pause.restart', 'campaign.end.next': 'campaign.squad.end.next',
+};
+const roadKey = (key) => (FOUR ? FOUR_WORDING[key] : key);
 // Controls that read one entry of the tables each, whatever screen is up: [selector, key].
 const MENU_WORDING = [
   ['#btn-start .btn-lines > span:first-child', 'hud.menu.start'], ['#btn-resume span', 'hud.menu.resume'], ['#btn-again span', 'hud.menu.again'],
@@ -409,7 +420,7 @@ const MENU_WORDING = [
   ['#set-language legend', 'hud.settings.language'],
   // ... and those of the second game (src/lang/campaign.js).
   ['#btn-campaign > span:first-child', 'campaign.mode'], ['#btn-walk', 'campaign.end.walk'], ['#btn-pause-retry > span:first-child', 'campaign.menu.retry'],
-  ['#end-next', 'campaign.end.next'],
+  ['#end-next', roadKey('campaign.end.next')],
 ];
 // The spine of the menu names the screen that is up, or the open panel. The second game's screens are named
 // "road: ..." here: its title and pause screens are the wave game's, a chapter that was lost has the spine of
@@ -457,6 +468,8 @@ function fixedWording(lang, screen, touch) {
 // are all there may be, each once: any other element with such a mark, and a second element that
 // passes for one of these, would be a way to pass off a missing translation.
 const optionOf = (lang) => `label[for="set-language-${lang}"]`;
+// (The one character on a companion's plate is no ornament: it is the page's own language, an entry of the
+// tables like any other text, and is held to them where the plates are checked.)
 const ORNAMENT_SELECTORS = ['.seal', '.name-alt', ...LANGUAGES.map(optionOf)];
 
 /**
@@ -485,6 +498,9 @@ function ornaments(lang) {
  * One rule per entry of the other languages that is a string: a pattern for the whole of it, a
  * parameter standing for any text. Left out are an entry that is the same in `lang`, one that is
  * nothing but parameters, and one that some entry of `lang` reads like (the page may then say it).
+ * Left out too is the one character on a companion's plate: the English page's is a single letter, which a
+ * Chinese page shows as the cap of a key (the S of W A S D). The plates are held to the page's language where
+ * they are checked (squadHud), before and after the language is switched.
  */
 function foreignWording(lang) {
   const own = Object.values(TABLES[lang]).filter((entry) => typeof entry === 'string').map(tidied);
@@ -492,7 +508,7 @@ function foreignWording(lang) {
   for (const other of LANGUAGES) {
     if (other === lang) continue;
     for (const [key, entry] of Object.entries(TABLES[other])) {
-      if (typeof entry !== 'string' || entry === TABLES[lang][key] || !tidied(entry.replace(PARAMETER, ''))) continue;
+      if (typeof entry !== 'string' || entry === TABLES[lang][key] || !tidied(entry.replace(PARAMETER, '')) || key.startsWith(SQUAD_MARK_KEY)) continue;
       const fixed = tidied(entry).split(PARAMETER).map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
       const pattern = new RegExp(`^${fixed.join('.+')}$`, 'u');
       if (!own.some((words) => pattern.test(words))) rules.push({ pattern, key, lang: other });
@@ -1553,7 +1569,16 @@ async function roadStage(page, pass) {
   await frames(page);
   let r = await road(page);
   check('road: nothing of the second game is stored before it is played', !r.keys.includes(ROAD_KEY), `stored: ${r.keys.join(', ') || 'nothing'}`);
-  check('road: the title offers the second game from its beginning, and says what it is', await visible(page, '#btn-campaign') && (await reads(page, '#btn-campaign-line')) === tidied(wording(lang, 'campaign.title.about'))
+  // The companions' figures are in the scene for the length of a run of the second game and at no other time:
+  // the objects named 'squad:...' (src/campaign/squadlook.js), and how many objects the scene holds.
+  const figures = () => page.evaluate(() => {
+    const G = window.__game; const names = []; let n = 0; let shown = 0;
+    G.ctx.scene.traverse((o) => { n += 1; if (typeof o.name === 'string' && o.name.startsWith('squad:')) { names.push(o.name); if (o.isMesh && o.visible) shown += 1; } });
+    return { names, n, shown, survivors: G.ctx.survivors.length, size: G.ctx.config.campaign.squad.size };
+  });
+  let drawn = await figures();
+  check('road: no figure of a companion is in the scene of the wave game and its title', drawn.names.length === 0 && drawn.survivors === 1, `${drawn.names.join(', ') || 'none'}; ${drawn.survivors} in the wave game's list`);
+  check('road: the title offers the second game from its beginning, and says what it is', await visible(page, '#btn-campaign') && (await reads(page, '#btn-campaign-line')) === tidied(wording(lang, roadKey('campaign.title.about')))
     && await visible(page, '#btn-campaign-line') && !(await visible(page, '#btn-fresh')), `the button's second line reads ${quote(await reads(page, '#btn-campaign-line'))}`);
   // The wave game's record stands in the wave game's own button, under its name; with no record the line is empty.
   const recordLine = await page.evaluate(() => { const el = document.querySelector('#title-best'); return { inside: !!el && el.closest('button') === document.querySelector('#btn-start'), text: el ? el.textContent.trim() : null }; });
@@ -1580,6 +1605,143 @@ async function roadStage(page, pass) {
   await press('#btn-campaign');
   check('road: the title\'s button starts the chapter', await untilRoad(() => window.__game.ctx.state.mode === 'playing' && window.__game.ctx.game === 'campaign' && window.__game.campaign.snapshot().state === 'playing'));
   await frames(page, 3);
+  drawn = await figures();
+  check('road: the companions walk with the player and are drawn: a figure for each, and their lamps', drawn.survivors === drawn.size && drawn.size === 4 && drawn.shown === 3
+    && drawn.names.join() === 'squad:look,squad:zhou,squad:hui,squad:shitou,squad:glows', `${drawn.survivors} survivors, ${drawn.shown} figures shown: ${drawn.names.join(', ') || 'none'}`);
+  // ---- the companions' guns ----
+  // Each carries its gun with a full magazine; a blast at their feet asks nothing of their bodies
+  // (no survivor's weapon harms a survivor, owner's decision H-2); and an infected put behind the
+  // player, where the player does not look, is shot by a companion: a round of source 'squad'
+  // whose streak starts at that companion's own gun, not at the player's.
+  const gunsCarried = await page.evaluate(() => window.__game.campaign.snapshot().squad.map((m) => [m.id, m.gun, m.mag, m.reloading, m.target]));
+  check('road: the companions carry the rifle, the shotgun and the SMG, each with a full magazine', JSON.stringify(gunsCarried) === JSON.stringify([['you', null, 0, false, null], ['zhou', 'rifle', 10, false, null], ['hui', 'shotgun', 6, false, null], ['shitou', 'smg', 30, false, null]]), JSON.stringify(gunsCarried));
+  const blast = await page.evaluate(() => {
+    const G = window.__game; const ctx = G.ctx; const K = ctx.config.campaign.squad;
+    const mates = ctx.survivors.slice(1);
+    let asked = 0;
+    const kept = mates.map((b) => b.damage);
+    mates.forEach((b, i) => { b.damage = (...args) => { asked += 1; return kept[i].apply(b, args); }; });
+    const armed = K.armed;
+    K.armed = true;
+    const before = mates.map((b) => b.health);
+    try {
+      ctx.explode(mates[0].pos, { radius: 7, damage: 320, playerDamage: 0, source: 'grenade' });
+    } finally {
+      K.armed = armed;
+      mates.forEach((b, i) => { b.damage = kept[i]; });
+    }
+    return { asked, before, after: mates.map((b) => b.health) };
+  });
+  check('road: a grenade\'s blast at a companion\'s feet harms no companion', blast.asked === 0 && JSON.stringify(blast.before) === JSON.stringify(blast.after), `their bodies were asked ${blast.asked} times; health ${blast.before.join(', ')} before, ${blast.after.join(', ')} after`);
+  const shotAt = await page.evaluate(() => {
+    const G = window.__game; const ctx = G.ctx; const P = ctx.player;
+    const nav = G.campaign.chapter.fields.bySurvivor[0];
+    // A walkable place 3.5 to 7 m from the player with a free line, behind them, and 2 m from every companion.
+    let spot = null;
+    for (let r = 3.5; r <= 7 && !spot; r += 0.5) {
+      for (let a = 0; a < 24 && !spot; a++) {
+        const x = P.pos.x + Math.cos((a * Math.PI) / 12) * r; const z = P.pos.z + Math.sin((a * Math.PI) / 12) * r;
+        const ahead = (-Math.sin(P.yaw) * (x - P.pos.x) - Math.cos(P.yaw) * (z - P.pos.z)) / r;
+        if (ahead > -0.3 || !nav.isWalkable(x, z) || !nav.hasLineOfSight(P.pos.x, P.pos.z, x, z)) continue;
+        if (ctx.survivors.slice(1).some((b) => Math.hypot(b.pos.x - x, b.pos.z - z) < 2 || !nav.hasLineOfSight(b.pos.x, b.pos.z, x, z))) continue;
+        spot = { x, z };
+      }
+    }
+    if (!spot) return null;
+    const z = ctx.zombies.spawn('walker', spot.x, spot.z, { hpMul: 50, speedMul: 0.001 }, { rise: false });
+    const seen = { rounds: [], hits: 0, playerShots: 0, zombie: !!z };
+    window.__squadShot = seen;
+    seen.offs = [
+      ctx.events.on('weapon:trace', (e) => { if (e.source === 'squad') seen.rounds.push({ who: e.who, index: e.index, gun: e.weaponId, from: [e.from.x, e.from.y, e.from.z] }); }),
+      ctx.events.on('zombie:hit', (e) => { if (e.zombie === z && e.source === 'squad') seen.hits += 1; }),
+      ctx.events.on('weapon:fire', () => { seen.playerShots += 1; }),
+    ];
+    seen.target = z;
+    return spot;
+  });
+  if (shotAt) {
+    const fired = await untilRoad(() => window.__squadShot.rounds.length >= 2 && window.__squadShot.hits >= 1);
+    const told = await page.evaluate(() => {
+      const G = window.__game; const ctx = G.ctx; const seen = window.__squadShot;
+      for (const off of seen.offs) if (typeof off === 'function') off();
+      if (seen.target) ctx.zombies.remove(seen.target);
+      const r = seen.rounds[0] || null;
+      const b = r ? ctx.survivors[r.index + 1] : null;
+      const own = r ? Math.hypot(r.from[0] - b.pos.x, r.from[2] - b.pos.z) : null;
+      const theirs = r ? Math.hypot(r.from[0] - ctx.player.pos.x, r.from[2] - ctx.player.pos.z) : null;
+      delete window.__squadShot;
+      return { rounds: seen.rounds.length, hits: seen.hits, playerShots: seen.playerShots, first: r, own, theirs, id: b ? b.id : null };
+    });
+    check('road: a companion shoots an infected the player does not look at: its round is the squad\'s, starts at its own gun and strikes; the player has not fired',
+      fired && told.first !== null && told.first.who === told.id && told.own < 1.4 && told.theirs > 0.6 && told.first.from[1] > 0.8 && told.first.from[1] < 2 && told.playerShots === 0,
+      told.first ? `${told.rounds} rounds, ${told.hits} hits; the first by ${told.first.who} with the ${told.first.gun}, its streak from ${told.own.toFixed(2)} m of its body and ${told.theirs.toFixed(2)} m of the player, ${told.first.from[1].toFixed(2)} m up` : `${told.rounds} rounds`);
+    await untilRoad(() => window.__game.campaign.snapshot().squad.every((m) => m.target === null));
+  } else {
+    check('road: a companion shoots an infected the player does not look at: its round is the squad\'s, starts at its own gun and strikes; the player has not fired', false, 'no place behind the player was found to put an infected');
+  }
+  // squad: rules. A companion can be harmed (owner's decision H-1): a blow costs them their share
+  // of it (rules.teammateDamageMul), the blow that would kill puts them on the ground with the
+  // first bar, and with nothing awake about somebody lifts them: they stand with rules.liftHealth.
+  const fall = await page.evaluate(() => {
+    const G = window.__game; const ctx = G.ctx;
+    const seen = window.__squadFall = { facts: [], offs: [] };
+    for (const name of ['campaign:squad:hurt', 'campaign:squad:down', 'campaign:squad:lift']) {
+      seen.offs.push(ctx.events.on(name, (e) => seen.facts.push([name.slice(15), e.who || e.whom, e.phase || null, e.by || null])));
+    }
+    const b = ctx.survivors[2];
+    const before = b.health;
+    const dealt = b.damage(40, b.pos, 'acid');
+    b.damage(5000, b.pos, 'acid');
+    return { id: b.id, before, dealt, health: b.health, downed: b.downed, alive: b.alive };
+  });
+  const lay = await untilRoad(() => { const m = window.__game.campaign.snapshot().squad[2]; return m.down === true && m.doing === 'down'; });
+  const onGround = await page.evaluate(() => { const m = window.__game.campaign.snapshot().squad[2]; return { down: m.down, dead: m.dead, health: m.health, bar: m.bar, barMax: m.barMax, downs: m.downs, doing: m.doing }; });
+  check('road: a companion who is struck loses their share of the blow; the blow that would kill puts them on the ground, alive, with the first bar',
+    lay && Math.abs(fall.dealt - 40 * CONFIG.campaign.rules.teammateDamageMul) < 1e-6 && fall.dealt < 40 && fall.health === 1 && fall.downed === true && fall.alive === true && onGround.barMax === 40 && onGround.bar > 30 && onGround.bar <= 40 && onGround.downs === 1 && onGround.doing === 'down',
+    `${fall.id}: ${fall.dealt} of 40 taken at ${fall.before} health; then down ${onGround.down}, health ${onGround.health}, bar ${onGround.bar.toFixed(1)} of ${onGround.barMax} s`);
+  // The player steps beside them (on a side where nothing lies to be taken): the prompt says what
+  // the use control would do, in the page's language. Then the player is back where they stood.
+  const besideMate = await page.evaluate(() => {
+    const G = window.__game; const ctx = G.ctx; const P = ctx.player; const b = ctx.survivors[2];
+    const nav = G.campaign.chapter.fields.bySurvivor[0];
+    const lying = G.campaign.part('items').lying;
+    const was = [P.pos.x, P.pos.z];
+    for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1], [0.7, 0.7], [-0.7, 0.7], [0.7, -0.7], [-0.7, -0.7]]) {
+      const x = b.pos.x + dx; const z = b.pos.z + dz;
+      if (!nav.isWalkable(x, z) || lying.some((t) => Math.hypot(t.x - x, t.z - z) < 2.2)) continue;
+      P.pos.set(x, 0, z); P.vel.set(0, 0, 0);
+      return { was, at: [x, z] };
+    }
+    return { was, at: null };
+  });
+  const mateNamed = besideMate.at !== null && await untilRoad(() => window.__game.campaign.snapshot().use.id === 'mate:hui');
+  const mateVerb = await reads(page, '#cg-verb');
+  const mateHow = await reads(page, '#cg-how');
+  await page.evaluate(([x, z]) => { const P = window.__game.ctx.player; P.pos.set(x, 0, z); P.vel.set(0, 0, 0); }, besideMate.was);
+  check('road: beside a companion on the ground the prompt says to lift them, by their name, and how, in the page\'s language',
+    mateNamed && mateVerb === tidied(wording(lang, 'campaign.squad.use.lift').replace('{name}', wording(lang, 'campaign.squad.name.hui'))) && mateHow === tidied(wording(lang, pass.touch ? 'campaign.prompt.touchStill' : 'campaign.prompt.still')), `${quote(mateVerb)} ${quote(mateHow)}`);
+  // Waited for by the game's clock, 20 s of it: on a busy machine the five the lift takes can be more than a minute.
+  const liftDone = () => { const m = window.__game.campaign.snapshot().squad[2]; return !m.down && window.__squadFall.facts.some((f) => f[0] === 'lift' && f[2] === 'done'); };
+  const liftBy = await page.evaluate(() => window.__game.campaign.snapshot().time + 20);
+  await until(page, (t) => window.__game.campaign.snapshot().time > t || window.__squadFall.facts.some((f) => f[0] === 'lift' && f[2] === 'done'), liftBy, 240000);
+  const up = await page.evaluate(liftDone);
+  const stood = await page.evaluate(() => {
+    const G = window.__game; const seen = window.__squadFall;
+    for (const off of seen.offs) if (typeof off === 'function') off();
+    delete window.__squadFall;
+    const m = G.campaign.snapshot().squad[2];
+    const done = seen.facts.find((f) => f[0] === 'lift' && f[2] === 'done') || null;
+    const row = { health: m.health, down: m.down, dead: m.dead, by: done ? done[3] : null, whom: done ? done[1] : null, said: seen.facts.map((f) => f[0] + (f[2] ? ':' + f[2] : '')).join(' ') };
+    // The run goes on with everybody whole.
+    const b = G.ctx.survivors[2];
+    b.heal(b.maxHealth);
+    const rec = G.campaign.part('squad').records()[1];
+    if (rec) rec.downs = 0;
+    return row;
+  });
+  check('road: a companion on the ground is lifted, by another companion or by the player beside them, and stands with 25 health',
+    up && stood.health === 25 && stood.down === false && stood.dead === false && stood.whom === fall.id && stood.by !== null && stood.by !== fall.id,
+    `lifted by ${stood.by}; health ${stood.health}; said: ${stood.said}`);
   r = await road(page);
   const goal = await reads(page, '#cg-goal-text');
   check('road: the objective is on screen in the page\'s language', r.guide !== null && goal === tidied(wording(lang, r.guide)) && await page.evaluate(() => document.querySelector('#cg-goal').classList.contains('is-on')),
@@ -1679,7 +1841,8 @@ async function roadStage(page, pass) {
     await frames(page, 2);
     const line = await reads(page, '#hud-coach');
     const lineOn = await page.evaluate(() => { const el = document.querySelector('#hud-coach'); return el.classList.contains('is-on') && el.classList.contains('is-line'); });
-    check('road: the line is on screen in the page\'s language', lineOn && line === tidied(wording(lang, pass.touch ? 'campaign.coach.touchBox' : 'campaign.coach.box')), quote(line));
+    // (Among four it is the sentence that says the box can be given; a page of a run of one keeps the prologue's.)
+    check('road: the line is on screen in the page\'s language', lineOn && line === tidied(wording(lang, coachKey('box', pass.touch, FOUR))), quote(line));
     // A toast counts as told for its 2.8 s on the run's clock and fades on the real one, and this wait ran the run's
     // clock at four times its pace: a toast of the wait is given the rest of its real seconds (the line stays up
     // 6 s of the run's clock, which now runs at its own pace), and then nothing may be up beside the line.
@@ -1762,18 +1925,25 @@ async function roadStage(page, pass) {
   await frames(page);
   r = await road(page);
   check('road: the player is down before the chapter is lost', r.act === 'down' && r.downs === 1 && r.downsAll === 1, `act ${r.act || 'none'}, down ${r.downs}, in every try ${r.downsAll}`);
-  // The down view says the way up as the survivor part gives it (its snapshot's `reach`): the box that is carried;
-  // or one a crawl gets to, with its metres and an arrow; or none, and then the way out of the try where it is offered.
+  // The down view says the way up as the rules give it. With a companion on their feet the way up is their hand:
+  // the view names who comes (or says that help is coming until one is named) and offers no box, carried or
+  // lying near, and no way out of the try (the rules refuse both then). With nobody to come it is the survivor
+  // part's `reach`: the box that is carried; or one a crawl gets to, with its metres and an arrow; or none, and
+  // then the way out of the try where it is offered.
   const downView = await page.evaluate(() => {
-    const s = window.__game.campaign.snapshot().survivor;
+    const c = window.__game.campaign.snapshot();
+    const s = c.survivor;
     const on = (id) => document.getElementById(id).classList.contains('is-on');
-    return { boxes: s.boxes, reach: s.reach, way: document.getElementById('cg-down-way').textContent.replace(/\s+/g, ' ').trim(), arrow: on('cg-down-arrow'), give: on('cg-down-give') };
+    const read = (id) => document.getElementById(id).textContent.replace(/\s+/g, ' ').trim();
+    const help = (c.squad || []).slice(1).some((m) => m.dead !== true && m.down !== true);
+    return { boxes: s.boxes, reach: s.reach, way: read('cg-down-way'), arrow: on('cg-down-arrow'), give: on('cg-down-give'), help, mate: on('cg-down-mate') ? read('cg-down-mate-text') : '' };
   });
-  const downWants = downView.boxes > 0 ? { way: wording(lang, pass.touch ? 'campaign.down.touchBox' : 'campaign.down.box'), arrow: false, give: false }
-    : downView.reach && downView.reach.box ? { way: filled(lang, 'campaign.down.reach', { n: Math.max(1, Math.round(downView.reach.box.metres)) }), arrow: true, give: false }
-      : { way: wording(lang, 'campaign.down.none'), arrow: false, give: !!downView.reach && downView.reach.giveUp.offered };
+  const downWants = downView.help ? { way: downView.mate ? '' : wording(lang, 'campaign.med.wait'), arrow: false, give: false }
+    : downView.boxes > 0 ? { way: wording(lang, pass.touch ? 'campaign.down.touchBox' : 'campaign.down.box'), arrow: false, give: false }
+      : downView.reach && downView.reach.box ? { way: filled(lang, 'campaign.down.reach', { n: Math.max(1, Math.round(downView.reach.box.metres)) }), arrow: true, give: false }
+        : { way: wording(lang, 'campaign.down.none'), arrow: false, give: !!downView.reach && downView.reach.giveUp.offered };
   check('road: the down view names the way up as the rules give it', !!downView.reach && downView.way === tidied(downWants.way) && downView.arrow === downWants.arrow && downView.give === downWants.give,
-    `${downView.boxes} carried, reach ${JSON.stringify(downView.reach)}; the view: ${quote(downView.way)}, arrow ${downView.arrow}, way out ${downView.give}; expected ${quote(tidied(downWants.way))}, ${downWants.arrow}, ${downWants.give}`);
+    `${downView.boxes} carried, a companion on their feet ${downView.help}, reach ${JSON.stringify(downView.reach)}; the view: ${quote(downView.way)}, the companions' line ${quote(downView.mate)}, arrow ${downView.arrow}, way out ${downView.give}; expected ${quote(tidied(downWants.way))}, ${downWants.arrow}, ${downWants.give}`);
   await page.evaluate(() => window.__game.campaign.fail());
   check('road: a failure shows the failed screen', await untilRoad(() => { const d = document.querySelector('#hud-root').dataset; return d.screen === 'chapterend' && d.end === 'failed'; }));
   await until(page, () => !document.querySelector('#menu').classList.contains('is-arming'));
@@ -1870,8 +2040,28 @@ async function roadStage(page, pass) {
   const numbers = [await reads(page, '#end-time'), await reads(page, '#end-downs'), await reads(page, '#end-retries')];
   // The times down are those of every try since the chapter was begun (the lost try's one), not the arriving try's own.
   const wanted = [clockText(r.clock), tidied(filled(lang, 'campaign.end.count', { n: r.downsAll })), tidied(filled(lang, 'campaign.end.count', { n: 1 }))];
-  check('road: it shows the time, the times down of every try and the retries', r.downsAll === 1 && r.downs === 0 && JSON.stringify(numbers) === JSON.stringify(wanted) && await visible(page, '#end-downs') && await visible(page, '#end-retries'),
-    `${JSON.stringify(numbers)}, expected ${JSON.stringify(wanted)}; down ${r.downs} in the try that arrived, ${r.downsAll} in every try`);
+  // A run of one shows the two counts; a run with companions shows a lamp for each survivor and the metres in
+  // their place (owner's decision H-10), and no count of anybody's.
+  if (!FOUR) {
+    check('road: it shows the time, the times down of every try and the retries', r.downsAll === 1 && r.downs === 0 && JSON.stringify(numbers) === JSON.stringify(wanted) && await visible(page, '#end-downs') && await visible(page, '#end-retries'),
+      `${JSON.stringify(numbers)}, expected ${JSON.stringify(wanted)}; down ${r.downs} in the try that arrived, ${r.downsAll} in every try`);
+  } else {
+    const end = await page.evaluate(() => {
+      const squad = window.__game.campaign.snapshot().squad;
+      const lamps = [...document.querySelectorAll('#end-lamps .end-lamp')].filter((el) => !el.hidden && el.getBoundingClientRect().width > 0);
+      return {
+        up: lamps.map((el) => el.dataset.who), lit: lamps.filter((el) => el.classList.contains('is-lit')).map((el) => el.dataset.who),
+        shapes: lamps.filter((el) => el.querySelector('svg.cg-shape')).length, colours: new Set(lamps.map((el) => getComputedStyle(el).getPropertyValue('--mate').trim())).size,
+        squad: squad.map((m) => m.id), arrived: squad.filter((m) => !m.dead && !m.down).map((m) => m.id), metres: window.__game.campaign.snapshot().metres,
+      };
+    });
+    const far = tidied(filled(lang, 'campaign.squad.end.far', { n: Math.round(end.metres) }));
+    check('road: it shows a lamp for each of the four, lit for those who arrived, each with a shape in a colour of its own', end.up.join() === end.squad.join() && end.up.length === CONFIG.campaign.squad.size
+      && end.lit.join() === end.arrived.join() && end.lit.length > 0 && end.shapes === end.up.length && end.colours === end.up.length,
+      `lamps for ${end.up.join(', ') || 'nobody'}, lit for ${end.lit.join(', ') || 'nobody'}; the run had ${end.squad.join(', ')}, arrived ${end.arrived.join(', ')}; ${end.shapes} shapes, ${end.colours} colours`);
+    check('road: ... the time and the metres, and no count of anybody\'s', numbers[0] === wanted[0] && (await reads(page, '#end-metres')) === far && await visible(page, '#end-metres') && await visible(page, '#end-lamps')
+      && !(await visible(page, '#end-downs')) && !(await visible(page, '#end-retries')), `time ${quote(numbers[0])}, expected ${quote(wanted[0])}; metres ${quote(await reads(page, '#end-metres'))}, expected ${quote(far)}`);
+  }
   check('road: it says what comes next, and offers to walk it again or to quit', await visible(page, '#end-next') && await visible(page, '#btn-walk') && await visible(page, '#btn-quit')
     && !(await visible(page, '#btn-retry')) && !(await visible(page, '#end-checkpoint')) && r.focus === 'btn-quit', `focus on ${r.focus || 'nothing'}`);
   check('road: a finished chapter clears its checkpoint and is kept as done', r.kept === null && r.done.includes('c1'), `checkpoint ${r.kept ? r.kept.id : 'none'}, done: ${r.done.join(', ') || 'none'}`);
@@ -1882,9 +2072,11 @@ async function roadStage(page, pass) {
   await frames(page);
   const best = await page.evaluate((key) => { const c = JSON.parse(window.localStorage.getItem(key)).chapters.c1; return c.best > 0 ? c.best : c.time; }, ROAD_KEY);
   check('road: with the chapter finished the title says so, with the best time, and offers it from its beginning',
-    (await reads(page, '#btn-campaign-line')) === tidied(filled(lang, 'campaign.title.done', { time: clockText(best) })) && !(await visible(page, '#btn-fresh')),
+    (await reads(page, '#btn-campaign-line')) === tidied(filled(lang, roadKey('campaign.title.done'), { time: clockText(best) })) && !(await visible(page, '#btn-fresh')),
     `the button's second line reads ${quote(await reads(page, '#btn-campaign-line'))}, the best time stored is ${fmt(best)} s`);
   check('road: a chapter that has ended leaves the result screen\'s elements as they were', (await resultTree()) === resultBefore, `${await resultTree()} elements, ${resultBefore} before`);
+  drawn = await figures();
+  check('road: back on the title no figure of a companion is left in the scene', drawn.names.length === 0 && drawn.survivors === 1, `${drawn.names.join(', ') || 'none'}; ${drawn.survivors} in the wave game's list`);
   check('road: back on the title the hint at the foot of the play screen has its own words again', await page.evaluate(() => { const c = document.querySelector('#hud-coach').classList; return !c.contains('is-line') && !c.contains('is-road') && !c.contains('is-covered'); }));
 
   // --- a run that is left at a checkpoint, and the page loaded again -------------------------------
@@ -1909,7 +2101,7 @@ async function roadStage(page, pass) {
   const goesOn = tidied(filled(lang, 'campaign.title.continue', { name: place }));
   r = await road(page);
   check('road: the title says where the run goes on, and offers to start over', (await reads(page, '#btn-campaign-line')) === goesOn && await visible(page, '#btn-fresh')
-    && (await reads(page, '#btn-fresh')) === tidied(wording(lang, 'campaign.title.fresh')) && !!r.kept && r.kept.id === ROAD_CHECKPOINT, `the button's second line reads ${quote(await reads(page, '#btn-campaign-line'))}`);
+    && (await reads(page, '#btn-fresh')) === tidied(wording(lang, roadKey('campaign.title.fresh'))) && !!r.kept && r.kept.id === ROAD_CHECKPOINT, `the button's second line reads ${quote(await reads(page, '#btn-campaign-line'))}`);
   await checkWording(page, pass, 'road: title');
   await shot(page, pass.touch ? 'mobile-road-title' : 'desktop-road-title');
   await press('#btn-fresh');
@@ -1925,7 +2117,7 @@ async function roadStage(page, pass) {
   await frames(page);
   r = await road(page);
   check('road: after loading the page again the title still says where the run goes on', r.mode === 'menu' && (await reads(page, '#btn-campaign-line')) === goesOn && await visible(page, '#btn-fresh')
-    && (await reads(page, '#btn-fresh')) === tidied(wording(lang, 'campaign.title.fresh')), `the button's second line reads ${quote(await reads(page, '#btn-campaign-line'))}`);
+    && (await reads(page, '#btn-fresh')) === tidied(wording(lang, roadKey('campaign.title.fresh'))), `the button's second line reads ${quote(await reads(page, '#btn-campaign-line'))}`);
   await calm();
   await page.evaluate(() => { window.__game.debug.timeScale = 0; });
   await press('#btn-campaign');
@@ -1988,7 +2180,7 @@ async function roadStage(page, pass) {
   await press('#btn-fresh');
   await frames(page);
   const asked = await reads(page, '#btn-fresh');
-  const backAfter = await until(page, (words) => document.querySelector('#btn-fresh').textContent.replace(/\s+/g, ' ').trim() === words, tidied(wording(lang, 'campaign.title.fresh')), 6000);
+  const backAfter = await until(page, (words) => document.querySelector('#btn-fresh').textContent.replace(/\s+/g, ' ').trim() === words, tidied(wording(lang, roadKey('campaign.title.fresh'))), 6000);
   r = await road(page);
   check('road: "start over" that is not pressed again goes back to its own words, and nothing is lost', asked === tidied(wording(lang, 'campaign.menu.sure')) && backAfter && r.mode === 'menu'
     && !!r.kept && r.kept.id === ROAD_CHECKPOINT, `it read ${quote(asked)}, then ${quote(await reads(page, '#btn-fresh'))}`);
@@ -1998,6 +2190,16 @@ async function roadStage(page, pass) {
   check('road: a second press on "start over" begins the chapter', await untilRoad(() => window.__game.ctx.state.mode === 'playing' && window.__game.ctx.game === 'campaign' && window.__game.campaign.snapshot().state === 'playing'));
   r = await road(page);
   check('road: ... from its beginning, and the stored checkpoint is the start', r.resumed === false && r.reached === 'start' && !!r.kept && r.kept.id === 'start', `${r.kept ? r.kept.id : 'nothing'} stored, resumed ${r.resumed}`);
+
+  // --- the first-time lines of a run with companions --------------------------------------------
+  if (FOUR) {
+    stage = 'road: the squad\'s first-time lines';
+    await squadCoach(page, pass);
+  }
+
+  // --- the companions on the screen ----------------------------------------------------------------
+  stage = 'road: the companions on the screen';
+  await squadHud(page, pass);
 
   // --- nothing of it is left ---------------------------------------------------------------------
   stage = 'road: leaving';
@@ -2013,6 +2215,248 @@ async function roadStage(page, pass) {
   const took = Math.round((Date.now() - startedAt) / 1000);
   session.road = (session.road || 0) + took;
   console.log(`    the second game's stage took ${took} s`);
+}
+
+/**
+ * The three first-time lines of a run with companions (src/campaign/coach.js; owner's decision I-5), each once
+ * on its occasion and in the page's language: a companion on the ground within a walk (at the foot of the
+ * screen, naming the key or the touch page's button), that companion's death (their name, and where they come
+ * back), and the player's own fall (read on the ground: in the notice lane, with the down view up). The run is
+ * a fresh one on a save that was taught the seven lines of a run of one; it leaves a fresh run of four behind.
+ */
+async function squadCoach(page, pass) {
+  const lang = session.lang;
+  const untilRoad = (fn, arg) => until(page, fn, arg, 30000);
+  const name = (id) => wording(lang, `campaign.squad.name.${id}`);
+  const SEVEN = ['take', 'box', 'cap', 'sleeper', 'saved', 'gate', 'speaker'];
+  const begin = async (taught) => {
+    await page.evaluate(() => window.__game.ctx.events.emit('ui:quit', {}));
+    await untilMode(page, 'menu');
+    await page.evaluate(([key, list]) => {
+      const G = window.__game;
+      if (list) {
+        const raw = window.localStorage.getItem(key);
+        const save = raw ? JSON.parse(raw) : { v: 1, chapters: {}, checkpoint: null, taught: [] };
+        save.taught = list;
+        save.checkpoint = null;
+        window.localStorage.setItem(key, JSON.stringify(save));
+      }
+      const d = G.debug; d.timeScale = 1; d.god = true; d.noSpawn = true;
+      G.start({ game: 'campaign' });
+    }, [ROAD_KEY, taught]);
+    await until(page, () => window.__game.ctx.state.mode === 'playing' && window.__game.ctx.game === 'campaign' && window.__game.campaign.snapshot().state === 'playing', null, 30000);
+    await frames(page, 3);
+  };
+  await begin(SEVEN);
+  const coachEl = () => page.evaluate(() => { const el = document.querySelector('#hud-coach'); return { on: el.classList.contains('is-on'), line: el.classList.contains('is-line'), text: el.textContent.replace(/\s+/g, ' ').trim() }; });
+  const pace = (n) => page.evaluate((scale) => { window.__game.debug.timeScale = scale; }, n);
+  const coachNow = () => page.evaluate(() => { const c = window.__game.campaign.snapshot().coach; return `line ${c.line}, waiting ${c.waiting.join(' ') || 'none'}, told ${c.told.join(' ') || 'none'}`; });
+
+  // A companion goes down 4 m from the player, and nobody else lifts him: the line about lifting.
+  await page.evaluate(() => {
+    const G = window.__game; const ctx = G.ctx; const K = ctx.config.campaign.squad;
+    const seen = window.__squadCoach = { ids: [], delay: K.liftFriendDelay };
+    seen.off = ctx.events.on('campaign:coach', (e) => seen.ids.push(e.id));
+    K.liftFriendDelay = 1e9;
+    const b = ctx.survivors[1];
+    b.damage(5000, b.pos, 'acid');
+  });
+  const liftUp = await untilRoad(() => window.__game.campaign.snapshot().coach.line === 'lift');
+  await frames(page, 2);
+  const lift = await coachEl();
+  const liftWants = tidied(wording(lang, coachKey('lift', pass.touch, true)));
+  check(`squad: a companion goes down within a walk: the line says how to lift them, naming ${pass.touch ? 'the touch page\'s button' : 'the key'}, in the page's language`,
+    liftUp && lift.on && lift.line && lift.text === liftWants && (pass.touch ? liftWants.toLowerCase().includes(wording(lang, 'campaign.touch.use').toLowerCase()) : / E$/.test(liftWants)), `${quote(lift.text)}; ${await coachNow()}`);
+
+  // He dies there: the line with his name, once the first has gone and the gap after it has passed.
+  await page.evaluate(() => {
+    const G = window.__game;
+    const rec = G.campaign.part('squad').records()[0];
+    const b = G.ctx.survivors[1];
+    if (!b.downed) b.damage(5000, b.pos, 'acid');
+    rec.bar = 0.001;
+  });
+  await pace(4);
+  const died = await untilRoad(() => window.__game.ctx.survivors[1].alive === false);
+  const rejoinUp = await untilRoad(() => window.__game.campaign.snapshot().coach.line === 'rejoin');
+  await pace(1);
+  await frames(page, 2);
+  const rejoin = await coachEl();
+  const rejoinWants = tidied(filled(lang, 'campaign.coach.rejoin', { name: name('zhou') }));
+  check('squad: a companion dies with a checkpoint ahead: the line names them and says where they come back, in the page\'s language',
+    died && rejoinUp && rejoin.on && rejoin.line && rejoin.text === rejoinWants && rejoinWants.includes(name('zhou')), `${quote(rejoin.text)}; ${await coachNow()}`);
+
+  // The player falls, once that line has gone and the gap after it has passed: the fall's line is read on the
+  // ground. It stands in the notice lane, the down view is up, and the foot of the screen shows no line.
+  await pace(4);
+  await untilRoad(() => window.__game.campaign.snapshot().coach.line === null);
+  const gone = await page.evaluate(() => window.__game.campaign.snapshot().time);
+  await untilRoad((t0) => window.__game.campaign.snapshot().time >= t0 + window.__game.ctx.config.campaign.coach.gap + 0.5, gone);
+  await pace(1);
+  await page.evaluate(() => {
+    const G = window.__game; const ctx = G.ctx; const P = ctx.player;
+    ctx.config.campaign.squad.liftFriendDelay = window.__squadCoach.delay;
+    ctx.debug.god = false; P.damage(5000, P.pos, 'acid'); ctx.debug.god = true;
+  });
+  const downUp = await untilRoad(() => { const c = window.__game.campaign.snapshot().coach; return c.line === 'down' && c.lane === true; });
+  await frames(page, 2);
+  const laneRead = () => page.evaluate(() => {
+    const el = document.querySelector('#hud-coach');
+    const rows = [...document.querySelectorAll('#hud-toasts .toast')].filter((row) => row.getBoundingClientRect().height > 1 && getComputedStyle(row).opacity > 0.05)
+      .map((row) => row.querySelector('.toast-text').textContent.replace(/\s+/g, ' ').trim()).filter((words) => words !== '');
+    return { rows, foot: el.classList.contains('is-on') && el.classList.contains('is-line'), act: document.querySelector('#cg-act').dataset.show || '', downed: window.__game.ctx.player.downed === true };
+  });
+  const down = await laneRead();
+  const downWants = tidied(wording(lang, coachKey('down', pass.touch, true)));
+  check('squad: the player\'s first fall among four: the line is read on the ground, in the notice lane, in the page\'s language, with the down view up',
+    downUp && down.downed && down.rows.includes(downWants) && !down.foot && down.act === 'down', `the lane reads ${JSON.stringify(down.rows)}, wanted ${quote(downWants)}; the foot shows a line: ${down.foot}; ${down.act} is up; ${await coachNow()}`);
+  await checkWording(page, pass, 'road: play');
+  // The row in the lane is the line's own: it follows the language when that is switched, and comes back with it.
+  const elsewhere = LANGUAGES.find((l) => l !== lang);
+  const reworded = [];
+  for (const to of [elsewhere, lang]) {
+    await page.evaluate((l) => { window.__game.i18n.setLanguage(l, { remember: false }); }, to);
+    await frames(page, 2);
+    reworded.push((await laneRead()).rows);
+  }
+  const rewordWants = [elsewhere, lang].map((l) => tidied(wording(l, coachKey('down', pass.touch, true))));
+  check('squad: ... and the line in the lane follows the language when it is switched', reworded[0].includes(rewordWants[0]) && !reworded[0].includes(rewordWants[1]) && reworded[1].includes(rewordWants[1]) && rewordWants[0] !== rewordWants[1],
+    `in ${elsewhere} the lane reads ${JSON.stringify(reworded[0])}, back in ${lang} ${JSON.stringify(reworded[1])}`);
+
+  // The player stands before the line's seconds are over: its row fades then. (Its own clock is the page's, not the
+  // game's, so it is held at its beginning until the line has gone; what is read is how far it was put forward.)
+  await pace(4);
+  const faded = await page.evaluate((words) => new Promise((done) => {
+    const G = window.__game;
+    const tidy = (el) => el.textContent.replace(/\s+/g, ' ').trim();
+    const row = [...document.querySelectorAll('#hud-toasts .toast-body')].find((el) => tidy(el.querySelector('.toast-text')) === words);
+    const life = () => (row ? row.getAnimations()[0] : null);
+    const until = performance.now() + 60000;
+    let after = 0;
+    const look = () => {
+      const up = G.campaign.snapshot().coach.line === 'down';
+      const anim = life();
+      if (up && anim) anim.currentTime = 600;
+      if (!up) after += 1;
+      if (after < 3 && performance.now() < until) { requestAnimationFrame(look); return; }
+      const all = anim ? anim.effect.getTiming().duration : 0;
+      done({ gone: !up, held: !!row, share: anim ? Math.round((anim.currentTime / all) * 100) / 100 : 1 });
+    };
+    look();
+  }), downWants);
+  check('squad: ... and it goes when the player stands: its row fades instead of standing its 6 s', faded.gone && faded.held && faded.share >= 0.86, JSON.stringify(faded));
+
+  // Each was said once: a second fall of the player and of a companion bring nothing, and the save keeps the three.
+  const stood = await untilRoad(() => window.__game.ctx.player.downed !== true && window.__game.campaign.snapshot().coach.line === null);
+  const later = await page.evaluate(() => window.__game.campaign.snapshot().time);
+  await untilRoad((t0) => window.__game.campaign.snapshot().time >= t0 + window.__game.ctx.config.campaign.coach.gap + 2, later);
+  await page.evaluate(() => {
+    const G = window.__game; const ctx = G.ctx; const P = ctx.player;
+    const b = ctx.survivors[2];
+    b.damage(5000, b.pos, 'acid');
+    ctx.debug.god = false; P.damage(5000, P.pos, 'acid'); ctx.debug.god = true;
+  });
+  const again = await page.evaluate(() => window.__game.campaign.snapshot().time);
+  await untilRoad((t0) => window.__game.campaign.snapshot().time >= t0 + 3, again);
+  await pace(1);
+  const once = await page.evaluate((key) => {
+    const G = window.__game; const seen = window.__squadCoach;
+    if (typeof seen.off === 'function') seen.off();
+    delete window.__squadCoach;
+    const save = JSON.parse(window.localStorage.getItem(key));
+    return { ids: seen.ids, v: save.v, taught: save.taught };
+  }, ROAD_KEY);
+  check('squad: each of the three lines is said once, and the save keeps them beside the seven with its version unchanged',
+    stood && JSON.stringify(once.ids) === JSON.stringify(['lift', 'rejoin', 'down']) && once.v === 1 && JSON.stringify(once.taught) === JSON.stringify([...SEVEN, 'lift', 'rejoin', 'down']),
+    `said: ${once.ids.join(', ') || 'nothing'}; the save, version ${once.v}, holds ${once.taught.join(', ')}`);
+  // A fresh run of four for what follows.
+  await begin(null);
+}
+
+/**
+ * The companions on the screen (src/hud.js; design 4.6, owner's decision H-7), in a run that is on: a run of
+ * four shows a plate for each of the three companions and a run of one none; a companion's line stands in the
+ * notice lane in the page's language with its speaker's name; and the lane never holds more rows than its limit,
+ * however many are said into it (on an upright phone the limit is two).
+ */
+async function squadHud(page, pass) {
+  const lang = session.lang;
+  const size = CONFIG.campaign.squad.size;
+  const ids = SQUAD_ORDER.slice(0, size - 1);
+  const plates = () => page.evaluate(() => {
+    const G = window.__game;
+    const up = [...document.querySelectorAll('#cg-mates .cg-mate')].filter((el) => { const b = el.getBoundingClientRect(); return b.width > 0 && b.height > 0 && getComputedStyle(el).visibility !== 'hidden'; });
+    return { up: up.map((el) => el.id), all: document.querySelectorAll('.cg-mate').length, arcs: document.querySelectorAll('.cg-arc').length, line: !!document.querySelector('#cg-down-mate'),
+      squad: G.campaign.snapshot().squad.length, glyphs: up.map((el) => el.querySelector('.cg-glyph').textContent).join(''), marked: up.filter((el) => el.querySelector('[lang]')).length };
+  });
+  await page.evaluate(() => { const d = window.__game.debug; d.timeScale = 1; d.god = true; d.noSpawn = true; });
+  await frames(page, 3);
+  const four = await plates();
+  if (FOUR) {
+    // The character is the page's (owner's decision I-5): the character of the name on a Chinese page, the initial on an English one.
+    const marks = ids.map((id) => wording(lang, SQUAD_MARK_KEY + id)).join('');
+    check('squad: a run of four shows a plate for each companion, with their character in the page\'s language', four.squad === size && four.up.join() === ids.map((id) => `cg-mate-${id}`).join() && four.glyphs === marks
+      && new Set(Array.from(marks)).size === ids.length && (lang === CHINESE_LANGUAGE || !CHINESE.test(marks)) && four.marked === 0
+      && four.arcs === ids.length && four.line, `${four.squad} survivors; plates ${four.up.join(', ') || 'none'} reading ${quote(four.glyphs)}, expected ${quote(marks)}; ${four.marked} of them marked as another language; ${four.arcs} arcs`);
+    // ... and it follows the language when that is switched in the run, and comes back with it.
+    const other = LANGUAGES.find((l) => l !== lang);
+    const switched = [];
+    for (const to of [other, lang]) {
+      await page.evaluate((l) => { window.__game.i18n.setLanguage(l, { remember: false }); }, to);
+      await frames(page, 2);
+      switched.push((await plates()).glyphs);
+    }
+    const wanted = [other, lang].map((l) => ids.map((id) => wording(l, SQUAD_MARK_KEY + id)).join(''));
+    check('squad: the plates\' characters follow the language when it is switched in the run', JSON.stringify(switched) === JSON.stringify(wanted) && wanted[0] !== wanted[1],
+      `in ${other} they read ${quote(switched[0])}, back in ${lang} ${quote(switched[1])}; expected ${quote(wanted[0])} and ${quote(wanted[1])}`);
+    // Five lines said into the lane one after another, as src/campaign/squadtalk.js sends them: after each the
+    // rows that are up are counted, and the last one is read.
+    const names = ['open', 'tide', 'mateDown', 'far', 'gate'];
+    const lane = async () => page.evaluate((list) => {
+      const G = window.__game; const hud = G.ctx.hud;
+      const seen = [];
+      for (let i = 0; i < list.length; i++) {
+        G.ctx.events.emit('campaign:squad:say', { who: ['zhou', 'hui', 'shitou'][i % 3], key: `campaign.squad.line.${list[i]}`, about: list[i] === 'mateDown' ? 'zhou' : null });
+        seen.push(hud.notices().up);
+      }
+      const rows = [...document.querySelectorAll('#hud-toasts .toast')].filter((el) => el.querySelector('.toast-icon .cg-shape') && el.getBoundingClientRect().height > 0);
+      return { seen, limit: hud.notices().limit, rows: rows.length, texts: [...document.querySelectorAll('#hud-toasts .toast-text')].map((el) => el.textContent.replace(/\s+/g, ' ').trim()) };
+    }, names);
+    const name = (id) => wording(lang, `campaign.squad.name.${id}`);
+    const lastLine = tidied(filled(lang, 'campaign.squad.line.gate', { who: name('hui') }));
+    const downLine = tidied(filled(lang, 'campaign.squad.line.mateDown', { who: name('shitou'), name: name('zhou') }));
+    const wide = await lane();
+    check('squad: the notice lane holds a companion\'s lines in the page\'s language, never more than three', wide.limit === 3 && Math.max(...wide.seen) === 3 && wide.seen.join() === '1,2,3,3,3'
+      && wide.texts.includes(lastLine) && wide.texts.includes(downLine), `rows up after each line: ${wide.seen.join(', ')}, limit ${wide.limit}; the lane reads ${JSON.stringify(wide.texts)}, expected among them ${quote(lastLine)} and ${quote(downLine)}`);
+    if (pass.touch) {
+      // ... and on the same phone held upright, never more than two.
+      const was = page.viewportSize();
+      await page.setViewportSize({ width: was.height, height: was.width });
+      await frames(page, 3);
+      await page.evaluate(() => window.__game.ctx.hud.reset());
+      const tall = await lane();
+      check('squad: ... and on an upright phone never more than two', tall.limit === 2 && Math.max(...tall.seen) === 2 && tall.seen.join() === '1,2,2,2,2' && tall.texts.includes(lastLine),
+        `rows up after each line: ${tall.seen.join(', ')}, limit ${tall.limit}; the lane reads ${JSON.stringify(tall.texts)}`);
+      const row = await plates();
+      check('squad: ... where the plates stand in a row under the objective', row.up.length === ids.length && await page.evaluate(() => {
+        const boxes = [...document.querySelectorAll('#cg-mates .cg-mate')].map((el) => el.getBoundingClientRect());
+        const goal = document.querySelector('#cg-goal .wave-plate').getBoundingClientRect();
+        return boxes.every((b) => Math.abs(b.top - boxes[0].top) < 1 && b.top >= goal.bottom - 0.5 && b.right <= window.innerWidth);
+      }), `plates ${row.up.join(', ') || 'none'}`);
+      await page.setViewportSize(was);
+      await frames(page, 3);
+    }
+    await page.evaluate(() => window.__game.ctx.hud.reset());
+  }
+  // A run of one, on the same page: the squad is mustered by the size the configuration has when the run is entered.
+  await page.evaluate(() => window.__game.ctx.events.emit('ui:quit', {}));
+  await untilMode(page, 'menu');
+  await page.evaluate(() => { const G = window.__game; const S = G.ctx.config.campaign.squad; const was = S.size; S.size = 1; G.start({ game: 'campaign' }); S.size = was; });
+  await until(page, () => window.__game.ctx.state.mode === 'playing' && window.__game.ctx.game === 'campaign', null, 30000);
+  await frames(page, 3);
+  const one = await plates();
+  check('squad: a run of one shows no plate, no arc and no line about a companion', one.squad === 1 && one.all === 0 && one.arcs === 0 && !one.line
+    && await page.evaluate(() => !document.querySelector('#hud-root').hasAttribute('data-squad')), `${one.squad} survivors, ${one.all} plates, ${one.arcs} arcs`);
 }
 
 const passes = [['desktop 1280x720', { width: 1280, height: 720 }, desktopPass]];

@@ -3,7 +3,8 @@
 //
 // A checkpoint is the run as it stood at one place of the chapter, written to storage at once
 // under `zombie-night:campaign` (src/campaign/save.js): the place, the chapter's clock, the run's
-// draws with what the director has laid since, each survivor's health, medicine and bar, every
+// draws with what the director has laid since, each survivor's health, medicine and bar (the
+// companions' in a block of their own: src/campaign/squadlife.js, store), every
 // gun's magazine and reserve, the grenades, the item spots that were emptied, the doors as they
 // stood, and what the result counts. The chapter's checkpoints are the level's list: the start,
 // written when a run begins there, and each later one when the player has passed it (in the
@@ -11,6 +12,9 @@
 // one too, crawling past its place (owner's decision D-3). A checkpoint that names a door lies
 // behind a door an event opens: it counts as passed only when that event says a body is through
 // (the gate: beyond its line once the hold is over, or from the step at which passing ends it).
+// Beside companions a checkpoint is a shelter: everybody's count of falls starts again when it is
+// passed, before it is written, so the next fall has the longest bar. A run of one has no such
+// rule. The dead stand again there (src/campaign/squadlife.js, back), after it is written.
 //
 //   start({game: 'campaign'})                 begins the chapter and replaces what is stored
 //   start({game: 'campaign', resume: true})   begins at the stored checkpoint, or at the beginning
@@ -27,12 +31,17 @@
 // start; what is stored stays the health as it was. The guns are loaded the same way (owner's
 // decision E-4): beyond the chapter's start every gun that was carried has its magazine full and
 // at least rules.resumeAmmo.magazines magazines' worth in reserve, and what is stored stays what
-// was carried (resumeGuns below; the survivor part hands the answer to the guns). The infected
+// was carried (resumeGuns below; the survivor part hands the answer to the guns). The companions
+// start there by the same rules: on their feet, the dead among them, with the health that was
+// stored and at least rules.resumeHealth, their boxes and falls as stored, their magazines full;
+// fresh, with the boxes they start with, at the chapter's start and where the stored checkpoint
+// has nothing of them (it was written by a run of one, or before companions were kept). The infected
 // are placed afresh by the director. The drums stand again: a checkpoint does not keep them.
 //
 // This part is the first of the run's parts, so that in enter() the others find `resume` set:
-// each restores what is its own (the survivor part health, medicine, bar and guns; the items
-// part what lies and what was taken; the road part the director's draws).
+// each restores what is its own (the survivor part health, medicine, bar and guns; the squad's
+// part the companions; the items part what lies and what was taken; the road part the director's
+// draws).
 //
 // The end of a run: a failed one adds a retry to the stored checkpoint; a finished one clears
 // the checkpoint and records the chapter as done with its time. The run's result carries
@@ -81,6 +90,17 @@ export function resumeGuns(weapons, beyond, magazines = CONFIG.campaign.rules.re
     });
   }
   return { current: weapons.current, grenades: weapons.grenades, guns };
+}
+
+/**
+ * Are the draws of a stored checkpoint (guns, things, sleepers) as many as `spots` of its level
+ * ({weapon, item, dormant}; the level as written or as built, the lists are alike)? Drawn for
+ * other spots, it is a checkpoint of another level's: no run goes on from it, and no screen
+ * offers to.
+ */
+export function drawsFit(draws, spots) {
+  const same = (list, of) => list.length === (of || []).length;
+  return !!spots && same(draws.guns, spots.weapon) && same(draws.items, spots.item) && same(draws.standers, spots.dormant);
 }
 
 /**
@@ -144,8 +164,7 @@ export function createCheckpoint(ctx, host) {
       const at = kept && kept.chapter === c.id ? named(level, kept.id) : null;
       // A checkpoint this build cannot place (another level's, an edited one) is no checkpoint:
       // the run begins at the beginning.
-      if (at && kept.draws.guns.length === level.spots.weapon.length && kept.draws.items.length === level.spots.item.length
-        && kept.draws.standers.length === level.spots.dormant.length) {
+      if (at && drawsFit(kept.draws, level.spots)) {
         resume = kept;
         reached = at;
         retries = kept.tally.retries;
@@ -187,6 +206,8 @@ export function createCheckpoint(ctx, host) {
     const road = host.part('road');
     const survivor = host.part('survivor');
     const items = host.part('items');
+    const company = host.part('squad');
+    const squad = company && typeof company.store === 'function' ? company.store() : null;
     // Without the guns' own stored form there is no checkpoint to write (a stage of a test that has no guns).
     if (!cp || !road || !road.draws || !survivor || !ctx.weapons || typeof ctx.weapons.snapshot !== 'function') return false;
     const doors = {};
@@ -202,6 +223,7 @@ export function createCheckpoint(ctx, host) {
       // from here the same things lie in the same places.
       draws: { guns: draws.guns, standers: draws.standers, items: items ? items.laid : draws.items },
       survivors: survivor.store(),
+      ...(squad ? { squad } : null),
       weapons,
       taken: items ? items.taken.slice().sort((a, b) => a - b) : [],
       doors,
@@ -227,6 +249,8 @@ export function createCheckpoint(ctx, host) {
       if (gate && gate.door === next.door && !gate.through()) return;
     }
     waiting.shift();
+    const survivor = host.part('survivor');
+    if (survivor && typeof survivor.shelter === 'function') survivor.shelter();
     write(next.id);
   }
 
@@ -238,9 +262,18 @@ export function createCheckpoint(ctx, host) {
     result.downsAll = lost + downsNow();
     if (result.done) {
       // Finished: the checkpoint is gone and the chapter is done, with its time. The lamps are
-      // the survivors who arrived (design 6.5): in the prologue, the player.
+      // the survivors who arrived (design 6.5): the player, and of a squad every companion who
+      // is on their feet, or lies inside the last room, when its shutter is down. Whoever was
+      // left on the ground outside, or is dead, has no lamp (H-5). Beside a squad the result
+      // names them (`arrived`: 'you' and the companions' ids).
       let lamps = 0;
-      for (const s of host.squad) if (s.alive !== false) lamps += 1;
+      const squad = host.part('squad');
+      if (host.squad.length > 1 && squad && typeof squad.arrived === 'function') {
+        result.arrived = squad.arrived();
+        lamps = result.arrived.length;
+      } else {
+        for (const s of host.squad) if (s.alive !== false && !s.standIn) lamps += 1;
+      }
       finishChapter(result.chapter, { lamps, time: result.time });
     } else if (result.failed) {
       countRetry(result.chapter, result.downsAll);
@@ -267,11 +300,11 @@ export function createCheckpoint(ctx, host) {
     if (!kept) return null;
     // The names are the level's, in both languages, read from the level as it is written: the
     // title asks before any chapter is built. A checkpoint of a chapter or a place this build
-    // does not have is no checkpoint for it.
+    // does not have, or with draws for other spots, is no checkpoint for it (enter() asks the same).
     const source = host.source(kept.chapter);
     const list = source ? source.checkpoints || [] : [];
     const cp = list.find((c) => c.id === kept.id) || null;
-    if (!cp) return null;
+    if (!cp || !drawsFit(kept.draws, source.spots)) return null;
     // The chapter's start is the checkpoint a run begins at (enter() above takes the same one).
     const beyond = cp !== startOf(list);
     return {

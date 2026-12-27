@@ -45,6 +45,8 @@ const BUS_LEVEL = { sfx: 0.85, voices: 0.8, ambient: 0.5, music: 0.55, ui: 0.7 }
 const ROAD_LEVEL = { cues: 0.8, bed: 0.15 };
 /** The level of every bus, for a tool that measures a sound at the level it reaches the master chain with. */
 export const MIX_LEVELS = { ...BUS_LEVEL, road: ROAD_LEVEL.cues, roadBed: ROAD_LEVEL.bed };
+const ROAD_GUN_GAIN = 0.6;       // a companion's gun against the player's own, unless CONFIG.campaign.squad.sound.gain says otherwise
+const ROAD_GUN_VOICES = 2;       // one-shot voices one companion's gun may hold at once (CONFIG.campaign.squad.sound.voicesEach)
 const ROAD_CUE_VOICES = 4;       // one-shot voices the mode's cues may hold at once, unless CONFIG.campaign.sound.cueVoices says otherwise
 const ROAD_FOLLOW = 0.05;        // time constant with which a followed cue moves to where it is heard from now
 const ROAD_CLOSE = 0.12;         // seconds a bed that was left is given to fade before its nodes are freed
@@ -1888,6 +1890,15 @@ export const SOUNDS = {
   checkpoint:    sound(buildCheckpoint, 'road', 0.4, 5),
   take:          sound(buildTake, 'road', 0.8, 5, { gap: 0.05, demos: [{ kind: 'box' }, { kind: 'ammo' }, { kind: 'grenade' }] }),
   wakeStart:     sound(buildWakeStart, 'voices', 0.6, 5, { gap: 0.25, reverb: 0.1, near: 3, far: 50, floor: 0.2, demos: [{ type: 'walker' }, { type: 'runner' }] }),
+  // The companions' guns, played only through audio.road.gun (below): the player's own three
+  // sounds, heard from where the companion stands and at CONFIG.campaign.squad.sound.gain of
+  // their level, so the gun in the player's hands is always the loudest. A companion holds at
+  // most `voicesEach` voices; their priority is under a gun's 9, so the player's shot takes a
+  // companion's voice and never the other way round.
+  squadSmg:      sound(buildSmg, 'sfx', 0.95, 5, { reverb: 0.4, near: 5, far: 95, demos: [{ pitch: 1 }] }),
+  squadRifle:    sound(buildRifle, 'sfx', 0.92, 5, { reverb: 0.5, near: 5, far: 95, demos: [{ pitch: 1 }] }),
+  squadShotgun:  sound(buildShotgun, 'sfx', 0.94, 5, { reverb: 0.8, near: 5, far: 95, demos: [{ pitch: 1 }] }),
+  squadReload:   sound(buildMagIn, 'sfx', 0.55, 3, { near: 2, far: 28, demos: [{ pitch: 1 }] }),
 };
 
 const SOUND_COUNT = (() => {
@@ -2680,6 +2691,7 @@ export function createAudio(ctx) {
       live[def.group]++;
       stats.voices++;
       if (stats.voices > stats.peakVoices) stats.peakVoices = stats.voices;
+      if (roadOn && def.group !== GROUP_MUSIC && live[GROUP_SHOT] + live[GROUP_ZOMBIE] > roadStats.peakLive) roadStats.peakLive = live[GROUP_SHOT] + live[GROUP_ZOMBIE];
       return v;
     }
     return null;
@@ -2815,7 +2827,16 @@ export function createAudio(ctx) {
   // through as far as the bed says (ROAD_BEDS.wind). close() gives both back.
 
   const roadCues = [];                                  // handles of the cue voices that sound now
-  const roadStats = { open: false, cues: 0, peakCues: 0, played: 0, dropped: 0, stolen: 0, bed: '' };
+  const roadStats = {
+    open: false, cues: 0, peakCues: 0, played: 0, dropped: 0, stolen: 0, bed: '',
+    // The companions' guns: voices sounding at the last count and the most there ever were;
+    // rounds played and left out; the most voices the companions and the cues held together;
+    // and the most one-shot voices that sounded at once while a run was open (the cap's own count).
+    guns: 0, peakGuns: 0, gunsPlayed: 0, gunsDropped: 0, peakOwn: 0, peakLive: 0,
+  };
+  const roadGuns = [];                                  // handles of the companions' voices that sound now: {voice, out, who}
+  let gunGain = ROAD_GUN_GAIN;
+  let gunsEach = ROAD_GUN_VOICES;
   let roadBus = null;
   let roadBedBus = null;
   let roadBed = null;
@@ -2888,6 +2909,9 @@ export function createAudio(ctx) {
       const t = ac.currentTime;
       const sound = ctx.config && ctx.config.campaign ? ctx.config.campaign.sound : null;
       roadCap = sound && sound.cueVoices > 0 ? sound.cueVoices : ROAD_CUE_VOICES;
+      const guns = ctx.config && ctx.config.campaign && ctx.config.campaign.squad ? ctx.config.campaign.squad.sound : null;
+      gunGain = guns && guns.gain > 0 ? Math.min(1, guns.gain) : ROAD_GUN_GAIN;
+      gunsEach = guns && guns.voicesEach > 0 ? Math.floor(guns.voicesEach) : ROAD_GUN_VOICES;
       roadBus = ac.createGain();
       roadBus.gain.value = 0;
       roadBus.connect(master);
@@ -2923,6 +2947,7 @@ export function createAudio(ctx) {
     roadStats.open = false;
     roadStats.bed = '';
     roadStats.cues = 0;
+    roadStats.guns = 0;
     const bed = roadBed;
     const bus = roadBus;
     const bedBus = roadBedBus;
@@ -2933,11 +2958,13 @@ export function createAudio(ctx) {
     const wind = windFader;
     windFader = null;
     if (wind) wind.level = BUS_LEVEL.ambient;
-    if (failed || ac === null) { roadCues.length = 0; return; }      // the context is gone, and its nodes with it
+    if (failed || ac === null) { roadCues.length = 0; roadGuns.length = 0; return; }      // the context is gone, and its nodes with it
     try {
       const now = ac.currentTime;
       for (let i = 0; i < roadCues.length; i++) if (cueAlive(roadCues[i])) silence(roadCues[i].voice, now);
       roadCues.length = 0;
+      for (let i = 0; i < roadGuns.length; i++) if (cueAlive(roadGuns[i])) silence(roadGuns[i].voice, now);
+      roadGuns.length = 0;
       if (wind && !paused) wind.node.gain.setTargetAtTime(wind.level, now, 0.15);
       bus.gain.setTargetAtTime(0, now, 0.02);
       bedBus.gain.setTargetAtTime(0, now, 0.02);
@@ -3014,7 +3041,96 @@ export function createAudio(ctx) {
     roadCues.push(handle);
     roadStats.cues = roadCues.length;
     if (roadCues.length > roadStats.peakCues) roadStats.peakCues = roadCues.length;
+    if (roadCues.length + countGuns(now) > roadStats.peakOwn) roadStats.peakOwn = roadCues.length + roadGuns.length;
     return handle;
+  }
+
+  /** Forget the companions' voices that are over. Returns how many still sound. */
+  function countGuns(now) {
+    sweep(now);
+    let n = 0;
+    for (let i = 0; i < roadGuns.length; i++) if (cueAlive(roadGuns[i])) roadGuns[n++] = roadGuns[i];
+    roadGuns.length = n;
+    roadStats.guns = n;
+    return n;
+  }
+
+  /**
+   * A round of a companion's gun, or the click of its reload: the catalogue sound `id` from
+   * where the companion stands, at `gunGain` of its level. Companion `who` (0, 1, 2) holds at
+   * most `gunsEach` voices: one more takes the place of its own oldest, the newest round being
+   * the one to hear. These voices are no cues: they do not count against the cues' cap and take
+   * no cue's place; like any voice under priority 9 they give way to the player's own gun.
+   * @returns true when it was played
+   */
+  function roadGun(who, id, pos, delay) {
+    if (!roadOn || failed || !canPlay()) return false;
+    const def = S[id];
+    if (!def || !(who >= 0)) return false;
+    try {
+      const now = ac.currentTime;
+      const t0 = now + START_DELAY + (delay || 0);
+      let level = def.gain * gunGain;
+      let pan = 0;
+      let cutoff = 0;
+      let send = def.reverb;
+      const placed = def.far > 0 && !!pos;
+      if (placed) {
+        if (!locate(pos, def)) return false;
+        level *= place.gain;
+        pan = place.pan;
+        cutoff = place.cutoff;
+        send += place.wet * 0.15;
+      }
+      countGuns(now);
+      let own = 0;
+      let oldest = null;
+      for (let i = 0; i < roadGuns.length; i++) {
+        if (roadGuns[i].who !== who) continue;
+        own += 1;
+        if (oldest === null) oldest = roadGuns[i];
+      }
+      if (own >= gunsEach) { silence(oldest.voice, now); countGuns(now); }
+      const v = claim(def, def.prio, now);
+      if (v === null) { roadStats.gunsDropped++; stats.dropped++; return false; }
+      stats.played++;
+      roadStats.gunsPlayed++;
+      sink = v.nodes;
+      try {
+        const out = mkGain(ac, level);
+        v.out = out;
+        v.end = t0 + 1;                                // provisional, in case the builder throws
+        let tail = out;
+        if (pan !== 0 && hasPanner) {
+          tail = keep(ac.createStereoPanner());
+          tail.pan.value = pan;
+          out.connect(tail);
+        }
+        tail.connect(buses[def.bus]);
+        if (send > 0.01) {
+          const sendGain = mkGain(ac, send);
+          out.connect(sendGain);
+          sendGain.connect(reverbIn);
+        }
+        let head = out;
+        if (cutoff > 0) {
+          head = mkFilter(ac, 'lowpass', cutoff, 0.5);
+          head.connect(out);
+        }
+        v.end = t0 + def.build(ac, head, t0, def.demos[0]) + RELEASE_PAD;
+        roadGuns.push({ voice: v, out, who });
+      } finally {
+        sink = null;
+        stats.nodes += v.nodes.length;
+      }
+      roadStats.guns = roadGuns.length;
+      if (roadGuns.length > roadStats.peakGuns) roadStats.peakGuns = roadGuns.length;
+      if (roadGuns.length + countCues(now) > roadStats.peakOwn) roadStats.peakOwn = roadGuns.length + roadCues.length;
+      return true;
+    } catch (err) {
+      report(err);
+      return false;
+    }
   }
 
   /**
@@ -3086,6 +3202,7 @@ export function createAudio(ctx) {
     open: openRoad,
     close: closeRoad,
     cue: roadCue,
+    gun: roadGun,
     stop: stopCue,
     follow: followCues,
     bed: setRoadBed,
@@ -3093,7 +3210,14 @@ export function createAudio(ctx) {
     holdHeart(flag) { heartHeld = roadOn && !!flag; },
     /** How many of the mode's cues sound at this moment (those that have ended are forgotten first). */
     count() { return failed || ac === null ? 0 : countCues(ac.currentTime); },
-    /** open; cues sounding at the last count, and the most there ever were; cues played, left out, taken by a more important one; the bed. */
+    /** How many voices the companions' guns hold at this moment. */
+    guns() { return failed || ac === null ? 0 : countGuns(ac.currentTime); },
+    /**
+     * open; cues sounding at the last count, and the most there ever were; cues played, left out,
+     * taken by a more important one; the bed; and of the companions' guns: guns, peakGuns,
+     * gunsPlayed, gunsDropped, peakOwn (companions and cues together), peakLive (every one-shot
+     * voice of the pool, while a run was open).
+     */
     stats: roadStats,
   };
 
@@ -3413,7 +3537,7 @@ export function createAudio(ctx) {
     else play(S.hit, { pitch: spreadBy(0.12) }, pos, HIT_DELAY);
   });
   on('zombie:killed', (p) => {
-    play(S.killConfirm, { headshot: !!p.headshot }, null, 0.03);
+    if (p.source !== 'squad') play(S.killConfirm, { headshot: !!p.headshot }, null, 0.03);   // a companion's kill is not confirmed to the player
     const type = zombieType(p);
     if (type === 'boss') {
       play(S.bossRoar, { voice: VOICES.boss.death, pitch: 0.92, len: 1.3 }, zombiePos(p), 0);

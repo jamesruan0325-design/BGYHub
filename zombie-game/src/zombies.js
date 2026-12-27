@@ -26,6 +26,7 @@ const CORPSE_HARD_CAP = 28;
 const BODY_CAP = ALIVE_CAP + CORPSE_HARD_CAP;
 const CHUNK_CAP = 240;
 const GLOB_CAP = 16;
+const PREY_CAP = 8;               // the most survivors a zombie chooses among (a squad is four)
 const MOUND_CAP = 48;
 
 // ---- behaviour tuning that is not part of CONFIG -------------------------------------------
@@ -1164,6 +1165,9 @@ function makeRecord() {
     // Standing where it was put and not hunting yet (see spawn() and wake()). Kept before the hit
     // testing fields: test/zombies.test.js reads the literal up to its last one.
     dormant: false,
+    // Whom it hunts: an index into ctx.survivors (see choosePrey()). 0 wherever one survivor walks
+    // alone, the wave game first of all; -1 while it hunts nobody yet (dormant beside a squad).
+    prey: 0,
     // hit testing
     headX: 0, headY: 0, headZ: 0, bodyTop: 0, boundR: 1,
   };
@@ -1172,6 +1176,46 @@ function makeRecord() {
 /**
  * @param {object} ctx  shared context (see main.js)
  */
+/**
+ * What it costs a zombie to hunt one survivor, in metres (the cheapest is its prey):
+ * the metres of the way to them, `perHunter` for every other zombie already hunting them, `keep`
+ * less when they are its prey now, and `down` more when they lie on the ground.
+ * @param {{perHunter: number, keep: number, down: number}} rule  CONFIG.campaign.prey
+ * @param {number} metres   the way to the survivor
+ * @param {number} hunters  zombies hunting them, this one not counted
+ * @param {boolean} mine    they are this zombie's prey now
+ * @param {boolean} down    they are on the ground
+ */
+export function preyCost(rule, metres, hunters, mine, down) {
+  return metres + rule.perHunter * hunters - (mine ? rule.keep : 0) + (down ? rule.down : 0);
+}
+
+/**
+ * The choice of prey among `count` survivors: the index of the cheapest that can be hunted, the
+ * first of them on a tie; -1 when nobody can. With one who can there is nothing to weigh, and
+ * costOf is never asked.
+ * @param {number} count
+ * @param {(k: number) => boolean} canHunt  is that survivor there and alive
+ * @param {(k: number) => number} costOf    preyCost() of that survivor
+ */
+export function pickPrey(count, canHunt, costOf) {
+  let first = -1;
+  let more = false;
+  for (let k = 0; k < count; k++) {
+    if (!canHunt(k)) continue;
+    if (first < 0) first = k; else { more = true; break; }
+  }
+  if (!more) return first;
+  let best = -1;
+  let bestCost = Infinity;
+  for (let k = first; k < count; k++) {
+    if (!canHunt(k)) continue;
+    const cost = costOf(k);
+    if (best < 0 || cost < bestCost) { best = k; bestCost = cost; }
+  }
+  return best;
+}
+
 export function createZombies(ctx) {
   const cfg = ctx.config;
   const tuning = cfg.zombie;
@@ -1273,8 +1317,13 @@ export function createZombies(ctx) {
   const sepAhead = new Float64Array(ALIVE_CAP);   // m ahead of touching that it minds bodies from
   const sepPath = new Float64Array(ALIVE_CAP);    // path distance to the prey, -1 until looked up
   const spanAng = new Float64Array(2 * SPAN_CAP);   // turnSpans() for the zombie that think() is at
-  const wayProps = [];      // the props near enough to the prey to stand in a straight way to it
-  let wayPropCount = -1;    // how many of them this frame; -1 until the first zombie asks
+  // The props near enough to a prey to stand in a straight way to it: a list for each survivor
+  // (one list, the first, wherever one walks alone), and the list of the prey being worked on.
+  const wayPropsBy = [];
+  for (let i = 0; i < PREY_CAP; i++) wayPropsBy.push([]);
+  const wayCounts = new Int32Array(PREY_CAP);   // how many in each this frame; -1 until a zombie asks
+  let wayProps = wayPropsBy[0];
+  let wayPropCount = -1;    // wayCounts of the prey being worked on
   const groundProps = [];   // the solid props and walls that bodies walk into, the drums left out
   let groundPropCount = -1; // how many of them this frame; -1 until the first zombie asks
   const spawnOpts = { minDist: cfg.waves.spawnMinDist, maxDist: cfg.waves.spawnMaxDist, rng };
@@ -1306,6 +1355,21 @@ export function createZombies(ctx) {
   let wishSpeed = 0;
   let turnMul = 1;
   let accelMul = 1;
+  // More than one survivor (ctx.survivors of a campaign run with a squad). Each zombie then hunts
+  // the survivor its `prey` names: aim() makes that one the target of the statements above before
+  // the zombie is thought about, pushed or settled, and `prey` and `preyNav` are that survivor's
+  // body and the path field that leads to them (ctx.navs, as long as ctx.survivors). With one
+  // survivor (the wave game, a run alone) `multi` is false: the target is ctx.player and the field
+  // ctx.nav, set once a frame as ever, and no statement below takes another road than it always did.
+  const preyRule = cfg.campaign.prey;
+  let multi = false;
+  let squad = null;
+  let playing = false;
+  let prey = null;
+  let preyNav = null;
+  let aimed = 0;                                  // the survivor aim() last made the target
+  const preyLoad = new Int32Array(PREY_CAP);      // zombies hunting each survivor, as this frame began and since
+  let chooser = null;                             // the zombie choosePrey() is choosing for
 
   const api = {
     list,
@@ -1324,6 +1388,75 @@ export function createZombies(ctx) {
   };
 
   // ===========================================================================================
+  // Prey (more than one survivor)
+  // ===========================================================================================
+
+  /** The survivors of the run as they are now, and whether a zombie has a choice among them. */
+  function readSquad() {
+    squad = ctx.survivors || null;
+    multi = !!squad && squad.length > 1;
+    return multi;
+  }
+
+  /** The path field that leads to survivor k. */
+  function navOf(k) {
+    const navs = ctx.navs;
+    return (navs && navs[k]) || ctx.nav;
+  }
+
+  /** Makes the prey of `z` the target of this system's statements (a zombie that hunts nobody looks to the first). */
+  function aim(z) {
+    const k = z.prey > 0 && z.prey < squad.length ? z.prey : 0;
+    if (k !== aimed) {
+      wayCounts[aimed] = wayPropCount;
+      aimed = k;
+      wayProps = wayPropsBy[k];
+      wayPropCount = wayCounts[k];
+    }
+    prey = squad[k];
+    preyNav = navOf(k);
+    tgtX = prey.pos.x;
+    tgtZ = prey.pos.z;
+    hasTarget = playing && !!prey.alive;
+  }
+
+  function preyCanBe(k) {
+    const s = squad[k];
+    return !!s && !!s.alive;
+  }
+
+  function preyCostOf(k) {
+    const z = chooser;
+    const s = squad[k];
+    const nav = navOf(k);
+    const straight = Math.hypot(s.pos.x - z.pos.x, s.pos.z - z.pos.z);
+    let metres = nav ? nav.distanceTo(z.pos.x, z.pos.z) : straight;
+    // No way to them that the field knows (beyond its reach, or walled off): farther than any way.
+    if (!(metres < Infinity)) metres = preyRule.beyond + straight;
+    const mine = k === z.prey;
+    return preyCost(preyRule, metres, preyLoad[k] - (mine ? 1 : 0), mine, !!s.downed);
+  }
+
+  /**
+   * The zombie chooses whom to hunt (preyCost() of every living survivor). Called when it begins
+   * to hunt, then on the timer that re-tests its line of sight, and at once when its prey has died
+   * or is gone. With nobody alive it keeps what it has (the first survivor, when it had none).
+   */
+  function choosePrey(z) {
+    chooser = z;
+    const k = pickPrey(squad.length < PREY_CAP ? squad.length : PREY_CAP, preyCanBe, preyCostOf);
+    chooser = null;
+    if (k < 0) {
+      if (z.prey < 0) { z.prey = 0; preyLoad[0] += 1; }
+      return;
+    }
+    if (k === z.prey) return;
+    if (z.prey >= 0) preyLoad[z.prey] -= 1;
+    preyLoad[k] += 1;
+    z.prey = k;
+  }
+
+  // ===========================================================================================
   // Lifecycle
   // ===========================================================================================
 
@@ -1335,6 +1468,7 @@ export function createZombies(ctx) {
   }
 
   function reset() {
+    preyLoad.fill(0);
     for (let i = 0; i < list.length; i++) releaseRecord(list[i]);
     for (let i = 0; i < corpses.length; i++) releaseRecord(corpses[i]);
     list.length = 0;
@@ -1469,8 +1603,18 @@ export function createZombies(ctx) {
     z.boundR = def.height * 0.62 + def.radius;
     z.riseDepth = rig.dims.top * z.scale * 1.12;
 
+    // Whom it hunts. Beside a squad a zombie that hunts from its first step chooses here, so that
+    // those created in one step share themselves out; one that stands dormant chooses on waking.
+    z.dormant = !!(opts && opts.dormant);
+    z.prey = 0;
+    let p = ctx.player;
+    if (readSquad()) {
+      z.prey = -1;
+      if (!z.dormant) choosePrey(z);
+      // It faces whom it hunts, or the nearest survivor while it hunts nobody.
+      p = z.prey >= 0 ? squad[z.prey] : nearestSurvivor(x, zPos);
+    }
     // Face the player if there is one, otherwise a random way.
-    const p = ctx.player;
     z.yaw = p ? Math.atan2(-(p.pos.x - x), -(p.pos.z - zPos)) : rng() * TAU - Math.PI;
     z.fx = -Math.sin(z.yaw); z.fz = -Math.cos(z.yaw);
 
@@ -1495,7 +1639,6 @@ export function createZombies(ctx) {
     z.flinch = 0; z.flinchX = 0; z.flinchZ = 0; z.flash = 0; z.flashHold = 0; z.shot = false; z.groan = 0;
     z.pulse = Math.random() * TAU; z.heat = 0;
     z.deathT = 0; z.fallDir = 1; z.headless = false; z.fuse = 0;
-    z.dormant = !!(opts && opts.dormant);
     paint(rig, z.col);
 
     list.push(z);
@@ -1516,6 +1659,19 @@ export function createZombies(ctx) {
       api.boss = null;
       for (let k = 0; k < list.length; k++) if (list[k].def.boss) { api.boss = list[k]; break; }
     }
+  }
+
+  /** The living survivor nearest to a place as the crow flies (the first, when none lives). */
+  function nearestSurvivor(x, zPos) {
+    let best = squad[0];
+    let bestD = Infinity;
+    for (let k = 0; k < squad.length; k++) {
+      const s = squad[k];
+      if (!s.alive) continue;
+      const d = (s.pos.x - x) * (s.pos.x - x) + (s.pos.z - zPos) * (s.pos.z - zPos);
+      if (d < bestD) { bestD = d; best = s; }
+    }
+    return best;
   }
 
   /**
@@ -1598,14 +1754,14 @@ export function createZombies(ctx) {
 
   /** False when the player stands on something taller than the zombie (out of its reach). */
   function canReachUp(z) {
-    return ctx.player.pos.y < z.pos.y + z.height;
+    return (multi ? prey : ctx.player).pos.y < z.pos.y + z.height;
   }
 
   function thinkWander(z, dt, dist) {
     // No prey: drift toward the body, then mill around it.
-    const p = ctx.player;
+    const p = multi ? prey : ctx.player;
     if (p && dist > 8) {
-      const nav = ctx.nav;
+      const nav = multi ? preyNav : ctx.nav;
       if (nav && nav.sampleDir(z.pos.x, z.pos.z, navDir) && (navDir.x !== 0 || navDir.z !== 0)) {
         wishYaw = Math.atan2(-navDir.x, -navDir.z);
       } else {
@@ -1635,7 +1791,7 @@ export function createZombies(ctx) {
     const def = z.def;
     if (!hasTarget) { thinkWander(z, dt, dist); return; }
 
-    const nav = ctx.nav;
+    const nav = multi ? preyNav : ctx.nav;
     z.losT -= dt;
     if (z.losT <= 0) {
       z.losT = 0.2 + rng() * 0.2;
@@ -1790,7 +1946,7 @@ export function createZombies(ctx) {
         // Stepping behind cover during the wind-up dodges the blow, as it does the boss's slam.
         if (hasTarget && dist <= def.attackRange + MELEE_SLACK && Math.abs(angleDelta(z.yaw, faceYaw)) < MELEE_ARC && canReachUp(z)
           && !playerBehindCover(z)) {
-          const p = ctx.player;
+          const p = multi ? prey : ctx.player;
           p.damage(def.damage * z.damageMul, z.pos, 'melee');
           if (def.knockback && dist > 1e-3) p.knockback(dx / dist, dz / dist, def.knockback);
         }
@@ -1958,7 +2114,7 @@ export function createZombies(ctx) {
    * round them. Only for a zombie within DIRECT_RANGE of its prey.
    */
   function wayBlocked(z) {
-    if (wayPropCount < 0) gatherWayProps();
+    if (wayPropCount < 0) { gatherWayProps(); wayCounts[aimed] = wayPropCount; }
     const x = z.pos.x;
     const zz = z.pos.z;
     // The line is short: nearly every prop is ruled out by where it stands.
@@ -2057,7 +2213,7 @@ export function createZombies(ctx) {
 
   function thinkBossSpecial(z, dist, faceYaw, dx, dz) {
     const def = z.def;
-    const p = ctx.player;
+    const p = multi ? prey : ctx.player;
     wishYaw = faceYaw;
     switch (z.sub) {
       case SUB_CHARGE_TELE:
@@ -2269,7 +2425,8 @@ export function createZombies(ctx) {
     let d = sepPath[i];
     if (d < 0) {
       const z = list[i];
-      const nav = ctx.nav;
+      if (multi) aim(z);
+      const nav = multi ? preyNav : ctx.nav;
       d = nav ? nav.distanceTo(z.pos.x, z.pos.z) : Math.hypot(tgtX - z.pos.x, tgtZ - z.pos.z);
       sepPath[i] = d;
     }
@@ -2346,6 +2503,7 @@ export function createZombies(ctx) {
       z.sepX = 0; z.sepZ = 0;
       sepLean[i] = 0; sepShove[i] = 0; sepBarred[i] = 0; z.still = false;
       sepPlace[i] = z.atPrey ? 1 : 0;
+      if (multi) aim(z);
       const px = z.pos.x - tgtX;
       const pz = z.pos.z - tgtZ;
       sepPreyD[i] = px * px + pz * pz;
@@ -2405,10 +2563,10 @@ export function createZombies(ctx) {
           // own, it would lose it.
           if (fa > 0.5 && aMinds && over * fa > sepLean[i]) sepLean[i] = over * fa;
           if ((aMinds || b.place > 1) && (fa > 0.5 || (fa > 0 && a.place > 0)) && b.place > 0 && b.place < QUEUE_DEPTH
-            && sepPreyD[i] > sepPreyD[j] && (sepPlace[i] === 0 || sepPlace[i] > b.place + 1)) sepPlace[i] = b.place + 1;
+            && a.prey === b.prey && sepPreyD[i] > sepPreyD[j] && (sepPlace[i] === 0 || sepPlace[i] > b.place + 1)) sepPlace[i] = b.place + 1;
           if (fb > 0.5 && bMinds && over * fb > sepLean[j]) sepLean[j] = over * fb;
           if ((bMinds || a.place > 1) && (fb > 0.5 || (fb > 0 && b.place > 0)) && a.place > 0 && a.place < QUEUE_DEPTH
-            && sepPreyD[j] > sepPreyD[i] && (sepPlace[j] === 0 || sepPlace[j] > a.place + 1)) sepPlace[j] = a.place + 1;
+            && a.prey === b.prey && sepPreyD[j] > sepPreyD[i] && (sepPlace[j] === 0 || sepPlace[j] > a.place + 1)) sepPlace[j] = a.place + 1;
         }
         // Traffic.
         const aGoes = a.goes && aMinds && d < min + aAhead;
@@ -2467,7 +2625,19 @@ export function createZombies(ctx) {
    * back out to arm's length (otherwise the front rank ends up pressed against the camera).
    */
   function pushFromPlayer(dt) {
-    const p = ctx.player;
+    if (!multi) { pushFromOne(dt, ctx.player, -1); return; }
+    // Every survivor's cylinder is kept clear; only those who hunt a survivor keep arm's length of them.
+    for (let k = 0; k < squad.length; k++) {
+      const s = squad[k];
+      tgtX = s.pos.x;
+      tgtZ = s.pos.z;
+      hasTarget = playing && !!s.alive;
+      pushFromOne(dt, s, k);
+    }
+  }
+
+  /** pushFromPlayer() for one body; `own` is its place among the survivors, -1 where there is one alone. */
+  function pushFromOne(dt, p, own) {
     if (!p) return;
     const pr = p.radius > 0 ? p.radius : cfg.player.radius;
     const share = p.alive ? PLAYER_SHARE : 1;
@@ -2477,7 +2647,7 @@ export function createZombies(ctx) {
       const z = list[i];
       if (z.state === 'rising' || py > z.height) continue;
       const min = pr + z.radius;
-      const soft = hasTarget && z.sub !== SUB_CHARGE ? z.stopDist - PERSONAL_SPACE : min;
+      const soft = hasTarget && z.sub !== SUB_CHARGE && (own < 0 || z.prey === own) ? z.stopDist - PERSONAL_SPACE : min;
       const dx = z.pos.x - tgtX;
       const dz = z.pos.z - tgtZ;
       const d2 = dx * dx + dz * dz;
@@ -2517,28 +2687,41 @@ export function createZombies(ctx) {
    * chest as he sees them) is in a straight line from his eye past every prop.
    */
   function inView(z) {
+    if (multi) {
+      // Beside a squad: from where any living survivor stands.
+      for (let k = 0; k < squad.length; k++) {
+        const s = squad[k];
+        if (s.alive && inViewOf(z, s, s.pos.x, s.pos.z)) return true;
+      }
+      return false;
+    }
     const p = ctx.player;
     if (!p) return false;
+    return inViewOf(z, p, tgtX, tgtZ);
+  }
+
+  /** inView() for one body `p` standing at (ex, ez). */
+  function inViewOf(z, p, ex, ez) {
     const x = z.pos.x;
     const zz = z.pos.z;
-    const dx = x - tgtX;
-    const dz = zz - tgtZ;
+    const dx = x - ex;
+    const dz = zz - ez;
     const d2 = dx * dx + dz * dz;
     if (d2 > VIEW_RANGE * VIEW_RANGE) return false;
     const ey = p.pos.y + cfg.player.eyeHeight;
     const chest = z.height * 0.7;
-    if (eyeLine(tgtX, ey, tgtZ, x, chest, zz) || eyeLine(tgtX, ey, tgtZ, x, z.height, zz)
-      || eyeLine(tgtX, ey, tgtZ, x, z.height * 0.4, zz)) return true;
+    if (eyeLine(ex, ey, ez, x, chest, zz) || eyeLine(ex, ey, ez, x, z.height, zz)
+      || eyeLine(ex, ey, ez, x, z.height * 0.4, zz)) return true;
     const d = Math.sqrt(d2);
     if (d < 1e-3) return true;
     const sx = (-dz / d) * z.radius;
     const sz = (dx / d) * z.radius;
-    return eyeLine(tgtX, ey, tgtZ, x + sx, chest, zz + sz) || eyeLine(tgtX, ey, tgtZ, x - sx, chest, zz - sz);
+    return eyeLine(ex, ey, ez, x + sx, chest, zz + sz) || eyeLine(ex, ey, ez, x - sx, chest, zz - sz);
   }
 
   /** Send a hopelessly stuck zombie back underground to surface somewhere useful. */
   function reEmerge(z) {
-    const nav = ctx.nav;
+    const nav = multi ? preyNav : ctx.nav;
     let p = null;
     if (nav && nav.pickSpawn) {
       for (let draws = 0; draws < REEMERGE_DRAWS; draws++) {
@@ -2718,7 +2901,7 @@ export function createZombies(ctx) {
     z.stuckT += dt;
     if (z.stuckT < STUCK_WINDOW) return;
     z.stuckT = 0;
-    const nav = ctx.nav;
+    const nav = multi ? preyNav : ctx.nav;
     const need = Math.max(0.25, z.speed * 0.2);
     // Held in place means that the world has pushed the zombie back by as much ground as it had
     // to cover, or that it stood in a jam. One that gets nowhere without either is only turning
@@ -2788,7 +2971,7 @@ export function createZombies(ctx) {
     for (let i = 0; i < GLOB_CAP; i++) if (!globs[i].active) { g = globs[i]; break; }
     if (!g) return;
     const sp = z.def.spit;
-    const p = ctx.player;
+    const p = multi ? prey : ctx.player;
     const sx = z.headX + z.fx * 0.3;
     const sy = z.headY;
     const sz = z.headZ + z.fz * 0.3;
@@ -2819,6 +3002,7 @@ export function createZombies(ctx) {
     activeGlobs -= 1;
     eventPos.set(g.x, Math.max(0.02, g.y), g.z);
     events.emit('acid:splash', { position: eventPos, radius: g.radius });
+    if (multi) { splashSquad(g, direct); return; }
     if (!hasTarget) return;
     const p = ctx.player;
     if (direct) {
@@ -2829,6 +3013,37 @@ export function createZombies(ctx) {
     const dz = p.pos.z - g.z;
     const dy = clamp(g.y, p.pos.y, p.pos.y + cfg.player.eyeHeight) - g.y;
     if (dx * dx + dy * dy + dz * dz < g.radius * g.radius) p.damage(g.damage * SPLASH_DAMAGE_MUL, eventPos, 'acid');
+  }
+
+  /**
+   * splashGlob() beside a squad: the survivor the glob struck (`direct` is their place among the
+   * survivors plus one, 0 for none) takes it whole, and everybody else within its pool the splash.
+   */
+  function splashSquad(g, direct) {
+    if (!playing) return;
+    for (let k = 0; k < squad.length; k++) {
+      const s = squad[k];
+      if (!s.alive) continue;
+      if (direct === k + 1) { s.damage(g.damage, eventPos, 'acid'); continue; }
+      const dx = s.pos.x - g.x;
+      const dz = s.pos.z - g.z;
+      const dy = clamp(g.y, s.pos.y, s.pos.y + cfg.player.eyeHeight) - g.y;
+      if (dx * dx + dy * dy + dz * dz < g.radius * g.radius) s.damage(g.damage * SPLASH_DAMAGE_MUL, eventPos, 'acid');
+    }
+  }
+
+  /** The place among the survivors, plus one, of the first living one a glob at its place has struck; 0 for none. */
+  function globStruck(g) {
+    if (!playing) return 0;
+    for (let k = 0; k < squad.length; k++) {
+      const s = squad[k];
+      if (!s.alive) continue;
+      const dx = g.x - s.pos.x;
+      const dz = g.z - s.pos.z;
+      const reach = (s.radius > 0 ? s.radius : cfg.player.radius) + GLOB_RADIUS;
+      if (dx * dx + dz * dz < reach * reach && g.y > s.pos.y - GLOB_RADIUS && g.y < s.pos.y + cfg.player.eyeHeight + 0.2) return k + 1;
+    }
+    return 0;
   }
 
   function updateGlobs(dt) {
@@ -2873,7 +3088,10 @@ export function createZombies(ctx) {
         }
       }
       g.x += stepX; g.y += stepY; g.z += stepZ;
-      if (hasTarget) {
+      if (multi) {
+        const struck = globStruck(g);
+        if (struck) { splashGlob(g, struck); continue; }
+      } else if (hasTarget) {
         const dx = g.x - p.pos.x;
         const dz = g.z - p.pos.z;
         const reach = (p.radius > 0 ? p.radius : cfg.player.radius) + GLOB_RADIUS;
@@ -3133,6 +3351,11 @@ export function createZombies(ctx) {
     if (source === 'bullet') {
       z.shot = true;            // flash or glow: the next update tells (see settleRound)
       roundFired = true;
+    } else if (source === 'squad') {
+      // A companion's round (the second game): the body glows as a hit does that the player's
+      // muzzle light does not reach, and that light's clock is not touched.
+      if (z.flash < FLASH_GLOW) z.flash = FLASH_GLOW;
+      z.flashHold = FLASH_GLOW_HOLD;
     } else {
       z.flash = 1;
     }
@@ -3325,6 +3548,19 @@ export function createZombies(ctx) {
     if (p) { tgtX = p.pos.x; tgtZ = p.pos.z; }
     wayPropCount = -1;
     groundPropCount = -1;
+    prey = p;
+    preyNav = ctx.nav;
+    if (aimed !== 0) { aimed = 0; wayProps = wayPropsBy[0]; }
+    if (readSquad()) {
+      playing = ctx.state.mode === 'playing';
+      wayCounts.fill(-1);
+      // Who is hunted by how many, for the choices of this frame: the dormant hunt nobody.
+      preyLoad.fill(0);
+      for (let i = 0; i < list.length; i++) {
+        const z = list[i];
+        if (z.prey >= 0 && !z.dormant) preyLoad[z.prey] += 1;
+      }
+    }
 
     // Listeners of the events emitted below may call reset(); the frame is abandoned if so.
     const started = epoch;
@@ -3337,6 +3573,15 @@ export function createZombies(ctx) {
       const z = list[i];
       // Dormant, a zombie only stands (one that still climbs out of the ground finishes that first).
       if (z.dormant && z.state !== 'rising') { standDormant(z, dt); continue; }
+      if (multi) {
+        // It chooses when the timer of its line of sight is about to run out while it hunts, and
+        // at once when it hunts nobody or its prey has died or is gone. Not in the middle of a blow.
+        const s = z.prey >= 0 ? squad[z.prey] : null;
+        if (!z.dormant) {
+          if (!s || !s.alive) { choosePrey(z); z.losT = 0; } else if (z.state === 'chase' && z.losT <= dt) choosePrey(z);
+        }
+        aim(z);
+      }
       think(z, dt);
       if (epoch !== started) {
         if (!z.alive) z.state = 'dead';
@@ -3346,6 +3591,7 @@ export function createZombies(ctx) {
     separate(dt);
     pushFromPlayer(dt);
     for (let i = list.length - 1; i >= 0; i--) {
+      if (multi) aim(list[i]);
       settle(list[i], dt);
       if (epoch !== started) return;
     }

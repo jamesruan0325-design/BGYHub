@@ -13,6 +13,9 @@
 //       time,                   seconds of the run so far
 //       draws,                  the run's variety as pacing.reset() gave it: {guns, standers, items}
 //       survivors,              [{id, health, downs, boxes, dead}], the human first
+//       squad,                  the companions in the same form, in a run that has companions: how
+//                               each of them stood when the place was passed. A run of one has no
+//                               such field, and nor has a save from before it was kept
 //       weapons,                weapons.snapshot(): {current, grenades, guns: [{id, mag, reserve}]};
 //                               reserve is null for a gun whose reserve is endless
 //       taken,                  indices of the item spots that were emptied
@@ -29,7 +32,10 @@
 // The version stays 1: a preview of the game is in players' hands, and a save it wrote must load.
 // What was added since (`best` of a chapter, `downsAll` of a tally) is read with a default where
 // an older save lacks it: the best time is the time it kept, and every try's times down are at
-// least those of the line of play that reached the checkpoint.
+// least those of the line of play that reached the checkpoint. The companions' block (`squad`)
+// is the one part a checkpoint can do without: where it is missing, damaged, or names somebody
+// this build does not know, it is left out whole, the checkpoint stands, and its companions start
+// fresh there.
 //
 // Whatever is read is checked before it is believed: storage is the player's to edit, another
 // build may have written it, and a phone may cut a write short. A value that is not this form
@@ -40,6 +46,9 @@ export const SAVE_NAME = 'campaign';
 /** The whole key in storage. The prefix is that of src/storage.js; a test holds the two together. */
 export const SAVE_KEY = 'zombie-night:campaign';
 export const SAVE_VERSION = 1;
+
+/** The companions a checkpoint may keep, by the ids of src/campaign/squad.js (a test holds the two together). */
+export const COMPANION_IDS = ['zhou', 'hui', 'shitou'];
 
 const MAX_LIST = 256;           // no list of a real save is anywhere near this long
 const MAX_SECONDS = 360000;     // a hundred hours: a time beyond it was not written by this game
@@ -61,6 +70,21 @@ function cleanSurvivor(s) {
   return { id: s.id, health: s.health, downs: s.downs, boxes: s.boxes, dead: s.dead };
 }
 
+/**
+ * The companions' block, or null when it is not one: a list of companions this build knows, each
+ * of them once and each a whole record. It is believed whole or not at all.
+ */
+function cleanSquad(list) {
+  if (!Array.isArray(list) || list.length < 1 || list.length > COMPANION_IDS.length) return null;
+  const squad = [];
+  for (const one of list) {
+    const s = cleanSurvivor(one);
+    if (!s || !COMPANION_IDS.includes(s.id) || squad.some((o) => o.id === s.id)) return null;
+    squad.push(s);
+  }
+  return squad;
+}
+
 function cleanWeapons(w) {
   if (!isObject(w) || !isId(w.current) || !isCount(w.grenades) || !Array.isArray(w.guns) || w.guns.length > 32) return null;
   const guns = [];
@@ -80,7 +104,8 @@ function cleanDraws(d) {
 
 /**
  * A checkpoint as it may be restored, or null when any part of it is not what this game writes.
- * A checkpoint is all or nothing: half of one would start a run that never was.
+ * A checkpoint is all or nothing: half of one would start a run that never was. The companions'
+ * block alone may be missing from what comes back: a run can start without it.
  */
 export function validateCheckpoint(c) {
   if (!isObject(c) || !isId(c.chapter) || !isId(c.id) || !isSeconds(c.time)) return null;
@@ -108,7 +133,8 @@ export function validateCheckpoint(c) {
     if (c.tally.downsAll !== undefined && !isCount(c.tally.downsAll)) return null;
     tally.downsAll = Math.max(tally.downs, c.tally.downsAll || 0);
   }
-  return { chapter: c.chapter, id: c.id, time: c.time, draws, survivors, weapons, taken: c.taken.slice(), doors, tally };
+  const squad = cleanSquad(c.squad);
+  return { chapter: c.chapter, id: c.id, time: c.time, draws, survivors, ...(squad ? { squad } : null), weapons, taken: c.taken.slice(), doors, tally };
 }
 
 /**

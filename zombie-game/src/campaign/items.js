@@ -294,7 +294,7 @@ export function createItems(ctx, host) {
   const taken = [];
   let laid = [];
   let drawTimer = 0;
-  const stats = { triangles: 0, shown: 0, took: { box: 0, ammo: 0, grenade: 0, gun: 0 } };
+  const stats = { triangles: 0, shown: 0, took: { box: 0, ammo: 0, grenade: 0, gun: 0 }, fetched: 0 };
   const gearNow = { gun: false, left: [] };       // the first room's things that lie untaken
   let gear = null;                    // gearNow in a run that has such a room, else null
 
@@ -463,6 +463,7 @@ export function createItems(ctx, host) {
     lying.length = 0;
     taken.length = 0;
     stats.took.box = stats.took.ammo = stats.took.grenade = stats.took.gun = 0;
+    stats.fetched = 0;
     for (const t of own.things) { t.here = false; t.near = false; t.shown = false; t.full = false; }
     const road = host.part('road');
     const draws = (road && road.draws) || { guns: [], items: [] };
@@ -547,6 +548,23 @@ export function createItems(ctx, host) {
     return true;
   }
 
+  /**
+   * A companion has picked a medicine box up (src/campaign/squadlife.js gives it to them and
+   * says so with 'campaign:squad:take'): the box is gone from the road as one the player took
+   * is, and its place is a taken one for a checkpoint. False when it does not lie there.
+   */
+  function fetched(thing, who) {
+    const at = lying.indexOf(thing);
+    if (at < 0 || thing.kind !== 'box' || !who) return false;
+    thing.here = false;
+    thing.near = false;
+    lying.splice(at, 1);
+    if (!taken.includes(thing.spot)) taken.push(thing.spot);
+    if (thing.gear) regear();
+    stats.fetched += 1;
+    return true;
+  }
+
   function step(dt) {
     if (!own) return;
     let changed = false;
@@ -585,7 +603,7 @@ export function createItems(ctx, host) {
   return {
     name: 'items',
     build, enter, leave, step, snapshot,
-    lying, taken, stats, roomFor,
+    lying, taken, stats, roomFor, fetched,
     get laid() { return laid; },
     get gear() { return gear; },
     get boxWaiting() {

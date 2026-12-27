@@ -71,10 +71,13 @@ export function createRoad(ctx, host) {
   let zones = null;                   // zone id -> the level's zone record
   let standers = null;
 
+  // The survivors as the director and the spawn picks read them: one plain record for each body
+  // of host.squad, index for index (enter() makes the list as long as the squad).
   const survivors = [{ x: 0, z: 0, alive: true, down: false, held: false, health: 0, near: 0, hunt: 0 }];
   const views = [];                   // the horde as the director counts it: {x, z, type, awake}
   let viewCount = 0;
   const sleepers = [];
+  const human = [null];           // the player's record of `survivors`, alone: whom a sleeping Stander notices
   const marks = new Map();            // zombie -> where it stood when it was last seen to get on
   let shutter = false;                // a shutter has opened since the last step
   let standerTimer = 0;
@@ -96,11 +99,15 @@ export function createRoad(ctx, host) {
   // player (reEmerge in src/zombies.js, through the path grid's pickSpawn). On the road that
   // would be a body rising in the open, so a chapter's grid answers "nowhere": the zombie stays
   // where it is, and the rule for what is stuck (judgeAll below) deals with it out of sight.
+  const nowhere = () => { stats.reEmerge += 1; return null; };
   function refuseReEmerge() {
     const nav = ctx.nav;
     if (nav === patched || !nav) return;
-    nav.pickSpawn = () => { stats.reEmerge += 1; return null; };
+    nav.pickSpawn = nowhere;
     patched = nav;
+    // Beside a squad a zombie asks the field of its own prey: every survivor's grid answers the same.
+    const navs = host.squad.length > 1 && chapter ? chapter.fields.bySurvivor : null;
+    if (navs) for (const other of navs) other.pickSpawn = nowhere;
   }
 
   function build(c) {
@@ -129,7 +136,13 @@ export function createRoad(ctx, host) {
     // goes up.
     const checkpoint = host.part('checkpoint');
     const resume = checkpoint ? checkpoint.resume : null;
-    const reset = { level: c.level, solo: host.squad.length === 1, touch: !!ctx.isTouch, metres: host.run.metres, shelter: true };
+    // One record for each survivor of this run.
+    survivors.length = 1;
+    while (survivors.length < host.squad.length) survivors.push({ x: 0, z: 0, alive: true, down: false, held: false, health: 0, near: 0, hunt: 0 });
+    // The director's sizes and the first table's gun are those of a survivor alone while one
+    // walks alone, and while the companions are stand-ins that do not fight (host.solo).
+    const solo = host.solo !== undefined ? !!host.solo : host.squad.length <= 1;
+    const reset = { level: c.level, solo, touch: !!ctx.isTouch, metres: host.run.metres, shelter: true };
     if (resume) {
       const settled = resume.taken.slice();
       c.level.spots.item.forEach((spot, k) => {
@@ -177,6 +190,18 @@ export function createRoad(ctx, host) {
     // Going down and being held come with the rules of the mode and with milestone 3's specials.
     s.down = !!player.downed;
     s.held = false;
+    // The companions: where each body stands and how it is.
+    for (let i = 1; i < survivors.length; i++) {
+      const b = host.squad[i];
+      const m = survivors[i];
+      if (!b) { m.alive = false; continue; }
+      m.x = b.pos.x;
+      m.z = b.pos.z;
+      m.alive = b.alive !== false;
+      m.health = b.health;
+      m.down = !!b.downed;
+      m.held = false;
+    }
   }
 
   /** The horde as plain records, and how many of it are awake. Standers are alive and not awake. */
@@ -281,10 +306,15 @@ export function createRoad(ctx, host) {
     marks.delete(zombie);
     cull.forget(zombie);
   });
-  // A shot is heard from where the gun is.
+  // A shot is heard from where the gun is: the player's, and a companion's as well (a shot or a
+  // burst of theirs is told with the place of its gun).
   events.on('weapon:fire', ({ muzzle }) => {
     if (!chapter || !host.playing || sleepers.length === 0 || !muzzle) return;
     for (const record of wakeByShot(D.standers.wake, sleepers, muzzle.x, muzzle.z)) rouse(record);
+  });
+  events.on('campaign:squad:fire', (e) => {
+    if (!chapter || !host.playing || sleepers.length === 0 || !e) return;
+    for (const record of wakeByShot(D.standers.wake, sleepers, e.x, e.z)) rouse(record);
   });
   // The horde hands its records out again: a body that is new has no history here.
   events.on('zombie:spawn', ({ zombie }) => {
@@ -321,8 +351,10 @@ export function createRoad(ctx, host) {
    */
   function stuckFor(z, dt) {
     const S = R.stuck;
-    const dx = z.pos.x - player.pos.x;
-    const dz = z.pos.z - player.pos.z;
+    // How far it is from whom it hunts (the player, where one walks alone).
+    const prey = (z.prey > 0 && host.squad[z.prey]) || player;
+    const dx = z.pos.x - prey.pos.x;
+    const dz = z.pos.z - prey.pos.z;
     const d = Math.hypot(dx, dz);
     const waits = z.dormant || z.state !== 'chase' || d < S.near || (z.def.spit && d <= z.def.spit.maxRange);
     let m = marks.get(z);
@@ -341,10 +373,21 @@ export function createRoad(ctx, host) {
     return m.stuck;
   }
 
+  /** No survivor's field knows a way from there to its survivor. */
+  function noWayToAnybody(fields, x, zz) {
+    for (let i = 0; i < survivors.length; i++) {
+      if (!fields.bySurvivor[i] || (i > 0 && survivors[i].alive === false)) continue;
+      if (Number.isFinite(fields.bySurvivor[i].distanceTo(x, zz))) return false;
+    }
+    return true;
+  }
+
   function judgeAll(dt) {
     const fields = chapter.fields;
     const list = zombies.list;
-    const rear = host.run.metres;       // one survivor: the rearmost is the leader
+    // Behind is behind the player: the companions keep to the player, and a companion who has
+    // fallen back must not have what follows them taken out from behind their back.
+    const rear = host.run.metres;
     for (let i = list.length - 1; i >= 0; i--) {
       const z = list[i];
       if (!z.alive) continue;
@@ -353,7 +396,7 @@ export function createRoad(ctx, host) {
       const seen = spawns.seen(x, zz, survivors);
       const at = fields.metresAt(x, zz);
       // A Stander stands where no path field reaches yet; only a hunter can have lost its way.
-      const lost = !z.dormant && !seen && !Number.isFinite(fields.bySurvivor[0].distanceTo(x, zz));
+      const lost = !z.dormant && !seen && noWayToAnybody(fields, x, zz);
       const stuck = stuckFor(z, dt);
       if (cull.judge(z, dt, { behind: at === null ? 0 : rear - at, seen, lost })) {
         takeOut(z, lost ? 'lost' : 'behind');
@@ -409,8 +452,12 @@ export function createRoad(ctx, host) {
       standerTimer += R.standerBeat;
       placeStanders();
     }
+    // A Stander sleeps until the PLAYER comes near it or into its view (owner's decision H-6): a
+    // companion's nearness and a companion in its view wake nobody. Harm, a shot near it
+    // (anybody's) and a neighbour that woke do, as before.
     if (sleepers.length > 0) {
-      for (const record of stepStanders(D.standers.wake, dt, sleepers, survivors, eye)) rouse(record);
+      human[0] = survivors[0];
+      for (const record of stepStanders(D.standers.wake, dt, sleepers, human, eye)) rouse(record);
     }
 
     cullTimer -= dt;

@@ -215,7 +215,10 @@ test('the friend rule: a friend under 60 health within 1.6 m and within 30 degre
     [60, 0, 1.0, 40, 'self'],            // 60 is not under 60
     [60, 0, 1.0, 100, null],
     [59, 180, 1.0, 40, 'self'],          // behind the user
-    [59, 0, 1.0, 10, 'friend'],          // the friend comes first even when the user is worse off
+    [59, 0, 1.0, 60, 'friend'],          // the friend comes first when they are worse off
+    [59, 0, 1.0, 59, 'self'],            // not when they are as well off as the user
+    [59, 0, 1.0, 10, 'self'],            // nor when they are better off
+    [1, 0, 1.0, 2, 'friend'],            // whoever lies on the ground (1 health) is worse off
   ];
   for (const [fh, angle, dist, uh, who] of cases) {
     const u = human({ health: uh, boxes: 1 });
@@ -254,8 +257,9 @@ test('a box gives the bar one step back: 12 to 25, 25 to 40, and never past the 
     [0, 0, 40],
     [1, 0, 40],
     [2, 1, 25],
-    [3, 2, 12],
-    [5, 4, 12],
+    // From the third fall on the bar is the last one, 12 s: a box makes the next 25 s, however often they fell.
+    [3, 1, 25],
+    [5, 1, 25],
   ];
   for (const [downs, after, bar] of cases) {
     const s = human({ health: 30, boxes: 1, downs });
@@ -273,6 +277,15 @@ test('a box gives the bar one step back: 12 to 25, 25 to 40, and never past the 
   rules.useBox(s, [s, m]);
   rules.hurt(s, 500);
   assert.equal(s.bar, 25);
+  // Three times down (40, 25, 12), then a box: the fourth bar is 25 s, not 12 again; after it the next would be 12, and a second box makes it 25 once more.
+  const t = human({ boxes: 2, carry: 2 });
+  const bars = [];
+  for (let i = 0; i < 3; i++) { rules.hurt(t, 500); bars.push(t.bar); rules.lift(m, t); }
+  rules.useBox(t, [t, m]);
+  rules.hurt(t, 500); bars.push(t.bar); rules.lift(m, t);
+  rules.useBox(t, [t, m]);
+  rules.hurt(t, 500); bars.push(t.bar);
+  assert.deepEqual(bars, [40, 25, 12, 25, 25]);
   // A box used on a friend steps the friend's bar back, not the user's.
   const u = human({ health: 100, boxes: 1, downs: 2 });
   const f = mate('xiaoman', { health: 30, downs: 2, z: -1 });
@@ -336,10 +349,27 @@ test('alone, the own box on the ground is the lift nobody gives: it gives no ste
     s.boxes = 1;                                  // another one found on the way
   }
   assert.deepEqual(bars, [40, 25, 12, 12], 'the first, the second, the third and every later time down');
-  // On their feet again, a box used for its medicine gives the step back as ever.
+  // On their feet again, a box used for its medicine gives the step back as ever: from the last bar to the one before it.
   assert.equal(s.downs, 4);
-  rules.useBox(s, [s]);
-  assert.deepEqual([s.downs, s.health], [3, 85]);
+  const r = rules.useBox(s, [s]);
+  assert.deepEqual([s.downs, s.health, r.bar], [1, 85, 25]);
+});
+
+test('canTreat: a box of theirs, on their feet, for somebody else who is hurt and within reach; how hurt they are themselves is not asked', () => {
+  const pair = (u, f) => [human({ health: 50, boxes: 1, ...u }), mate('xiaoman', { health: 55, z: -1, ...f })];
+  const cases = [
+    [{}, {}, true], [{ health: 5 }, {}, true], [{ yaw: Math.PI }, {}, true], [{}, { z: -1.6 }, true],
+    [{}, { z: -1.7 }, false], [{}, { health: 60 }, false], [{}, { dead: true }, false],
+    [{ boxes: 0 }, {}, false], [{ down: true }, {}, false], [{ dead: true }, {}, false],
+  ];
+  for (const [u, f, may] of cases) assert.equal(rules.canTreat(...pair(u, f)), may, JSON.stringify([u, f]));
+  const [u] = pair({}, {});
+  assert.equal(rules.canTreat(u, u), false, 'oneself is another matter (boxTarget)');
+  // One who is worse off themselves gives their box all the same, when it is meant for the other (src/campaign/squadlife.js, bring).
+  const [g, f] = pair({ health: 12 }, { health: 35 });
+  assert.equal(rules.boxTarget(g, [g, f]), g);
+  assert.equal(rules.useBox(g, [g, f], f).target, f);
+  assert.deepEqual([g.health, f.health, g.boxes], [12, 95, 0]);
 });
 
 test('a box used on a friend who is down puts them on their feet', () => {
@@ -350,18 +380,51 @@ test('a box used on a friend who is down puts them on their feet', () => {
   assert.deepEqual([r.target, r.stood, f.down, f.health, u.boxes], [f, true, false, 61, 0]);
 });
 
-test('a held box follows the aim: when the target changes the 3 s start again', () => {
-  const u = human({ health: 50, boxes: 1 });
-  const f = mate('xiaoman', { health: 30, x: 5, z: 0 });
-  let r;
-  for (let i = 0; i < 120; i++) r = rules.work(u, 'box', [u, f], 1 / 60);
-  assert.equal(r.target, u);
-  assert.ok(r.progress > 0.6);
-  f.x = 0; f.z = -1;                               // the friend steps under the aim
-  r = rules.work(u, 'box', [u, f], 1 / 60);
-  assert.equal(r.target, f);
-  assert.ok(r.progress < 0.01);
-  assert.equal(u.boxes, 1, 'nothing was spent');
+test('a hold of the box keeps whom it began for, whoever steps under the aim, and the box goes to them; it begins again for another only when they can no longer take it', () => {
+  const hold = (u, list, steps) => { let r; for (let i = 0; i < steps; i++) r = rules.work(u, 'box', list, 1 / 60); return r; };
+  // The user's own, at 20 health: a hurt friend steps under the aim two seconds in, and stays.
+  const u = human({ health: 20, boxes: 1 });
+  const f = mate('xiaoman', { health: 15, x: 5, z: 0 });
+  assert.equal(rules.heldFor(u), null, 'nothing is held yet');
+  assert.equal(hold(u, [u, f], 120).target, u);
+  f.x = 0; f.z = -1;
+  assert.equal(rules.boxTarget(u, [u, f]), f, 'a hold that began now would be theirs');
+  let r = hold(u, [u, f], 1);
+  assert.deepEqual([r.target, rules.heldFor(u)], [u, u]);
+  assert.ok(r.progress > 0.66, `the ring goes on: ${r.progress}`);
+  for (let i = 0; i < 60 && !r.done; i++) r = hold(u, [u, f], 1);
+  assert.deepEqual([r.done, r.result.target, u.health, f.health, u.boxes], [true, u, 80, 15, 0]);
+  // Theirs: the user turns away from them, and another who is hurt stands under the aim: it is theirs still.
+  const v = human({ health: 40, boxes: 2 });
+  const g = mate('gou', { health: 30, x: 0, z: -1 });
+  const h = mate('he', { health: 10, x: 1, z: 0 });
+  assert.equal(hold(v, [v, g, h], 60).target, g);
+  v.yaw = -Math.PI / 2;
+  assert.equal(rules.boxTarget(v, [v, g, h]), h);
+  r = hold(v, [v, g, h], 121);
+  assert.deepEqual([r.done, r.result && r.result.target, g.health, h.health, v.health, v.boxes], [true, g, 90, 10, 40, 1]);
+  // They can no longer take it: out of reach, at 60 health, dead. The 3 s begin again for whom it is now.
+  for (const [why, gone] of [['beyond 1.6 m', (s) => { s.z = -1.7; }], ['at 60 health', (s) => { s.health = 60; }], ['dead', (s) => { s.dead = true; }]]) {
+    const w = human({ health: 50, boxes: 1 });
+    const k = mate('ke', { health: 30, x: 0, z: -1 });
+    assert.equal(hold(w, [w, k], 120).target, k);
+    gone(k);
+    r = hold(w, [w, k], 1);
+    assert.equal(r.target, w, why);
+    assert.ok(r.progress < 0.01, `${why}: ${r.progress}`);
+    assert.equal(w.boxes, 1, `${why}: nothing was spent`);
+  }
+  // The user's own is over at full health; let go, it begins anew for whom the aim is on.
+  const y = human({ health: 50, boxes: 1 });
+  const m = mate('mu', { health: 30, x: 5, z: 0 });
+  hold(y, [y, m], 60);
+  y.health = 100;
+  assert.equal(hold(y, [y, m], 1).target, null);
+  y.health = 50;
+  hold(y, [y, m], 60);
+  rules.stop(y);
+  m.x = 0; m.z = -1;
+  assert.equal(hold(y, [y, m], 1).target, m);
 });
 
 test('dead, and the chapter failed', () => {
@@ -402,15 +465,24 @@ test('carrying: one box, or as many as the survivor\'s `carry`', () => {
   assert.equal(rules.takeBox(human({ dead: true })), false);
 });
 
-test('a shelter gives the bar back whole and the dead return with 25 health', () => {
+test('a shelter gives everybody\'s bar back whole: the next fall is the first; it stands nobody up, gives no health, and leaves a bar that runs as it is', () => {
   const s = human({ downs: 3, health: 40 });
-  const dead = mate('laozhou', { dead: true, health: 0, downs: 2 });
-  const back = rules.shelter([s, dead]);
-  assert.deepEqual(back, [dead]);
-  assert.deepEqual([s.downs, s.health], [0, 40]);
-  assert.deepEqual([dead.dead, dead.health, dead.downs], [false, 25, 0]);
+  const dead = mate('hui', { dead: true, health: 0, downs: 2 });
+  const lying = mate('zhou', { downs: 1 });
+  rules.goDown(lying);
+  assert.deepEqual([lying.downs, lying.bar], [2, 25]);
+  rules.update(5, [lying]);
+  rules.shelter([s, dead, lying]);
+  assert.deepEqual([s.downs, s.health, s.down], [0, 40, false]);
+  assert.deepEqual([dead.dead, dead.health, dead.downs], [true, 0, 0]);
+  assert.deepEqual([lying.down, lying.health, lying.downs, lying.bar, lying.barMax], [true, 1, 0, 20, 25]);
   rules.goDown(s);
   assert.equal(s.bar, 40);
+  lying.x = s.x; lying.z = s.z;
+  s.down = false;
+  assert.equal(rules.lift(s, lying), true);
+  rules.goDown(lying);
+  assert.equal(lying.bar, 40, 'and theirs, once they have been lifted');
 });
 
 test('a checkpoint: what is stored is plain data, and a restart gives at least 60 health, on the feet, and the dead back', () => {

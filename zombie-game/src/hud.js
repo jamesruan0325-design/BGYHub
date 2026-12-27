@@ -644,7 +644,34 @@ const CG_COACH = {
   saved: ['campaign.coach.saved'],
   gate: ['campaign.coach.gate'],
   speaker: ['campaign.coach.speaker'],
+  // The lines of a run with companions (owner's decision I-5).
+  lift: ['campaign.coach.lift', 'campaign.coach.touchLift'],
+  down: ['campaign.coach.down'],
+  rejoin: ['campaign.coach.rejoin'],
 };
+// A line that reads otherwise in a run with companions: there a medicine box can be given, and it is not what
+// gets the player up (a companion is). A run of one keeps the prologue's sentence.
+const CG_COACH_SQUAD = {
+  box: ['campaign.coach.squadBox', 'campaign.coach.squadTouchBox'],
+};
+
+/**
+ * The key of a coach line's sentence: `line` as src/campaign/coach.js names it, on a touch page or not, in a
+ * run with companions (`squad`) or a run of one. '' for a line nobody has. Exported for the tests and the tools.
+ */
+export function coachKey(line, touch, squad) {
+  const keys = (squad && CG_COACH_SQUAD[line]) || CG_COACH[line];
+  return keys ? keys[touch && keys.length > 1 ? 1 : 0] : '';
+}
+
+/**
+ * What a coach line's sentence is filled with: the line's own numbers, and for a line that names a companion
+ * (`args.who`) their name in the language in use. Exported for the tests.
+ */
+export function coachParams(args) {
+  if (!args || !args.who) return args || null;
+  return { ...args, name: SQUAD_MARKS[args.who] ? t(`campaign.squad.name.${args.who}`) : '' };
+}
 // The hint at the foot of a run's first screen: the mode's own, one line with keys and one for the touch pad.
 const CG_HINT = ['campaign.hint.keys', 'campaign.hint.touch'];
 // What the ui:start of a retry carries beside `resume`: the failed screen's own mark (the failure was counted
@@ -659,6 +686,219 @@ const CG_ICON = {
   horn: svg('0 0 20 20', '<path d="M2 7.5h3.5L11 3v14l-5.5-4.5H2zM13 6.5h1.8v7H13zM16.2 4.5H18v11h-1.8z"/>'),
 };
 const CG_ARROW = '<svg viewBox="0 0 20 20" aria-hidden="true" focusable="false"><path d="M10 1.5l6.5 9h-4.1v8H7.6v-8H3.5z"/></svg>';
+
+// ---- the companions on the screen (design 4.6, owner's decisions H-7, H-8, H-10) ----
+// A companion is a shape in their colour: on their plate, on the radar, at the tip of their trouble arc, before
+// their line in the notice lane and on their lamp of the result. The plate carries one character with it, in
+// the page's language (owner's decision I-5): the character of the name on the Chinese page, 周 慧 石, and the
+// initial on the English one, Z H S. The string tables decide it ('campaign.squad.mark.<id>', markOf below),
+// and nothing else on the screen shows it: the radar, the arcs, the lane and the lamps carry the shape alone.
+// It is kept from a screen reader, which is told the name where a name matters. (A work badge, not a portrait:
+// no face is drawn anywhere.) The colours are the style sheet's (--mate-zhou and so on, index.html), which
+// test/hud-squad.test.js holds to CONFIG.campaign.squadLook.colours.
+/** Exported for the tests and the tools: who has which shape, and the order of the plates. */
+export const SQUAD_MARKS = {
+  zhou: { shape: 'square' },
+  hui: { shape: 'tri' },
+  shitou: { shape: 'dot' },
+};
+export const SQUAD_ORDER = ['zhou', 'hui', 'shitou'];
+/** Before a companion's id stands this, and the whole is the key of the character on their plate. */
+export const SQUAD_MARK_KEY = 'campaign.squad.mark.';
+/** The one character on the plate of companion `who`, in the language in use ('' for nobody). Exported for the tests and the tools. */
+export function markOf(who) {
+  return SQUAD_MARKS[who] ? t(SQUAD_MARK_KEY + who) : '';
+}
+const CG_YOU = 'you';                     // the player among the survivors (snapshot().squad[0].id): a diamond, in bone
+// The shapes in a square of 12, and at the tip of a trouble arc: in its square of 200, over the band.
+const CG_SHAPES = {
+  square: '<rect x="2.2" y="2.2" width="7.6" height="7.6"/>',
+  tri: '<path d="M6 1.3l5 8.8H1z"/>',
+  dot: '<circle cx="6" cy="6" r="4.3"/>',
+  diamond: '<path d="M6 .8l5.2 5.2L6 11.2.8 6z"/>',
+};
+const CG_TIPS = {
+  square: '<rect x="94.2" y="26.2" width="11.6" height="11.6"/>',
+  tri: '<path d="M100 25.7l7.2 12.6H92.8z"/>',
+  dot: '<circle cx="100" cy="32" r="6.6"/>',
+};
+/** How far from the middle of its square a trouble arc's ink reaches, as a share of half the square: for the tools. */
+export const TROUBLE_REACH = 0.78;
+const CG_MATE = '\u0000mate';             // what the prompt's verb cell remembers while it names a companion
+const CG_MATE_VERBS = { lift: 'campaign.squad.use.lift', give: 'campaign.squad.use.give', giving: 'campaign.squad.use.giving' };
+
+function shapeMarkup(who) {
+  const mark = SQUAD_MARKS[who];
+  return svg('0 0 12 12', CG_SHAPES[mark ? mark.shape : 'diamond'], `cg-shape cg-who-${mark ? who : CG_YOU}`);
+}
+
+/**
+ * A trouble arc, drawn in the tide's square, which is turned towards a companion who is down: a short band
+ * with the companion's shape over it, at the tip. It lies inside the tide's ink (wedges from 78 % of the
+ * ring's radius, band from 92 %), at the inner edge of the damage crescents: 54 to 78 % (TROUBLE_REACH), so
+ * that a tide from the same side and the arc are both read. The shape is turned back by as much as the arc
+ * is turned (it stands upright wherever the arc points: a square on its corner would read as another shape).
+ * (The tide's is a wide amber band with wedges under it, the damage arcs red crescents: this one is narrow,
+ * in the companion's colour, and carries their shape.)
+ */
+function troubleArcMarkup(who) {
+  const at = (r, deg) => {
+    const a = deg * Math.PI / 180;
+    return `${(100 + r * Math.sin(a)).toFixed(1)} ${(100 - r * Math.cos(a)).toFixed(1)}`;
+  };
+  const band = `M${at(58, -17)}A58 58 0 0 1 ${at(58, 17)}L${at(54, 17)}A54 54 0 0 0 ${at(54, -17)}z`;
+  return `<div class="cg-arc cg-who-${who}" id="cg-arc-${who}"><svg viewBox="0 0 200 200" aria-hidden="true" focusable="false">` +
+    `<path d="${band}"/><g class="cg-arc-tip">${CG_TIPS[SQUAD_MARKS[who].shape]}</g></svg></div>`;
+}
+
+/**
+ * What a companion's plate shows, from their entry in campaign.snapshot().squad, written into `out`:
+ * state 'up' | 'hurt' (under `hurt` of their health) | 'down' | 'dead'; fill: the bar, 0 to 1 (health, or
+ * while down what is left of the seconds on the ground); secs: those seconds as a whole number, -1 unless
+ * down; box: a medicine box is carried. Exported for the tests.
+ */
+export function plateOf(mate, maxHealth, hurt, out = {}) {
+  const unit = (v) => (v > 0 ? (v < 1 ? v : 1) : 0);
+  out.box = false;
+  out.secs = -1;
+  if (mate.dead === true) { out.state = 'dead'; out.fill = 0; return out; }
+  out.box = mate.boxes > 0;
+  if (mate.down === true) {
+    const bar = mate.bar > 0 ? mate.bar : 0;
+    const all = mate.barMax > 0 ? mate.barMax : bar;
+    out.state = 'down';
+    out.fill = all > 0 ? unit(bar / all) : 0;
+    out.secs = Math.ceil(bar);
+    return out;
+  }
+  out.fill = maxHealth > 0 ? unit(mate.health / maxHealth) : 0;
+  out.state = out.fill < hurt ? 'hurt' : 'up';
+  return out;
+}
+
+/**
+ * Who is on the way to lift the companion `id`: the first survivor of `squad` (snapshot().squad) on their feet
+ * whose `coming` names them; '' when nobody is. Their shape stands on the plate of the one who is down, so
+ * that a player sees they need not go themselves. Exported for the tests.
+ */
+export function helperOf(squad, id) {
+  for (let i = 0; i < squad.length; i++) {
+    const m = squad[i];
+    if (m.coming === id && m.id !== id && m.dead !== true && m.down !== true) return m.id;
+  }
+  return '';
+}
+
+/** Clockwise angle (radians) from the facing direction `yaw` to a horizontal world offset. Exported for the tests. */
+export function bearingOf(dx, dz, yaw) {
+  const sin = Math.sin(yaw);
+  const cos = Math.cos(yaw);
+  return Math.atan2(dx * cos - dz * sin, -dx * sin - dz * cos);
+}
+
+/**
+ * Where a trouble arc stands: whole degrees clockwise from straight ahead, 0 to 359, in steps of `step`, to
+ * the companion at (x, z) as a view at (px, pz) facing `yaw` sees them; null when they are closer than `near`
+ * metres (there is no side to point to). Exported for the tests.
+ */
+export function troubleDeg(px, pz, yaw, x, z, step, near) {
+  const dx = x - px;
+  const dz = z - pz;
+  if (dx * dx + dz * dz < near * near) return null;
+  return (Math.round(bearingOf(dx, dz, yaw) * RAD2DEG / step) * step % 360 + 360) % 360;
+}
+
+/**
+ * Does a hit on an infected light the player's hit marker? The marker answers the player's own fire (and
+ * whatever else the released game counts as theirs: a blast); a companion's round (source 'squad',
+ * src/campaign/squadguns.js) is not the player's and lights nothing. Exported for the tests.
+ */
+export function marksHit(e) {
+  return !!e && e.source !== 'squad';
+}
+
+/**
+ * The prompt on a companion in reach, worded: "扶起 老周" / "Lift Lao Zhou" for the verb 'lift', "给 阿慧 用药" /
+ * "Medicine for A-Hui" for 'give' ('campaign:use' with kind 'mate'); and what the medicine's ring says while
+ * the box is held for them, 'giving': "给 阿慧 用药中" / "Treating A-Hui" ('campaign:heal' start with `whom`).
+ * '' for a verb or a name nobody has. Exported for the tests.
+ */
+export function promptOnMate(verb, who) {
+  const key = CG_MATE_VERBS[verb];
+  return key && SQUAD_MARKS[who] ? t(key, { name: t(`campaign.squad.name.${who}`) }) : '';
+}
+
+/**
+ * The seconds left of a lift of `all` seconds whose ring a blow has stepped back to `at` seconds
+ * ('campaign:squad:setback'): never under nothing, never more than the whole. Exported for the tests.
+ */
+export function ringLeftAfter(all, at) {
+  return Math.min(all, Math.max(0, all - at));
+}
+
+/**
+ * What the view of a player who is down says of the companions: 'lifting' (one has a hand on the player),
+ * 'coming' (one is on the way and on their feet), 'nobody' (no companion is on their feet), or '' (nothing:
+ * a run of one, or companions who stand and have not set out). `squad`: snapshot().squad; `coming`, `lifting`:
+ * the ids the facts 'campaign:squad:coming' and 'campaign:squad:lift' last named, or ''. Exported for the tests.
+ */
+export function downWord(squad, coming, lifting) {
+  if (!squad || squad.length < 2) return '';
+  let up = 0;
+  let comes = false;
+  let lifts = false;
+  for (let i = 1; i < squad.length; i++) {
+    const m = squad[i];
+    if (m.dead === true || m.down === true) continue;
+    up += 1;
+    if (m.id === coming) comes = true;
+    if (m.id === lifting) lifts = true;
+  }
+  return lifts ? 'lifting' : comes ? 'coming' : up === 0 ? 'nobody' : '';
+}
+
+/**
+ * Does a companion stand who can lift the player? While one does, a player who is down does not get up by a
+ * medicine box (the rules refuse it: 'campaign:heal' refused with why 'wait'), so the view of a player who is
+ * down names no box then. `squad`: snapshot().squad. Exported for the tests.
+ */
+export function helpStands(squad) {
+  if (!squad) return false;
+  for (let i = 1; i < squad.length; i++) if (squad[i].dead !== true && squad[i].down !== true) return true;
+  return false;
+}
+
+/**
+ * The player's box waits: they are on the ground with one in the pack while help stands. The rules refuse
+ * the heal control then, so the chip's key is not shown (the touch page takes its MED button down by the
+ * same rule, from the survivor part's own word: src/campaign/touch.js).
+ */
+export function boxWaits(survivor, squad) {
+  return !!survivor && survivor.down === true && survivor.boxes > 0 && helpStands(squad);
+}
+
+/**
+ * The metres the view of a player who is down says of the companion on the way: what the fact said
+ * ('campaign:squad:coming', metres of path), whole and at least 1; where the fact knew no way (null), the
+ * straight line from them to the player at (px, pz), by `squad` (snapshot().squad). -1 when neither is known.
+ * Exported for the tests.
+ */
+export function comingMetres(said, squad, who, px, pz) {
+  if (typeof said === 'number' && Number.isFinite(said)) return Math.max(1, Math.round(said));
+  if (squad) for (let i = 1; i < squad.length; i++) if (squad[i].id === who) return Math.max(1, Math.round(Math.hypot(squad[i].x - px, squad[i].z - pz)));
+  return -1;
+}
+
+/**
+ * The lamps of the result (owner's decision H-10): for each survivor of the run whether they arrived.
+ * `arrived`: the ids the result names, when it names them; otherwise whoever of `squad` (snapshot().squad
+ * at the end) is alive and on their feet (H-5: one who is down or dead outside is left behind).
+ * @returns {{id: string, lit: boolean}[]} the player first; empty for a run of one. Exported for the tests.
+ */
+export function lampsOf(squad, arrived) {
+  if (!squad || squad.length < 2) return [];
+  return squad.map((m) => ({ id: m.id, lit: Array.isArray(arrived) ? arrived.includes(m.id) : m.dead !== true && m.down !== true }));
+}
 
 /**
  * The tide's arc, drawn at the top of a square that is turned towards where the tide comes from: a band
@@ -698,7 +938,7 @@ function campaignMarkup(isTouch) {
       `<i class="cg-arrow" id="cg-arrow">${CG_ARROW}</i><span class="cg-goal-text" id="cg-goal-text"></span></div></div>`,
     act: '<div class="cg-act" id="cg-act">' +
       `<div class="cg-use" id="cg-use">${ringMarkup('cg-use-ring')}<span class="cg-words"><b class="cg-verb" id="cg-verb"></b><span class="cg-how" id="cg-how"></span></span></div>` +
-      `<div class="cg-heal" id="cg-heal">${ringMarkup('cg-heal-ring')}<span class="cg-words"><b class="cg-verb" data-i18n="campaign.med.using"></b></span></div>` +
+      `<div class="cg-heal" id="cg-heal">${ringMarkup('cg-heal-ring')}<span class="cg-words"><b class="cg-verb" id="cg-heal-verb" data-i18n="campaign.med.using"></b></span></div>` +
       '<div class="cg-word" id="cg-word"><span id="cg-word-text"></span></div>' +
       '<div class="cg-down" id="cg-down"><div class="cg-down-head"><b class="cg-down-title" data-i18n="campaign.down.title"></b>' +
       '<div class="bar cg-down-bar"><i class="bar-fill" id="cg-down-fill"></i><i class="cg-notch" id="cg-down-notch"></i></div>' +
@@ -710,6 +950,31 @@ function campaignMarkup(isTouch) {
       '</div>',
     med: `<span class="cg-med" id="cg-med">${CG_ICON.box}<b class="num" id="cg-med-n">0</b>${isTouch ? '' : '<kbd class="cg-key">F</kbd>'}</span>`,
     cap: '<i class="cg-cap" id="cg-cap"></i>',
+  };
+}
+
+/**
+ * How many rows the notice lane may show at once: `slots`, but on an upright touch page in a campaign run no
+ * more than `uprightMax` (the lane is as wide as the screen there, and three rows of two lines would stand in
+ * the view). Exported for the tests.
+ */
+export function laneLimit(touch, upright, campaign, slots, uprightMax) {
+  return touch && upright && campaign ? Math.min(slots, uprightMax) : slots;
+}
+
+/**
+ * The companions' nodes, for a run that has companions (`ids`: theirs, in the order of the plates): `fx` the
+ * trouble arcs, `plates` the work badges, `down` the line of the down view that says who is coming. A run of
+ * one has none of them: its HUD is the prologue's, node for node. Exported for the tests.
+ */
+export function squadMarkup(ids) {
+  const plate = (who) => `<div class="cg-mate cg-who-${who}" id="cg-mate-${who}" data-state="up">${shapeMarkup(who)}` +
+    `<b class="cg-glyph" aria-hidden="true" data-i18n="${SQUAD_MARK_KEY}${who}">${markOf(who)}</b><span class="bar cg-mate-bar"><i class="bar-fill" id="cg-mate-${who}-fill"></i></span>` +
+    `<span class="cg-mate-end"><i class="cg-mate-help" id="cg-mate-${who}-help"></i><i class="cg-mate-box"></i><b class="num cg-mate-secs" id="cg-mate-${who}-secs"></b></span></div>`;
+  return {
+    fx: ids.map(troubleArcMarkup).join(''),
+    plates: `<div class="cg-mates" id="cg-mates">${ids.map(plate).join('')}</div>`,
+    down: '<div class="cg-down-mate" id="cg-down-mate"><i class="cg-down-who" id="cg-down-who"></i><span id="cg-down-mate-text"></span></div>',
   };
 }
 
@@ -757,7 +1022,9 @@ function menuMarkup(isTouch) {
         <section class="report" data-for="chapterend" data-i18n-label="campaign.end.label">
           <p class="sub" id="end-chapter"></p>
           <dl class="stats">
+            <div id="end-lamps-row" hidden><dt data-i18n="campaign.squad.end.lamps"></dt><dd class="end-lamps" id="end-lamps">${[CG_YOU, ...SQUAD_ORDER].map((who) => `<i class="end-lamp cg-who-${who}" data-who="${who}">${shapeMarkup(who)}</i>`).join('')}</dd></div>
             <div><dt data-i18n="campaign.end.time"></dt><dd class="num" id="end-time">00:00</dd></div>
+            <div id="end-metres-row" hidden><dt data-i18n="campaign.squad.end.metres"></dt><dd class="stat-count" id="end-metres"><b class="num" id="end-metres-n">0</b></dd></div>
             <div id="end-downs-row"><dt data-i18n="campaign.end.downs"></dt><dd class="stat-count" id="end-downs"><b class="num" id="end-downs-n">0</b></dd></div>
             <div id="end-retries-row"><dt data-i18n="campaign.end.retries"></dt><dd class="stat-count" id="end-retries"><b class="num" id="end-retries-n">0</b></dd></div>
           </dl>
@@ -998,13 +1265,20 @@ export function createHud(ctx) {
     }
 
     return {
-      /** Claim a row (the oldest one when all are busy), start its life and return it for filling. */
-      push() {
+      /**
+       * Claim a row (the oldest one when all are busy, or when `limit` rows are up already), start its life and
+       * return it for filling.
+       */
+      push(limit) {
         let row = null;
+        let oldest = null;
+        let busy = 0;
         for (let i = 0; i < rows.length; i++) {
-          if (!rows[i].active) { row = rows[i]; break; }
-          if (!row || rows[i].order < row.order) row = rows[i];
+          if (!rows[i].active) { if (!row) row = rows[i]; continue; }
+          busy += 1;
+          if (!oldest || rows[i].order < oldest.order) oldest = rows[i];
         }
+        if (!row || (limit > 0 && busy >= limit)) row = oldest;
         row.active = true;
         row.fresh = true;
         row.stale = false;
@@ -1012,6 +1286,11 @@ export function createHud(ctx) {
         layout();
         replay(row.anim);
         return row;
+      },
+      /** What `row` says is no longer so: it fades now instead of standing its whole time. */
+      fade(row) {
+        const from = motion.frames[motion.frames.length - 2].offset * row.ms;
+        if (row.active && row.anim && row.anim.currentTime < from) row.anim.currentTime = from;
       },
       /** Read the heights of the rows on screen (a row was filled, or its column changed width) and restack them. */
       measure() {
@@ -1029,6 +1308,12 @@ export function createHud(ctx) {
           rows[i].active = false;
           if (rows[i].stale) empty(rows[i]);
         }
+      },
+      /** How many rows are up. */
+      busy() {
+        let n = 0;
+        for (let i = 0; i < rows.length; i++) if (rows[i].active) n += 1;
+        return n;
       },
       /** `again(row)` words a row's line in the language in use, or returns false for a line it cannot word. */
       reword(again) {
@@ -1088,6 +1373,9 @@ export function createHud(ctx) {
   let coachLeft = 0;
   let coachLine = null;           // a campaign run's coach line that is up in the hint's element (its id), or null
   let coachArgs = null;           // ... and what its sentence is filled with
+  let laneLine = null;            // a coach line that is read in the notice lane and has been said there (its id), or null
+  let laneRow = null;             // ... its row of the lane, and the words it was given (a row may have been taken for another notice since)
+  let laneWord = null;
   let roadHintSeen = false;       // the mode's own first-run hint came up in this page
   let tellUntil = 0;              // a campaign run's game time (ctx.state.time) until which its screen is telling something
   let plateUntil = 0;             // ... and until which the new-weapon plate is up over the foot of its screen
@@ -1098,15 +1386,25 @@ export function createHud(ctx) {
   let warnHeld = false;           // it has been stopped, at full strength
 
   // ---- feedback helpers -------------------------------------------------------------------------
-  /** `word` returns the line again in the language in use; a notice from another system has none. */
-  function toast(message, tone, iconMarkup, word, notice) {
-    if (!message) return;
-    const row = toasts.push();
+  let laneMost = 0;               // the most rows the notice lane has held at once since a run was last started
+  /** How many rows the notice lane may show now (laneLimit). */
+  function noticeLimit() {
+    return laneLimit(isTouch, viewHalfH > viewHalfW, ctx.game === 'campaign', TOAST_SLOTS, config.campaign ? config.campaign.squad.lines.uprightMax : TOAST_SLOTS);
+  }
+
+  /**
+   * `word` returns the line again in the language in use; a notice from another system has none. `seconds`:
+   * how long the row stays, where that is neither a toast's time nor a notice's (a companion's line).
+   */
+  function toast(message, tone, iconMarkup, word, notice, seconds) {
+    if (!message) return null;
+    const row = toasts.push(noticeLimit());
+    laneMost = Math.max(laneMost, toasts.busy());
     row.word = word || null;
     row.node.dataset.tone = tone === 'warn' || tone === 'info' ? tone : 'good';
     // A notice of the campaign's loudspeaker is a sentence or two: it is set closer and stays longer. A row
     // that held one goes back to the plain toast when it is claimed for anything else.
-    const ms = notice ? CH.notice * 1000 : MOTION.toast.ms;
+    const ms = seconds > 0 ? seconds * 1000 : notice ? CH.notice * 1000 : MOTION.toast.ms;
     if (row.ms !== ms) {
       row.ms = ms;
       if (row.anim) row.anim.effect.updateTiming({ duration: ms });
@@ -1115,6 +1413,7 @@ export function createHud(ctx) {
     row.parts[0].innerHTML = iconMarkup || '';
     wordToast(row.parts[1], String(message));
     toasts.measure();
+    return row;
   }
 
   /** A toast's line: the journey's with the separator that leaves no dot at a line break (E-9), the wave game's as released. */
@@ -1211,13 +1510,6 @@ export function createHud(ctx) {
     if (countWave > 0) countLabel.textContent = t('hud.banner.wave', { n: countWave });
   }
 
-  /** Clockwise angle (radians) from the player's facing direction to a horizontal world offset. */
-  function bearingOf(dx, dz, yaw) {
-    const sin = Math.sin(yaw);
-    const cos = Math.cos(yaw);
-    return Math.atan2(dx * cos - dz * sin, -dx * sin - dz * cos);
-  }
-
   function addArc(x, z) {
     const player = ctx.player;
     if (!player || !player.pos) return;
@@ -1269,6 +1561,7 @@ export function createHud(ctx) {
     popHeads = 0;
     coachLeft = 0;
     coachLine = null;             // a line that is still up in the run comes up again with the next frame
+    laneLine = null;              // ... and one that was said into the lane for the seconds it has left
     announceUntil = 0;
     warnLeft = 0;
     warnHeld = false;
@@ -1350,13 +1643,35 @@ export function createHud(ctx) {
     coachEl.appendChild(span);
   }
 
+  /** The sentence of coach line `line` as this page and this run word it (a run with companions has words of its own). */
+  const coachSentence = (line, args) => t(coachKey(line, isTouch, !!(cg && cg.squad)), coachParams(args));
+
   function wordCoachLine() {
-    const keys = CG_COACH[coachLine];
-    wordSentence(t(keys[isTouch && keys.length > 1 ? 1 : 0], coachArgs));
+    wordSentence(coachSentence(coachLine, coachArgs));
   }
 
-  /** `line`: the id of the line that is up (the run's snapshot names it), or null. */
-  function showCoachLine(line, args) {
+  /**
+   * `line`: the id of the line that is up (the run's snapshot names it), or null. A line the snapshot marks
+   * `lane` is read on the ground, where the foot of the screen is the down view's and on a phone the thumbs':
+   * it is said into the notice lane, once, for the seconds it has `left`, and the hint's element is not used.
+   * When the run takes it back before that (the player stands), its row fades then.
+   */
+  function showCoachLine(line, args, lane, left) {
+    if (lane && line && CG_COACH[line]) {
+      if (laneLine !== line) {
+        laneLine = line;
+        // (The row is worded again when the language changes: by the line it was said for, whatever is up by then.)
+        const said = line;
+        const word = () => coachSentence(said, args);
+        laneWord = word;
+        laneRow = toast(word(), 'info', '', word, true, left > 0 ? left : config.campaign.coach.show);
+      }
+      line = null;
+    } else if (laneLine !== null) {
+      laneLine = null;
+      if (laneRow && laneRow.word === laneWord) toasts.fade(laneRow);
+      laneRow = null;
+    }
     if (line === coachLine || (line && !CG_COACH[line])) return;
     if (!line) {
       // The sentence stays in the element while it fades; the next line, or freshPlay, replaces it.
@@ -1461,7 +1776,7 @@ export function createHud(ctx) {
   });
 
   events.on('zombie:hit', (e) => {
-    if (!e) return;
+    if (!marksHit(e)) return;
     const level = e.killed ? 2 : 1;
     if (level > pendingHit) pendingHit = level;
     if (e.headshot) pendingHead = true;
@@ -2015,6 +2330,29 @@ export function createHud(ctx) {
       drawBlip(g, 'ring', 7.6 * k);
     }
 
+    // the companions of a campaign run: each their shape in their colour; one who is down in a red ring
+    const mates = cgNow.squad;
+    if (mates) {
+      g.lineWidth = k;
+      for (let i = 1; i < mates.length; i++) {
+        const m = mates[i];
+        const mark = SQUAD_MARKS[m.id];
+        if (!mark || m.dead === true) continue;
+        plot(m.x, m.z);
+        g.globalAlpha = radar.clamped ? 0.65 : 1;
+        g.fillStyle = mateColours[m.id];
+        g.strokeStyle = pal.outline;
+        drawBlip(g, mark.shape, SH.radar.r * k * (radar.clamped ? 0.8 : 1));
+        g.stroke();
+        if (m.down === true) {
+          g.strokeStyle = pal.zombie;
+          g.lineWidth = 1.5 * k;
+          drawBlip(g, 'ring', (SH.radar.r + 2.6) * k);
+          g.lineWidth = k;
+        }
+      }
+    }
+
     // the player: an arrowhead at the centre
     g.globalAlpha = 1;
     g.beginPath();
@@ -2050,8 +2388,13 @@ export function createHud(ctx) {
   // Its nodes are not in the page until a campaign run needs them, and freshPlay() takes them out again:
   // after a visit the wave game finds the HUD of a fresh page (the rig compares the two, element by element).
   const CH = config.campaign ? config.campaign.hud : null;
+  const SH = config.campaign ? config.campaign.squadHud : null;
+  // The companions' colours for the radar's canvas, from the same numbers the figures' lamps have.
+  const mateColours = {};
+  if (config.campaign) for (const id of SQUAD_ORDER) mateColours[id] = `#${config.campaign.squadLook.colours[id].toString(16).padStart(6, '0')}`;
   const HOW_KEYS = isTouch ? ['campaign.prompt.touchHold', 'campaign.prompt.touchStill'] : ['campaign.prompt.hold', 'campaign.prompt.still'];
   const DOWN_BOX_KEY = isTouch ? 'campaign.down.touchBox' : 'campaign.down.box';
+  const MATE_GIVE_KEY = isTouch ? 'campaign.mate.touchGiveHow' : 'campaign.mate.giveHow';       // squad: rules
   let cg = null;                  // the nodes and cells while a campaign run has them on the page; null otherwise
   // What those nodes show now, as the numbers and keys it was made from.
   const cgNow = {
@@ -2061,12 +2404,21 @@ export function createHud(ctx) {
     notchLeft: 0, barMax: 0, capQ: -1,
     markOn: false, markX: NaN, markY: NaN, markS: NaN, speakerOf: null, speaker: null,
     pinOn: false, pinX: NaN, pinY: NaN, edgeOn: false, edgeX: NaN, edgeY: NaN, edgeDeg: NaN,
-    downKey: '', downN: -1, downDeg: NaN, downArrow: false, giveOn: false,
+    downKey: '', downN: -1, downDeg: NaN, downArrow: false, giveOn: false, downWho: '',
+    squad: null,                  // snapshot().squad of a run with companions, as the last frame had it; null otherwise
+    useWho: '',                   // the companion in reach, as 'campaign:use' last named them
+    mateKey: '', mateWho: '',     // what the prompt's verb names while it names a companion
+    healWho: '',                  // the companion the medicine box is being held for ('campaign:heal' start with `whom`), or ''
+    healWord: '',                 // whom the medicine's ring names now
+    comingWho: '', comingN: 0,    // who is on the way to the player, and from how many metres ('campaign:squad:coming')
+    liftBy: '', liftAll: 0, liftLeft: 0,      // who has a hand on the player, the seconds it takes and those left ('campaign:squad:lift')
+    mateLine: '', mateWord: '', mateN: -1,    // the down view's line about the companions: its key, who it names, the metres
     retry: false,                 // the run that is being started is a retry (the ui:start that began it says so)
     covered: false,               // the coach line that is up is covered: something else is telling
     unlocked: false,              // a gun taken in this step was a new one: its plate says so, and no toast
   };
-  const downParams = { n: 0 };    // scratch parameters of the down view's line
+  const downParams = { n: 0, name: '' };    // scratch parameters of the down view's lines
+  const plateNow = { state: '', fill: 0, secs: -1, box: false };      // scratch: what a plate shows (plateOf)
   const cgSquare = { x: 0, y: 0, size: 0, depth: 0 };   // scratch: the loudspeaker's bracket as the gate part has it (showMark)
   const seen = { x: 0, y: 0, depth: 0, scale: 0 };      // scratch: where a point of the world stands on the screen (project)
   const cgLater = [];             // toasts of the moment a run is entered, which the start of the run would clear: shown after it
@@ -2094,7 +2446,7 @@ export function createHud(ctx) {
       goalOn: flagCell($('cg-goal'), 'is-on'), goalHold: flagCell($('cg-goal'), 'is-hold'), arrowOff: flagCell($('cg-arrow'), 'is-off'),
       goalText: $('cg-goal-text'), arrow: $('cg-arrow'),
       act: $('cg-act'),
-      verb: keyCell($('cg-verb')), how: keyCell($('cg-how')), refused: flagCell($('cg-use'), 'is-refused'), breaking: flagCell($('cg-use'), 'is-breaking'),
+      verb: keyCell($('cg-verb')), how: keyCell($('cg-how')), healVerb: keyCell($('cg-heal-verb')), refused: flagCell($('cg-use'), 'is-refused'), breaking: flagCell($('cg-use'), 'is-breaking'),
       useRing: ringCell($('cg-use-ring')), healRing: ringCell($('cg-heal-ring')), downRing: ringCell($('cg-down-ring')),
       word: keyCell($('cg-word-text')),
       downFill: scaleCell($('cg-down-fill')), downSecs: textCell($('cg-down-secs')), downWay: $('cg-down-way'),
@@ -2102,7 +2454,7 @@ export function createHud(ctx) {
       downArrow: $('cg-down-arrow'), downArrowOn: flagCell($('cg-down-arrow'), 'is-on'),
       giveOn: flagCell($('cg-down-give'), 'is-on'), giveRing: ringCell($('cg-give-ring')),
       notch: $('cg-down-notch'), notchOn: flagCell($('cg-down-notch'), 'is-on'),
-      medN: textCell($('cg-med-n')), medNone: flagCell($('cg-med'), 'is-none'), medUsing: flagCell($('cg-med'), 'is-using'),
+      medN: textCell($('cg-med-n')), medNone: flagCell($('cg-med'), 'is-none'), medUsing: flagCell($('cg-med'), 'is-using'), medWaits: flagCell($('cg-med'), 'is-waiting'),
       medShake: oneShot($('cg-med'), MOTION.dry, calm),
       cap: $('cg-cap'),
       tide: $('cg-tide'), tideOn: flagCell($('cg-tide'), 'is-on'),
@@ -2112,8 +2464,49 @@ export function createHud(ctx) {
     };
   }
 
+  /**
+   * The companions' nodes go into the page when a run has companions: the plates where the wave game has its
+   * score, the trouble arcs among the full-screen feedback, and in the down view the line that says who comes.
+   */
+  function buildSquad(list) {
+    const ids = SQUAD_ORDER.filter((id) => list.some((m) => m.id === id));
+    const parts = squadMarkup(ids);
+    root.querySelector('.fx').insertAdjacentHTML('beforeend', parts.fx);
+    $('cg-goal').insertAdjacentHTML('afterend', parts.plates);
+    $('cg-down').querySelector('.cg-down-head').insertAdjacentHTML('afterend', parts.down);
+    const by = {};
+    const nodes = [$('cg-mates'), $('cg-down-mate')];
+    for (const id of ids) {
+      const plate = $(`cg-mate-${id}`);
+      const arc = $(`cg-arc-${id}`);
+      nodes.push(arc);
+      by[id] = {
+        plate, state: 'up', fill: scaleCell($(`cg-mate-${id}-fill`)), secs: textCell($(`cg-mate-${id}-secs`)), box: flagCell(plate, 'has-box'),
+        help: $(`cg-mate-${id}-help`), helper: '',
+        arc, tip: arc.querySelector('.cg-arc-tip'), arcOn: flagCell(arc, 'is-on'), deg: NaN,
+      };
+    }
+    // The room the plates take is the style sheet's to leave: it knows a run with companions by this.
+    root.dataset.squad = String(ids.length);
+    cg.squad = {
+      nodes, by, n: ids.length,
+      mateOn: flagCell($('cg-down-mate'), 'is-on'), mateWho: $('cg-down-who'), mateText: $('cg-down-mate-text'), downMates: flagCell($('cg-down'), 'has-mate'),
+    };
+  }
+
+  function dropSquad() {
+    if (cg && cg.squad) {
+      for (let i = 0; i < cg.squad.nodes.length; i++) cg.squad.nodes[i].remove();
+      cg.squad = null;
+    }
+    delete root.dataset.squad;
+    cgNow.squad = null;
+    cgNow.mateLine = ''; cgNow.mateWord = ''; cgNow.mateN = -1;
+  }
+
   /** The run's own HUD leaves the page, and nothing of what it showed is remembered. */
   function dropCampaign() {
+    dropSquad();
     if (cg) {
       halt(cg.medShake);
       for (let i = 0; i < cg.nodes.length; i++) cg.nodes[i].remove();
@@ -2125,7 +2518,8 @@ export function createHud(ctx) {
     cgNow.act = ''; cgNow.barMax = 0; cgNow.capQ = -1;
     cgNow.markOn = false; cgNow.markX = NaN; cgNow.markY = NaN; cgNow.markS = NaN; cgNow.speakerOf = null; cgNow.speaker = null;
     cgNow.pinOn = false; cgNow.pinX = NaN; cgNow.pinY = NaN; cgNow.edgeOn = false; cgNow.edgeX = NaN; cgNow.edgeY = NaN; cgNow.edgeDeg = NaN;
-    cgNow.downKey = ''; cgNow.downN = -1; cgNow.downDeg = NaN; cgNow.downArrow = false; cgNow.giveOn = false;
+    cgNow.downKey = ''; cgNow.downN = -1; cgNow.downDeg = NaN; cgNow.downArrow = false; cgNow.giveOn = false; cgNow.downWho = '';
+    cgNow.useWho = ''; cgNow.mateKey = ''; cgNow.mateWho = ''; cgNow.healWho = '';
     cgNow.retry = false;
     cgNow.covered = false;
     cgLater.length = 0;
@@ -2141,6 +2535,8 @@ export function createHud(ctx) {
     cgNow.tideDeg = NaN;
     cgNow.notchLeft = 0;
     cgNow.unlocked = false;
+    cgNow.comingWho = ''; cgNow.comingN = 0;
+    cgNow.liftBy = ''; cgNow.liftAll = 0; cgNow.liftLeft = 0;
     if (!cg) return;
     setFlag(cg.breaking, false);
     setFlag(cg.notchOn, false);
@@ -2202,8 +2598,28 @@ export function createHud(ctx) {
   function wordDown() {
     if (!cg) return;
     downParams.n = cgNow.downN;
+    downParams.name = cgNow.downWho ? t(`campaign.squad.name.${cgNow.downWho}`) : '';
     if (cgNow.downKey) setPhrases(cg.downWay, t(cgNow.downKey, downParams));
     else cg.downWay.textContent = '';
+    wordDownMate();
+  }
+
+  /** The down view's line about the companions: who is on the way, from how far; or that nobody can come. */
+  function wordDownMate() {
+    if (!cg || !cg.squad) return;
+    downParams.n = cgNow.mateN;
+    downParams.name = cgNow.mateWord ? t(`campaign.squad.name.${cgNow.mateWord}`) : '';
+    cg.squad.mateText.textContent = cgNow.mateLine ? t(cgNow.mateLine, downParams) : '';
+  }
+
+  /** The prompt's verb for a companion in reach, with their name (promptOnMate): worded when it changes. */
+  function wordMate(verb, who) {
+    if (cg.verb.v === CG_MATE && cgNow.mateKey === verb && cgNow.mateWho === who) return;
+    cg.verb.v = CG_MATE;
+    cgNow.mateKey = verb;
+    cgNow.mateWho = who;
+    cg.verb.el.removeAttribute('data-i18n');
+    cg.verb.el.textContent = promptOnMate(verb, who);
   }
 
   /**
@@ -2221,14 +2637,29 @@ export function createHud(ctx) {
     if (act !== cgNow.act) { cgNow.act = act; cg.act.dataset.show = act; }
 
     if (thing) {
-      setKey(cg.verb, thing.verb || '');
+      // A companion in reach is named: to lift them, or to give them medicine ('campaign:use' with kind 'mate').
+      // The box is given with the heal control, not with the use control: the line under the name says which.
+      const mate = thing.kind === 'mate';
+      if (mate) wordMate(thing.verb, thing.who || cgNow.useWho);
+      else setKey(cg.verb, thing.verb || '');
       // How it is worked; or why it refuses; or, for a moment, why the medicine box did.
       const why = refusalKey(thing) || cgNow.wordKey;
-      setKey(cg.how, why || HOW_KEYS[thing.still ? 1 : 0]);
+      setKey(cg.how, why || (mate && thing.verb === 'give' ? MATE_GIVE_KEY : HOW_KEYS[thing.still ? 1 : 0]));
       setFlag(cg.refused, !!why);
     }
     setRing(cg.useRing, thing ? use.progress : 0);
     setRing(cg.healRing, healing && !down ? survivor.heal : 0);
+    // Whose medicine it is: the player's own ("Using medicine"), or the companion's it is held for, by name.
+    if (act === 'heal') {
+      const whom = SQUAD_MARKS[cgNow.healWho] ? cgNow.healWho : '';
+      if (!whom) { cgNow.healWord = ''; setKey(cg.healVerb, 'campaign.med.using'); }
+      else if (cg.healVerb.v !== CG_MATE || cgNow.healWord !== whom) {
+        cg.healVerb.v = CG_MATE;
+        cgNow.healWord = whom;
+        cg.healVerb.el.removeAttribute('data-i18n');
+        cg.healVerb.el.textContent = promptOnMate('giving', whom);
+      }
+    }
     if (act === 'word') setKey(cg.word, cgNow.wordKey);
 
     if (cgNow.notchLeft > 0) { cgNow.notchLeft -= dt; if (cgNow.notchLeft <= 0) setFlag(cg.notchOn, false); }
@@ -2237,15 +2668,40 @@ export function createHud(ctx) {
     setScale(cg.downFill, cgNow.barMax > 0 ? survivor.bar / cgNow.barMax : 0);
     setText(cg.downSecs, Math.ceil(survivor.bar > 0 ? survivor.bar : 0));
     setFlag(cg.downLast, survivor.bar <= cgNow.barMax * LOW_HEALTH);
-    setFlag(cg.downHealing, healing);
-    setRing(cg.downRing, healing ? survivor.heal : 0);
+    // What the companions do about it (downWord): one has a hand on the player, and the ring is theirs, with
+    // their name; or one is on the way, or nobody can come, and a line of its own says so.
+    if (cgNow.liftLeft > 0) cgNow.liftLeft = Math.max(0, cgNow.liftLeft - dt);
+    const mates = downWord(cgNow.squad, cgNow.comingWho, cgNow.liftBy);
+    const lifted = mates === 'lifting' && !healing;
+    const stagedLift = ctx.debug && ctx.debug.hudStage && ctx.debug.hudStage.lift >= 0 ? ctx.debug.hudStage.lift : -1;
+    setFlag(cg.downHealing, healing || lifted);
+    setRing(cg.downRing, healing ? survivor.heal : lifted ? (stagedLift >= 0 ? stagedLift : cgNow.liftAll > 0 ? 1 - cgNow.liftLeft / cgNow.liftAll : 0) : 0);
+    if (cg.squad) {
+      const line = mates === 'coming' ? 'campaign.squad.down.coming' : mates === 'nobody' ? 'campaign.squad.down.nobody' : '';
+      const word = mates === 'coming' ? cgNow.comingWho : '';
+      const metres = mates === 'coming' ? comingMetres(cgNow.comingN, cgNow.squad, word, player.pos ? player.pos.x : 0, player.pos ? player.pos.z : 0) : -1;
+      if (line !== cgNow.mateLine || word !== cgNow.mateWord || metres !== cgNow.mateN) {
+        if (word !== cgNow.mateWord) cg.squad.mateWho.innerHTML = word ? shapeMarkup(word) : '';
+        cgNow.mateLine = line;
+        cgNow.mateWord = word;
+        cgNow.mateN = metres;
+        wordDownMate();
+      }
+      setFlag(cg.squad.mateOn, line !== '');
+      setFlag(cg.squad.downMates, line !== '');
+    }
     // The way out: the box that is carried; or one that lies within a crawl, with its metres and an arrow turned
     // to it as the view sees it; or none, and then the way out of the try, held like anything else.
-    let key = healing ? 'campaign.med.using' : DOWN_BOX_KEY;
+    // While a companion is on their feet the way up is their hand: the box, carried or lying near, does not
+    // stand the player up then (the heal control is refused), and no box is named. Until the one who comes is
+    // known by name the line says that help is coming.
+    const helped = helpStands(cgNow.squad);
+    let key = healing ? 'campaign.med.using' : lifted ? 'campaign.squad.down.lifting' : helped ? (mates === '' ? 'campaign.med.wait' : '') : DOWN_BOX_KEY;
     let n = -1;
     let arrow = false;
     let give = false;
-    if (!healing && !(survivor.boxes > 0)) {
+    const who = lifted ? cgNow.liftBy : '';
+    if (!healing && !lifted && !helped && !(survivor.boxes > 0)) {
       // What a player who is down and carries no box can crawl to is the survivor part's answer
       // (snapshot().survivor.reach: {box: {x, z, metres, bearing} | null, giveUp: {offered, ring}}).
       const reach = survivor.reach;
@@ -2264,7 +2720,7 @@ export function createHud(ctx) {
         setRing(cg.giveRing, give ? reach.giveUp.ring : 0);
       }
     }
-    if (key !== cgNow.downKey || n !== cgNow.downN) { cgNow.downKey = key; cgNow.downN = n; wordDown(); }
+    if (key !== cgNow.downKey || n !== cgNow.downN || who !== cgNow.downWho) { cgNow.downKey = key; cgNow.downN = n; cgNow.downWho = who; wordDown(); }
     if (arrow !== cgNow.downArrow) { cgNow.downArrow = arrow; setFlag(cg.downArrowOn, arrow); }
     if (give !== cgNow.giveOn) { cgNow.giveOn = give; setFlag(cg.giveOn, give); }
   }
@@ -2276,12 +2732,47 @@ export function createHud(ctx) {
     setText(cg.medN, boxes);
     setFlag(cg.medNone, boxes === 0);
     setFlag(cg.medUsing, survivor.healing === true);
+    // On the ground with somebody on their feet the box is not used (the rules refuse the control): the
+    // count stays, the key that would use it is not shown.
+    setFlag(cg.medWaits, boxWaits(survivor, cgNow.squad));
     const max = player.maxHealth > 0 ? player.maxHealth : config.player.maxHealth;
     const q = survivor.regenCap > 0 && survivor.regenCap < max ? Math.round(survivor.regenCap / max * 1000) : 0;
     if (q !== cgNow.capQ) {
       cgNow.capQ = q;
       cg.cap.style.left = `${q / 10}%`;
       cg.cap.classList.toggle('is-on', q > 0);
+    }
+  }
+
+  /**
+   * The companions: a plate each (health as a bar, a dot for a medicine box; down: the seconds left, pulsing;
+   * dead: dark and struck through), and for one who is down an arc on the ring round the crosshair, in their
+   * colour with their shape at its tip, turned to where they lie as the view sees it. A run of one has no
+   * companion and none of these nodes.
+   */
+  function showSquad(list, player) {
+    const has = !!list && list.length > 1;
+    if (has && !cg.squad) buildSquad(list);
+    else if (!has && cg.squad) dropSquad();
+    cgNow.squad = has ? list : null;
+    if (!has) return;
+    const max = config.player.maxHealth;
+    const yaw = player.yaw || 0;
+    for (let i = 1; i < list.length; i++) {
+      const m = list[i];
+      const c = cg.squad.by[m.id];
+      if (!c) continue;
+      const p = plateOf(m, max, SH.hurt, plateNow);
+      if (p.state !== c.state) { c.state = p.state; c.plate.dataset.state = p.state; }
+      setScale(c.fill, p.fill);
+      setText(c.secs, p.secs >= 0 ? p.secs : '');
+      setFlag(c.box, p.box);
+      // Somebody is on the way to the one who is down: their shape, before the seconds.
+      const helper = p.state === 'down' ? helperOf(list, m.id) : '';
+      if (helper !== c.helper) { c.helper = helper; c.help.innerHTML = helper ? shapeMarkup(helper) : ''; }
+      const deg = p.state === 'down' && player.pos ? troubleDeg(player.pos.x, player.pos.z, yaw, m.x, m.z, SH.arc.step, SH.arc.near) : null;
+      setFlag(c.arcOn, deg !== null);
+      if (deg !== null && deg !== c.deg) { c.deg = deg; c.arc.style.transform = `rotate(${deg}deg)`; c.tip.style.transform = `rotate(${-deg}deg)`; }
     }
   }
 
@@ -2483,6 +2974,10 @@ export function createHud(ctx) {
     const step = staged ? 0 : dt;
     const yaw = player.yaw || 0;
     showGoal(snap.guide, yaw);
+    // (The radar is drawn before this, from the list the last frame had. A stand-in snapshot stands still, the
+    // clock with it: the radar is asked to draw again once the stand-in's companions are known.)
+    if (staged && cgNow.squad !== snap.squad) radar.clock = RADAR_INTERVAL;
+    showSquad(snap.squad, player);
     showAct(snap.use, snap.survivor, step, player);
     showMedicine(snap.survivor, player);
     showTide(snap.guide, yaw, step);
@@ -2493,7 +2988,7 @@ export function createHud(ctx) {
     if (camera && typeof camera.updateMatrixWorld === 'function') camera.updateMatrixWorld();
     showMark(campaign, snap.gate, player);
     showPin(snap.guide, snap.use, snap.survivor, player);
-    showCoachLine(snap.coach ? snap.coach.line : null, snap.coach ? snap.coach.args : null);
+    showCoachLine(snap.coach ? snap.coach.line : null, snap.coach ? snap.coach.args : null, !!snap.coach && snap.coach.lane === true, snap.coach ? snap.coach.left : 0);
     // A sentence that is up is covered while something else tells or the player is on the ground (its own
     // clock stands still meanwhile, src/campaign/coach.js), and the first-run hint while the new-weapon plate
     // stands over it: at once, not in a fade, so that the two are never read together.
@@ -2546,8 +3041,11 @@ export function createHud(ctx) {
   });
 
   events.on('campaign:heal', (e) => {
-    if (!cg || !e || !inCampaign() || e.phase !== 'refused') return;
-    cgNow.wordKey = e.why === 'full' ? 'campaign.med.full' : 'campaign.med.none';
+    if (!e || !inCampaign()) return;
+    // Whom the box is held for: a companion from the start of a hold for them until it ends or breaks.
+    if (e.phase !== 'refused') cgNow.healWho = e.phase === 'start' && e.whom ? e.whom : '';
+    if (!cg || e.phase !== 'refused') return;
+    cgNow.wordKey = e.why === 'full' ? 'campaign.med.full' : e.why === 'wait' ? 'campaign.med.wait' : 'campaign.med.none';
     cgNow.wordLeft = CH.refusal;
     replay(cg.medShake);
   });
@@ -2604,9 +3102,50 @@ export function createHud(ctx) {
     // A start from the chapter's beginning stores it too; nothing was reached, and nothing is said.
   });
 
+  // ---- the companions' facts (brief 9.3) ----
+  // The companion in reach: the prompt names them (the snapshot's `use` may not carry who it is).
+  events.on('campaign:use', (e) => { if (inCampaign()) cgNow.useWho = e && e.id && e.kind === 'mate' && e.who ? e.who : ''; });
+
+  // Who is on the way to a player on the ground, and from how far; who has a hand on them, and for how long.
+  events.on('campaign:squad:coming', (e) => {
+    if (!e || !inCampaign() || e.whom !== CG_YOU || !SQUAD_MARKS[e.who]) return;
+    cgNow.comingWho = e.who;
+    cgNow.comingN = typeof e.metres === 'number' ? e.metres : null;       // null: no way is known (comingMetres)
+  });
+  events.on('campaign:squad:lift', (e) => {
+    if (!e || !inCampaign() || e.whom !== CG_YOU) return;
+    if (e.phase === 'start' && SQUAD_MARKS[e.by]) {
+      cgNow.liftBy = e.by;
+      cgNow.liftAll = e.seconds > 0 ? e.seconds : 0;
+      cgNow.liftLeft = cgNow.liftAll;
+    } else {
+      cgNow.liftBy = '';
+      cgNow.liftLeft = 0;
+    }
+  });
+  // A blow on the companion who lifts the player took seconds back from the lift, which goes on: the ring steps back with it.
+  events.on('campaign:squad:setback', (e) => {
+    if (!e || !inCampaign() || e.whom !== CG_YOU || e.by !== cgNow.liftBy || !(cgNow.liftAll > 0)) return;
+    cgNow.liftLeft = ringLeftAfter(cgNow.liftAll, e.at);
+  });
+  const upAgain = () => { cgNow.comingWho = ''; cgNow.comingN = 0; cgNow.liftBy = ''; cgNow.liftLeft = 0; };
+  events.on('campaign:down', upAgain);        // a new time on the ground begins with nobody on the way
+  events.on('campaign:stand', upAgain);
+
+  // A companion's line (src/campaign/squadtalk.js): in the notice lane, their shape before it. It is no
+  // instruction of the game: a first-time line that is up stays up beside it. Nothing is said into a
+  // screen that is not the play screen.
+  events.on('campaign:squad:say', (e) => {
+    if (!e || !inCampaign() || !SQUAD_MARKS[e.who] || !e.key) return;
+    if (ctx.state && ctx.state.mode !== 'playing') return;
+    const word = () => t(e.key, { who: t(`campaign.squad.name.${e.who}`), name: SQUAD_MARKS[e.about] ? t(`campaign.squad.name.${e.about}`) : '' });
+    toast(word(), 'info', shapeMarkup(e.who), word, false, SH.line);
+  });
+
   // The press that starts a run comes here before the run is entered (this listener stands before main.js's).
   events.on('ui:start', (e) => {
     cgNow.retry = !!(e && e.game === 'campaign' && e.resume && (e.retry || e[CG_AGAIN]));
+    laneMost = 0;
   });
 
   // A gun that is new goes up on the new-weapon plate (weapon:unlock, above), which the road's guns share with
@@ -2930,9 +3469,20 @@ export function createHud(ctx) {
   // A button that throws a stored checkpoint away asks once (owner's decision B-23): the first press changes
   // its label for SURE_MS, a second press within that time does it. There is no dialog. Where nothing would
   // be lost (no checkpoint past the start is stored at the moment of the press), one press does it.
+  // What the second game is called where it is offered (owner's decision H-8): with companions, chapter 1 by
+  // its name; a run of one (CONFIG.campaign.squad.size 1) is the prologue of the previews, in its own words.
+  const fourUp = () => (config.campaign && config.campaign.squad.size > 1 ? 1 : 0);
+  const CG_WORDS = {
+    about: ['campaign.title.about', 'campaign.squad.title.about'],
+    done: ['campaign.title.done', 'campaign.squad.title.done'],
+    fresh: ['campaign.title.fresh', 'campaign.squad.title.fresh'],
+    restart: ['campaign.pause.restart', 'campaign.squad.pause.restart'],
+    next: ['campaign.end.next', 'campaign.squad.end.next'],
+  };
+  $('end-next').dataset.i18n = CG_WORDS.next[fourUp()];
   const twoStep = {
-    fresh: { button: btnFresh, label: btnFresh, key: 'campaign.title.fresh' },
-    chapter: { button: btnChapter, label: $('btn-chapter-text'), key: 'campaign.pause.restart' },
+    fresh: { button: btnFresh, label: btnFresh, get key() { return CG_WORDS.fresh[fourUp()]; } },
+    chapter: { button: btnChapter, label: $('btn-chapter-text'), get key() { return CG_WORDS.restart[fourUp()]; } },
   };
   let sure = null;                // the entry of twoStep that waits for its second press
   let sureTimer = 0;
@@ -2978,9 +3528,9 @@ export function createHud(ctx) {
       place.textContent = placeName(shownStored);
       setFramed(roadLine, t('campaign.title.continue'), { name: place });
     } else if (shownRecord && shownRecord.done && shownRecord.best > 0) {
-      setPhrases(roadLine, t('campaign.title.done', { time: formatTime(shownRecord.best) }));
+      setPhrases(roadLine, t(CG_WORDS.done[fourUp()], { time: formatTime(shownRecord.best) }));
     } else {
-      setPhrases(roadLine, t('campaign.title.about'));
+      setPhrases(roadLine, t(CG_WORDS.about[fourUp()]));
     }
     roadLine.classList.toggle('is-continue', goesOn);
   }
@@ -3073,9 +3623,30 @@ export function createHud(ctx) {
     const failed = !!end.failed;
     const beyond = failed && beyondStart(shownStored);
     $('end-chapter').textContent = end.chapter ? chapterLine(end.chapter) : '';
-    $('end-downs-row').hidden = failed;
-    $('end-retries-row').hidden = failed;
-    $('end-next').hidden = failed;
+    const after = $('end-next');
+    after.hidden = failed;
+    after.dataset.i18n = CG_WORDS.next[fourUp()];
+    after.textContent = t(CG_WORDS.next[fourUp()]);
+    // A run with companions that arrived (owner's decision H-10): a lamp for each survivor, lit for those who
+    // arrived, in their colour with their shape; the time; the metres of the way; and no count of anybody's
+    // (the times down and the retries are the result of a run of one). The lamps are elements of the page from
+    // the start: they are shown and lit, never made.
+    const lamps = failed || !end.lamps ? [] : end.lamps;
+    const four = lamps.length > 0;
+    $('end-lamps-row').hidden = !four;
+    $('end-metres-row').hidden = !four;
+    $('end-downs-row').hidden = failed || four;
+    $('end-retries-row').hidden = failed || four;
+    const lampNodes = $('end-lamps').children;
+    for (let i = 0; i < lampNodes.length; i++) {
+      const node = lampNodes[i];
+      const lamp = lamps.find((l) => l.id === node.dataset.who);
+      node.hidden = !lamp;
+      node.classList.toggle('is-lit', !!lamp && lamp.lit);
+    }
+    const far = $('end-metres-n');
+    far.textContent = String(Math.round(end.metres > 0 ? end.metres : 0));
+    setFramed($('end-metres'), t('campaign.squad.end.far'), { n: far });
     // The two figures are elements of the page from the start and are only moved and filled: a chapter that
     // has ended leaves the screen's tree as a page that has seen none has it.
     const downs = $('end-downs-n');
@@ -3107,6 +3678,9 @@ export function createHud(ctx) {
 
   function fillChapterEnd(result) {
     shownEnd = { chapter: null, done: false, failed: false, time: 0, downs: 0, retries: 0, ...(result || {}) };
+    // Who arrived: the result's own word (`arrived`, ids) where it has one, else the squad as the run ended.
+    const run = runShown();
+    shownEnd.lamps = lampsOf(run ? run.squad : null, shownEnd.arrived);
     root.dataset.end = shownEnd.failed ? 'failed' : 'done';
     $('end-time').textContent = formatTime(shownEnd.time);
     // Enter does the first thing a player wants there: back to the checkpoint after a failure; after an
@@ -3354,6 +3928,8 @@ export function createHud(ctx) {
     wordCount();
     wordGoal();
     wordDown();
+    if (cg && cg.verb.v === CG_MATE) cg.verb.v = null;       // the prompt on a companion: the next frame words it again
+    if (cg && cg.healVerb.v === CG_MATE) cg.healVerb.v = null;   // and the medicine's ring, where it names one
     showLanguage();
   }
 
@@ -3386,5 +3962,11 @@ export function createHud(ctx) {
   wordAll();
   showAllSettings();
 
-  return { showScreen, update, reset, freshPlay, telling };
+  /**
+   * How many rows the notice lane shows now, how many it may, and the most it has held at once since a run was
+   * last started ('ui:start'): for the tools (tools/smoke.mjs, tools/hudfit.mjs) and the talk's snapshot.
+   */
+  const notices = () => ({ up: toasts.busy(), limit: noticeLimit(), most: laneMost });
+
+  return { showScreen, update, reset, freshPlay, telling, notices };
 }

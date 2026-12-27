@@ -37,8 +37,10 @@
 //   }
 //   The factory is called once, with the page, while the context still holds the arena. It may
 //   subscribe to events there; a listener must look whether a campaign run is on (host.playing).
-//   It must create no three.js object outside build(): the wave game's runs must find the page's
-//   random stream exactly where the released game leaves it.
+//   It must create no three.js object outside build() and a run: the wave game's runs must find
+//   the page's random stream exactly where the released game leaves it. (What a part makes for
+//   the length of a run, as the squad makes its figures, it makes when the run is entered and
+//   takes out of the scene when the run is left.)
 //
 //   `host` is what a part may ask of the frame:
 //     run          the run's record {chapter, state, time, clock, metres, far, progress, zone,
@@ -59,6 +61,10 @@
 //     part(name)              another part, to call what it offers
 //     source(id)              a chapter's level as it is written (src/campaign/levels/), or null:
 //                             for what must be known of a chapter that is not built yet
+//     group                   the THREE.Group everything of the mode hangs under (it is never
+//                             moved or turned): for what a part draws for the length of a run and
+//                             takes out again when the run is left
+//     now()                   milliseconds on the clock the chapter's build is timed with
 //
 //   Every fact another part will show, sound or count leaves its part twice: as an event
 //   'campaign:<noun>' with a plain payload (listed in src/events.js) and as a field of its
@@ -69,6 +75,7 @@
 // hangs under one group that is made when the page starts, so the scene the arena is drawn from
 // is the same before and after any number of visits.
 import * as THREE from 'three';
+import { CONFIG } from '../config.js';
 import { createBarrels } from '../barrels.js';
 import { compileLevel } from './level.js';
 import { createLevelWorld } from './levelworld.js';
@@ -77,6 +84,7 @@ import { createBot } from './bot.js';
 import { createUse } from './use.js';
 import { createDoors } from './doors.js';
 import { createGateEvent } from './events.js';
+import { createSquad } from './squad.js';
 import { createRoad } from './road.js';
 import { createCheckpoint } from './checkpoint.js';
 import { createItems } from './items.js';
@@ -86,6 +94,8 @@ import { createTouch } from './touch.js';
 import { createOmens } from './omens.js';
 import { createSound } from './sound.js';
 import { createCoach } from './coach.js';
+import { createSquadTalk } from './squadtalk.js';
+import { createSquadBlip } from './squadblip.js';
 import { createTidy } from './tidy.js';
 import { LEVEL as C1_OLD_STREET } from './levels/c1-oldstreet.js';
 
@@ -105,6 +115,10 @@ export const FIRST_CHAPTER = 'c1';
  *               chapter's clock and wakes the director; the last is pulled down from inside,
  *               which finishes the chapter
  *   gate        the gate's event: its clock, its steps, the hold, the loudspeaker
+ *   squad       the companions: who is in the run's list after the player, where each wants
+ *               to stand and how its body gets there. After the doors and the gate (a shutter
+ *               that went up or a gate that moved in this step is followed in it: the grids are
+ *               the new ones), before the road, which reads where every survivor is
  *   road        the director, the infected it orders, the Standers, who is left behind. After
  *               the three above: a shutter that opens or a hold that begins in a step is heard
  *               in it
@@ -122,11 +136,16 @@ export const FIRST_CHAPTER = 'c1';
  *               parts it reads (road, survivor); it listens only while a run is on
  *   coach       what a first run is told, each line at its first occasion and once for a save:
  *               after the parts it reads (items, survivor, road, gate)
+ *   squadtalk   what the companions say: one line at a time, chosen from the run's facts and a
+ *               look at the road. After the parts whose facts it hears (road, doors, items, squad)
+ *   squadblip   the two notes before a companion's line
  *   tidy        last: when the run is left, the play HUD goes back to what a fresh page has
  */
 export const PARTS = [
-  createCheckpoint, createUse, createDoors, createGateEvent, createRoad, createItems, createSurvivor,
-  createTouch, createGuide, createOmens, createSound, createCoach, createTidy,
+  createCheckpoint, createUse, createDoors, createGateEvent, createSquad, createRoad, createItems, createSurvivor,
+  createTouch, createGuide, createOmens, createSound, createCoach,
+  createSquadTalk, createSquadBlip,
+  createTidy,
 ];
 
 /**
@@ -186,8 +205,13 @@ export function createCampaign(ctx, partFactories = PARTS) {
 
   // Whom the infected hunt (design 5.4). The wave game's list is the player alone; the prologue's
   // is too, and the squad of milestone 2 joins the campaign's list.
+  // While a run is on, ctx.survivors is the run's list: the player's own object first, then the
+  // companions (the part `squad` sizes it when a run is entered, by CONFIG.campaign.squad.size),
+  // and ctx.navs is the list of their path fields, index for index. Outside a run ctx.survivors
+  // is the wave game's list again and ctx.navs is null.
   const waveSurvivors = ctx.survivors || [player];
   ctx.survivors = waveSurvivors;
+  ctx.navs = null;
   const squad = [player];
 
   const built = {};               // chapter id -> {id, level, world, fields, barrels}
@@ -213,7 +237,11 @@ export function createCampaign(ctx, partFactories = PARTS) {
 
   // What a part may ask of the frame (the contract is at the top of this file).
   const host = {
-    run, squad, fail, finish, setDoor, part, place,
+    run, squad, fail, finish, setDoor, part, place, group,
+    now: () => api.clock(),
+    // The director's and the gate's numbers are those of a survivor alone: the player walks
+    // alone, or the companions are stand-ins that do not fight (CONFIG.campaign.squad.armed).
+    get solo() { return squad.length <= 1 || !CONFIG.campaign.squad.armed; },
     source: (id) => CHAPTERS[id] || null,
     get chapter() { return current; },
     get playing() { return !!current && run.state === 'playing' && ctx.game === 'campaign'; },
@@ -288,6 +316,8 @@ export function createCampaign(ctx, partFactories = PARTS) {
     if (!current) return;
     player.pos.set(x, 0, z);
     if (Number.isFinite(yaw)) player.yaw = yaw;
+    const mates = part('squad');
+    if (mates) mates.fallIn();      // the companions stand round the player before the fields are put on them
     current.fields.place(squad);
     if (Number.isFinite(clock) && clock > 0) host.startClock(clock);
     lastX = x;
@@ -311,9 +341,14 @@ export function createCampaign(ctx, partFactories = PARTS) {
     ctx.nav = c.fields.bySurvivor[0];
     ctx.barrels = c.barrels;
     ctx.survivors = squad;
+    ctx.navs = c.fields.bySurvivor;
     c.barrels.setActive(true);
     c.barrels.reset();
     player.reset();                 // at the chapter's start now: the world's playerStart
+    // The run's survivors, before anything reads the list: the part `squad` sizes it and stands
+    // the companions round the player; then there is a field for each of them, on each of them.
+    const mates = part('squad');
+    if (mates) mates.muster(c);
     c.fields.place(squad);
     c.world.setVisible(true);       // after the camera has moved: the lights go to the lamps nearest it
     botDriver.reset();
@@ -341,6 +376,7 @@ export function createCampaign(ctx, partFactories = PARTS) {
     current.world.setVisible(false);
     current.barrels.setActive(false);
     ctx.survivors = waveSurvivors;
+    ctx.navs = null;
     // src/games.js puts the arena's world, path field and drums back into the context after this.
     current = null;
     pendingEnd = null;

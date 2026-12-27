@@ -626,9 +626,11 @@ async function measure(item, files) {
  * Play the minute of tools/lib/sound-minute.js through createAudio() into an offline context
  * that stands in for the page's AudioContext, at full volume, frame by frame at 60 a second.
  * campaign false: the same minute without the mode's part (the wave game's sounds alone).
- * What comes back is measured on the output, which is the signal after the master chain.
+ * squad true: with the three companions firing through all of it (createMinuteStage's `squad`).
+ * What comes back is measured on the output, which is the signal after the master chain, and
+ * counted by the sound system itself (its stats and those of its road).
  */
-async function minute(campaign, files) {
+async function minute(campaign, files, squad) {
   const seconds = MINUTE_SECONDS + 3;
   const real = new OfflineAudioContext(2, Math.ceil(RATE * seconds), RATE);
   const standIn = new Proxy(real, {
@@ -643,7 +645,7 @@ async function minute(campaign, files) {
   window.AudioContext = function OfflineStandIn() { return standIn; };
   Math.random = mulberry32(60);
   try {
-    const stage = createMinuteStage({ CONFIG, createEvents, createAudio, createSound }, { campaign });
+    const stage = createMinuteStage({ CONFIG, createEvents, createAudio, createSound }, { campaign, squad: !!squad });
     stage.ctx.settings.volume = 1;
     stage.begin();
     const frames = Math.round(MINUTE_SECONDS / MINUTE_STEP);
@@ -697,13 +699,17 @@ async function minute(campaign, files) {
       if (a === peak) peakAt = i / RATE;
     }
     const out = {
-      name: campaign ? 'minute' : 'minute-wave-only', seconds,
+      name: !campaign ? 'minute-wave-only' : squad ? 'minute-squad' : 'minute', seconds,
       peak: Math.round(db(peak) * 100) / 100, peakSample: Math.round(peak * 1e4) / 1e4, peakAt: Math.round(peakAt * 100) / 100,
       knee: Math.round(knee / l.length * 1e6) / 1e4, full,
       loud: Math.round(lufs(windowMax(both, Math.round(RATE * 0.4))) * 100) / 100,
       level: Math.round(lufs(meanSquare(both, 0, Math.round(MINUTE_SECONDS * RATE))) * 100) / 100,
       played: stats.played, dropped: stats.dropped, stolen: stats.stolen, peakVoices: stats.peakVoices,
       cues: road.played, cuePeak: road.peakCues, cuesLeftOut: road.dropped, cuesGaveWay: road.stolen,
+      // The companions' guns: rounds and reloads sent, played and left out, the most voices they held at once,
+      // the most they and the cues held together, and the most one-shot voices alive at once while the run was on.
+      squadSent: stage.squad.rounds + stage.squad.reloads, squadRounds: stage.squad.rounds, squadReloads: stage.squad.reloads,
+      guns: road.gunsPlayed, gunsLeftOut: road.gunsDropped, gunPeak: road.peakGuns, ownPeak: road.peakOwn, livePeak: road.peakLive,
     };
     if (files) {
       const mono = new Float32Array(l.length);

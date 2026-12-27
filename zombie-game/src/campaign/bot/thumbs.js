@@ -7,7 +7,7 @@
 // 药 / MED under the right. What the page makes of them (its sensitivity, its aim help, its
 // auto-fire) is the page's, as it is for a person.
 //
-// The limits below are the owner's (brief of workflow B2, section 4). They describe a person with
+// The limits below are the owner's. They describe a person with
 // two thumbs and are never tuned; test/campaign-touch.test.js holds each of them over a recorded
 // run of the whole chapter, read from the events that arrived at the layer.
 //

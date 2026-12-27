@@ -203,6 +203,9 @@ export function createGateEvent(ctx, host) {
   let viewW = 0;
   let viewH = 0;
 
+  /** The hold's numbers are those of a survivor alone: one walks alone, or the companions do not fight yet (host.solo). */
+  const alone = () => (host.solo !== undefined ? !!host.solo : host.squad.length <= 1);
+
   function payload(state, more) {
     return {
       id: now.event.id, state, step: clock.step, steps: G.steps, elapsed: clock.elapsed, remaining: gateRemaining(clock),
@@ -210,11 +213,15 @@ export function createGateEvent(ctx, host) {
     };
   }
 
-  /** True when the whole body of every living survivor is on the far side of the gate. */
+  /**
+   * True when the whole body of the player and of every companion who is on their feet is on the
+   * far side of the gate (a stand-in holds nobody up, and neither does a companion who is on the
+   * ground or dead: H-5).
+   */
   function beyond() {
     const side = now.side;
     for (const s of host.squad) {
-      if (s.alive === false) continue;
+      if (s.alive === false || s.standIn || (s.downed && s.pos !== player.pos)) continue;
       const r = s.radius || player.radius || 0;
       const across = side.alongX ? s.pos.z : s.pos.x;
       if ((across - side.edge) * side.sign < r) return false;
@@ -409,12 +416,12 @@ export function createGateEvent(ctx, host) {
     if (t.step) events.emit('campaign:gate', payload('step'));
     if (t.notice) {
       sinceNotice = 0;
-      const size = host.squad.length > 1 ? G.squad : G.solo;
+      const size = alone() ? G.solo : G.squad;
       events.emit('campaign:notice', { id: now.event.id, n: t.notice, runners: size.notice, elapsed: clock.elapsed });
     }
     if (t.ended) events.emit('campaign:gate', payload('end', { why: t.ended }));
     api.hold = clock.hold
-      ? gateHold(CONFIG.campaign, { solo: host.squad.length <= 1, step: clock.step, elapsed: clock.elapsed, seconds: clock.seconds, notices: clock.notices })
+      ? gateHold(CONFIG.campaign, { solo: alone(), step: clock.step, elapsed: clock.elapsed, seconds: clock.seconds, notices: clock.notices })
       : null;
     if (clock.state !== 'idle') moveLeaves(dt);
     showSignals();

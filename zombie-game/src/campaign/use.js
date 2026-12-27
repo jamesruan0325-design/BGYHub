@@ -33,8 +33,11 @@
 // full; and snapshot(), which campaign.snapshot() carries as `use`, with the ring's progress.
 import { CONFIG } from '../config.js';
 
-/** The kinds of thing, in the order of the design's table: the first in reach is the one worked. */
-export const USE_ORDER = ['kick', 'lift', 'fuse', 'chain', 'event'];
+/**
+ * The kinds of thing, in the order of the design's table: the first in reach is the one worked.
+ * 'mate' is the table's "lift": a companion on the ground (src/campaign/squadlife.js).
+ */
+export const USE_ORDER = ['kick', 'mate', 'fuse', 'chain', 'event'];
 
 /** Seconds of slack on a thing's time, so that 180 steps of a sixtieth are three seconds. */
 const TIME_SLACK = 1e-9;
@@ -81,7 +84,8 @@ export function inReach(rules, things, x, z) {
  * @param {Array<{id: string, kind: string, x: number, z: number, time: number, still: boolean,
  *                blocked?: string|null}>} things
  *   what can be worked now. time: seconds it takes. still: standing beside it works it.
- *   blocked: a reason why it cannot be worked now (it is in reach, and the ring stays empty)
+ *   blocked: a reason why it cannot be worked now (it is in reach, and the ring stays empty).
+ *   inert: it is only named (another control works it), and the ring stays empty
  * @param {{x: number, z: number, speed: number, use: boolean}} me  the player: place, ground
  *   speed in metres a second, and whether the use control is held
  * @param {number} dt
@@ -105,7 +109,7 @@ export function stepRing(rules, ring, things, me, dt) {
   out.thing = thing;
   const id = thing ? thing.id : null;
   if (id !== ring.id) { ring.id = id; ring.by = null; ring.seconds = 0; }
-  if (!thing || thing.blocked) { ring.by = null; ring.seconds = 0; return out; }
+  if (!thing || thing.blocked || thing.inert) { ring.by = null; ring.seconds = 0; return out; }
 
   let by = null;
   if (me.use) {
@@ -153,7 +157,12 @@ const out = { thing: null, by: null, progress: 0, done: null };
  *       work(progress, by)   called every step with the ring's progress on this thing, 0 when the
  *                 ring is empty or has broken: a shutter is seen to move by it
  *       done()    its time is up: do it. Called once for every full ring
- *   Snapshot `use`: {id, kind, verb, time, still, blocked, refused, by, progress, speed}
+ *     A companion (kind 'mate', src/campaign/squadlife.js) also has `who`, its id, which the
+ *     prompt names, and `inert`, read in every step: true while it is on its feet and only named
+ *     as the one the medicine box would go to (verb 'give'), which USE does not work. Something
+ *     inert is in reach only when nothing that can be worked is: it never stands before a chain.
+ *   Snapshot `use`: {id, kind, verb, time, still, blocked, refused, by, progress, speed, who}
+ *   (who: the companion's id for a thing of kind 'mate', else null)
  *   (blocked: the key of the string that says why the thing refuses, refused: its short name, as
  *   'outside' or 'doorway' at the last shutter and 'gear' at the first while the room's gun lies
  *   untaken; both null when it does not refuse): the thing in reach (id null when none) and how
@@ -168,8 +177,9 @@ export function createUse(ctx, host) {
   const records = new Map();      // thing -> its plain record, kept so that a step allocates nothing
   const ring = createRing();
   const me = { x: 0, z: 0, speed: 0, use: false };
-  const shown = { id: null, blocked: null, still: false };      // what the last 'campaign:use' said
-  const state = { id: null, kind: null, verb: null, time: 0, still: false, blocked: null, refused: null, by: null, progress: 0, speed: 0 };
+  const shown = { id: null, blocked: null, still: false, verb: null };      // what the last 'campaign:use' said
+  const state = { id: null, kind: null, verb: null, time: 0, still: false, blocked: null, refused: null, by: null, progress: 0, speed: 0, who: null };
+  const idle = [];                // the records of things that are on in this step and only named
   /** The short name of a refusal: the last word of its key ('campaign.use.outside' is 'outside'), or null. */
   const refusal = (key) => (typeof key === 'string' && key ? key.slice(key.lastIndexOf('.') + 1) : null);
   let working = null;             // the thing whose ring is filling
@@ -180,7 +190,7 @@ export function createUse(ctx, host) {
     if (!thing || !thing.id || typeof thing.done !== 'function') throw new Error('use: a thing needs an id and done()');
     if (!USE_ORDER.includes(thing.kind)) throw new Error(`use: "${thing.id}" has the kind "${thing.kind}"; it must be one of ${USE_ORDER.join(', ')}`);
     offered.push(thing);
-    records.set(thing, { id: thing.id, kind: thing.kind, x: thing.x, z: thing.z, time: thing.time, still: !!thing.still, blocked: null, thing });
+    records.set(thing, { id: thing.id, kind: thing.kind, x: thing.x, z: thing.z, time: thing.time, still: !!thing.still, blocked: null, inert: false, thing });
     return thing;
   }
 
@@ -194,20 +204,26 @@ export function createUse(ctx, host) {
 
   /** What is in reach, for the prompt: said when it changes, and kept for the snapshot. */
   function show(thing, blocked) {
-    const still = thing ? !!thing.still : false;
-    if ((thing ? thing.id : null) !== shown.id || blocked !== shown.blocked || still !== shown.still) {
+    const still = thing ? !!thing.still && !thing.inert : false;
+    const verb = thing ? thing.verb || null : null;
+    // (A thing's verb changes only on a companion: on the ground they are lifted, on their feet handed a box.)
+    if ((thing ? thing.id : null) !== shown.id || blocked !== shown.blocked || still !== shown.still || (thing && thing.who && verb !== shown.verb)) {
       shown.id = thing ? thing.id : null;
       shown.blocked = blocked;
       shown.still = still;
-      events.emit('campaign:use', thing
-        ? { id: thing.id, kind: thing.kind, verb: thing.verb || null, time: thing.time, still: !!thing.still, blocked, refused: refusal(blocked) }
-        : { id: null, kind: null, verb: null, time: 0, still: false, blocked: null, refused: null });
+      shown.verb = verb;
+      const said = thing
+        ? { id: thing.id, kind: thing.kind, verb, time: thing.inert ? 0 : thing.time, still, blocked, refused: refusal(blocked) }
+        : { id: null, kind: null, verb: null, time: 0, still: false, blocked: null, refused: null };
+      if (thing && thing.who) said.who = thing.who;
+      events.emit('campaign:use', said);
     }
     state.id = thing ? thing.id : null;
     state.kind = thing ? thing.kind : null;
     state.verb = thing ? thing.verb || null : null;
-    state.time = thing ? thing.time : 0;
-    state.still = thing ? !!thing.still : false;
+    state.time = thing ? (thing.inert ? 0 : thing.time) : 0;
+    state.still = still;
+    state.who = thing && thing.who ? thing.who : null;
     state.blocked = blocked;
     state.refused = refusal(blocked);
   }
@@ -218,6 +234,8 @@ export function createUse(ctx, host) {
     shown.id = null;
     shown.blocked = null;
     shown.still = false;
+    shown.verb = null;
+    state.who = null;
     state.id = null; state.kind = null; state.verb = null; state.time = 0; state.still = false;
     state.blocked = null; state.refused = null; state.by = null; state.progress = 0; state.speed = 0;
   }
@@ -255,6 +273,7 @@ export function createUse(ctx, host) {
     me.use = able && !!(ctx.input && ctx.input.state && ctx.input.state.use);
 
     now.length = 0;
+    idle.length = 0;
     if (able) {
       for (const thing of offered) {
         if (!thing.on()) continue;
@@ -264,8 +283,11 @@ export function createUse(ctx, host) {
         record.time = thing.time;
         record.still = !!thing.still;
         record.blocked = null;
-        now.push(record);
+        record.inert = !!thing.inert;
+        (record.inert ? idle : now).push(record);
       }
+      // What is only named is in reach when nothing that can be worked is.
+      if (idle.length > 0 && !inReach(rules, now, x, z)) for (const record of idle) now.push(record);
     }
     // Only the thing in reach is asked why it might refuse.
     const near = inReach(rules, now, x, z);

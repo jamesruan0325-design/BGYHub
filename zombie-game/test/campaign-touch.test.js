@@ -202,6 +202,18 @@ const { ENGAGE_RANGE } = await import('../src/campaign/bot/fight.js');
 const { t, setLanguage, getLanguage, LANGUAGES } = await import('../src/i18n.js');
 
 const STEP = 1 / 60;
+
+/**
+ * A scene of one survivor: runs `scene` with the squad's size at 1 (it is read when a run is
+ * entered), and puts the number back. What the buttons and the bots do beside companions who
+ * can lift is test/campaign-squadlife.test.js.
+ */
+function alone(scene) {
+  const S = CONFIG.campaign.squad;
+  const size = S.size;
+  S.size = 1;
+  try { return scene(); } finally { S.size = size; }
+}
 const R = CONFIG.campaign.rules;
 const MATERIALS = ['concrete', 'metal', 'wood', 'paint', 'matte', 'glow', 'signGlow', 'signLit', 'signFlicker'];
 
@@ -430,7 +442,7 @@ test('held buttons: USE is shown while something is in reach and says what a pre
   s.finger.lift(1);
 });
 
-test('held buttons: down with no box to crawl to, USE is the way out of the try and says so, and a finger held on it to the end gives the try up; standing, with a box in reach or with one carried, it is not', () => {
+test('held buttons: down with no box to crawl to, USE is the way out of the try and says so, and a finger held on it to the end gives the try up; standing, with a box in reach or with one carried, it is not', () => alone(() => {
   // The survivor part's own answer (its snapshot's `reach`) with the real rules: the touch part asks nothing else.
   const s = stage();
   s.start();
@@ -482,7 +494,7 @@ test('held buttons: down with no box to crawl to, USE is the way out of the try 
   v.run(0.1);
   assert.deepEqual(v.campaign.snapshot().survivor.reach, { box: null, giveUp: { offered: false, ring: 0 } });
   assert.deepEqual([shown(v, 'use'), shown(v, 'med')], [false, true]);
-});
+}));
 
 test('held buttons: the state is held for as long as a finger is on one, beside the keys; a finger that slides off has let go', () => {
   const s = stage();
@@ -1224,7 +1236,7 @@ test('B-15: a collider tagged lamp hides nobody, to the eye and to the test of a
 
 // ---- B-24: down ----------------------------------------------------------------------------------------------
 
-test('B-24: a bot that is down makes for no chain and no control box, and never holds the use control', () => {
+test('B-24: a bot that is down makes for no chain and no control box, and never holds the use control', () => alone(() => {
   for (const kind of ['shooter', 'thumbs', 'idle']) {
     // In the shelter, the shutter shut: standing, its errand is the chain; down, it is not.
     const s = stage();
@@ -1247,7 +1259,7 @@ test('B-24: a bot that is down makes for no chain and no control box, and never 
     assert.equal(used, 0, `${kind}: the use control was held in ${used} frames`);
     assert.equal(s.campaign.snapshot().gate.state, 'idle');
   }
-});
+}));
 
 // ---- the phone player ----------------------------------------------------------------------------------------------
 
@@ -1421,7 +1433,7 @@ test('thumbs: the same seed gives the same run, touch for touch and event for ev
   assert.notEqual(list(a), list(c));
 });
 
-test('thumbs: hurt and carrying a box it holds MED for three seconds, standing and on the ground', () => {
+test('thumbs: hurt and carrying a box it holds MED for three seconds, standing and on the ground', () => alone(() => {
   const s = stage({ seed: 2 });
   s.start();
   s.run(0.2);
@@ -1446,7 +1458,7 @@ test('thumbs: hurt and carrying a box it holds MED for three seconds, standing a
   assert.deepEqual(again.map((e) => e[1]), ['touchstart', 'touchend', 'touchstart']);
   assert.equal(s.wrote, 0);
   assert.deepEqual(checkTouches(s.touches, STEP).breaches, []);
-});
+}));
 
 // ---- the phone player between two tries (owner's decision D-22) -------------------------------------------
 

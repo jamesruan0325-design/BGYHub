@@ -95,9 +95,9 @@ export const STRINGS = {
     'campaign.coach.sleeper': '路灯下站着不动的还没醒 · 绕开，或者一枪打头',
     'campaign.coach.gate': '启动后停不下来 · 要守 {n} 秒',
     'campaign.coach.speaker': '喇叭在招它们 · 打掉它少守 {n} 秒',
-    // The rules lane: why the last shutter's chain refuses the one who pulls it (owner's decision D-9).
+    // Why the last shutter's chain refuses the one who pulls it (owner's decision D-9).
     'campaign.use.doorway': '再往里走一步',
-    // ---- lane "tell" (workflow C1): what the HUD, the coach and the screens say beyond the above ----
+    // ---- what the HUD, the coach and the screens say beyond the above ----
     // On the ground with no box carried: one that can be crawled to, or none, and then the way out of the try.
     'campaign.down.reach': '药箱 · {n} 米 · 爬过去',
     'campaign.down.giveUp': '按住 E 放弃这一次',
@@ -123,10 +123,80 @@ export const STRINGS = {
     'campaign.pause.restartCost': '回到{name} · 存档清掉',
     // The same line while nothing beyond the start is stored: there is nothing to clear.
     'campaign.pause.restartFree': '回到{name} · 从头走',
-    // ---- lane "rules2" (workflow C2): why the first shutter's chain refuses while the room's gun lies on its table (owner's decision E-5) ----
+    // ---- why the first shutter's chain refuses while the room's gun lies on its table (owner's decision E-5) ----
     'campaign.use.gear': '先拿桌上的枪',
-    // tell2: the first objective, while something lies on the tables of the room the run begins in.
+    // The first objective, while something lies on the tables of the room the run begins in.
     'campaign.goal.gear': '拿上桌上的东西',
+    // ---- squad: rules ----
+    // On the ground with a box, while a companion on their feet can lift: the heal control does nothing, and this is why.
+    'campaign.med.wait': '有人来扶你',
+    // Under the prompt that names the companion the player's medicine box would go to (the name's words
+    // are in the block below): the box is given with the heal control, not with the use control.
+    'campaign.mate.giveHow': '按住 F',
+    'campaign.mate.touchGiveHow': '按住「药」',
+    // ---- squad: HUD and lines ----
+    // The three companions by name, and the one character that stands on each one's plate beside their shape
+    // (owner's decision I-5: the character of the name here, the initial on the English page; these entries decide it).
+    'campaign.squad.name.zhou': '老周',
+    'campaign.squad.name.hui': '阿慧',
+    'campaign.squad.name.shitou': '石头',
+    'campaign.squad.mark.zhou': '周',
+    'campaign.squad.mark.hui': '慧',
+    'campaign.squad.mark.shitou': '石',
+    // The prompt on a companion in reach, and what a screen reader is told the USE button does then.
+    'campaign.squad.use.lift': '扶起 {name}',
+    'campaign.squad.use.give': '给 {name} 用药',
+    'campaign.squad.use.giving': '给 {name} 用药中',
+    'campaign.squad.touch.lift': '扶起队友',
+    'campaign.squad.touch.give': '给队友用药',
+    // The view of a player who is down: who is on the way, that nobody is, and who has a hand on them.
+    'campaign.squad.down.coming': '{name} 正在赶来 {n} 米',
+    'campaign.squad.down.nobody': '没有人能来了',
+    'campaign.squad.down.lifting': '{name} 正在扶你',
+    // The title's and the pause screen's lines for the chapter of four (owner's decision H-8), and the result's.
+    // The minutes are 1.5 times the phone player's median clock among four (227 s, 60 runs): 5.7, so 6.
+    'campaign.squad.title.about': '第一章「老街」 · 约 6 分钟 · 路上自动存档',
+    'campaign.squad.title.done': '第一章「老街」 · 已到站 · 最快 {time}',
+    'campaign.squad.title.fresh': '重新开始本章',
+    'campaign.squad.pause.restart': '重新开始本章',
+    'campaign.squad.end.lamps': '到站的人',
+    'campaign.squad.end.metres': '路程',
+    'campaign.squad.end.far': '{n} 米',
+    'campaign.squad.end.next': '下一章：制作中',
+    // What the companions say (src/campaign/squadtalk.js), one line to an occasion. {who} is the speaker's name,
+    // {name} the companion the line is about. A box handed over has two wordings: 'give' while the giver has
+    // another, 'giveLast' with their last.
+    'campaign.squad.line.open': '{who}：跟紧，别走散。',
+    'campaign.squad.line.standers': '{who}：前面有站着的。',
+    'campaign.squad.line.hush': '{who}：别出声。',
+    'campaign.squad.line.tide': '{who}：来了！靠墙！',
+    'campaign.squad.line.behind': '{who}：后面！',
+    'campaign.squad.line.reload': '{who}：换子弹！',
+    'campaign.squad.line.mateDown': '{who}：{name}倒了！',
+    'campaign.squad.line.hang': '{who}：撑住，我来！',
+    'campaign.squad.line.lifting': '{who}：起来，我扶着。',
+    'campaign.squad.line.thanks': '{who}：谢了。',
+    'campaign.squad.line.low': '{who}：你得用药了。',
+    'campaign.squad.line.give': '{who}：拿着，箱里还有。',
+    'campaign.squad.line.giveLast': '{who}：拿着，我就这一个了。',
+    'campaign.squad.line.burster': '{who}：会炸的，别近打！',
+    'campaign.squad.line.butcher': '{who}：大块头！一起打！',
+    'campaign.squad.line.spitter': '{who}：会吐的，散开！',
+    'campaign.squad.line.far': '{who}：别一个人走。',
+    'campaign.squad.line.supplies': '{who}：这儿有子弹。',
+    'campaign.squad.line.gate': '{who}：这门慢，守住！',
+    'campaign.squad.line.lull': '{who}：歇口气。',
+    'campaign.squad.line.inside': '{who}：都进来了，拉门。',
+    // ---- squad: first-time lines (src/campaign/coach.js; owner's decision I-5) ----
+    // The medicine box in a run with companions: it can be given, and it is not what gets the player up.
+    'campaign.coach.squadBox': '药箱只能带一个 · 按住 F 回血 · 对着受伤的队友按住，就给对方用',
+    'campaign.coach.squadTouchBox': '药箱只能带一个 · 按住「药」回血 · 对着受伤的队友按住，就给对方用',
+    // A companion lies on the ground within a walk; the player's own first fall beside companions (read on the
+    // ground: it stands in the notice lane, src/hud.js); a companion's death, with their name.
+    'campaign.coach.lift': '队友倒了 · 站到身边别动，或按住 E',
+    'campaign.coach.touchLift': '队友倒了 · 站到身边别动，或按住「用」',
+    'campaign.coach.down': '倒地了 · 手枪还能打 · 队友会来扶你',
+    'campaign.coach.rejoin': '{name} 没撑住 · 到下一个存档点会归队',
   },
   en: {
     'campaign.mode': 'The Road by Night',
@@ -202,9 +272,9 @@ export const STRINGS = {
     'campaign.coach.sleeper': 'The ones standing still under a lamp are asleep. Go round, or one shot to the head',
     'campaign.coach.gate': 'Once started it cannot be stopped: hold out for {n} s',
     'campaign.coach.speaker': 'The loudspeaker calls them. Shoot it and you hold out {n} s less',
-    // The rules lane: why the last shutter's chain refuses the one who pulls it (owner's decision D-9).
+    // Why the last shutter's chain refuses the one who pulls it (owner's decision D-9).
     'campaign.use.doorway': 'Step further inside',
-    // ---- lane "tell" (workflow C1) ----
+    // ---- what the HUD, the coach and the screens say beyond the above ----
     'campaign.down.reach': 'Medicine box · {n} m · crawl to it',
     'campaign.down.giveUp': 'Hold E to give up this try',
     'campaign.down.touchGiveUp': 'Hold USE to give up this try',
@@ -220,11 +290,70 @@ export const STRINGS = {
     'campaign.pause.retryCost': 'Back to {name} · counts as a retry',
     'campaign.pause.restartCost': 'Back to {name} · saved progress is erased',
     'campaign.pause.restartFree': 'Back to {name} · from the beginning',
-    // ---- lane "rules2" (workflow C2) ----
+    // ---- why the first shutter's chain refuses while the room's gun lies on its table ----
     // The owner's words are "Take the gun from the table first"; the last word is left out (B-21): with it the
     // reason takes three lines under the verb on a touch page of 340 x 720, where two are allowed.
     'campaign.use.gear': 'Take the gun from the table',
-    // tell2: the first objective, while something lies on the tables of the room the run begins in.
+    // The first objective, while something lies on the tables of the room the run begins in.
     'campaign.goal.gear': 'Take what is on the tables',
+    // ---- squad: rules ----
+    // On the ground with a box, while a companion on their feet can lift: the heal control does nothing, and this is why.
+    'campaign.med.wait': 'Help is coming',
+    // Under the prompt that names the companion the player's medicine box would go to (the name's words
+    // are in the block below): the box is given with the heal control, not with the use control.
+    'campaign.mate.giveHow': 'Hold F',
+    'campaign.mate.touchGiveHow': 'Hold MED',
+    // ---- squad: HUD and lines ----
+    'campaign.squad.name.zhou': 'Lao Zhou',
+    'campaign.squad.name.hui': 'A-Hui',
+    'campaign.squad.name.shitou': 'Shitou',
+    // On a plate: the initial of the name as it is written here (Zhou, Hui, Shitou).
+    'campaign.squad.mark.zhou': 'Z',
+    'campaign.squad.mark.hui': 'H',
+    'campaign.squad.mark.shitou': 'S',
+    'campaign.squad.use.lift': 'Lift {name}',
+    'campaign.squad.use.give': 'Medicine for {name}',
+    'campaign.squad.use.giving': 'Treating {name}',
+    'campaign.squad.touch.lift': 'Lift your companion',
+    'campaign.squad.touch.give': 'Give your companion medicine',
+    'campaign.squad.down.coming': '{name} is coming, {n} m',
+    'campaign.squad.down.nobody': 'Nobody can come',
+    'campaign.squad.down.lifting': '{name} is lifting you',
+    'campaign.squad.title.about': 'Chapter 1: Old Street · about 6 minutes · autosaves along the way',
+    'campaign.squad.title.done': 'Chapter 1: Old Street · arrived · best {time}',
+    'campaign.squad.title.fresh': 'Restart the chapter',
+    'campaign.squad.pause.restart': 'Restart the chapter',
+    'campaign.squad.end.lamps': 'Made it',
+    'campaign.squad.end.metres': 'Distance',
+    'campaign.squad.end.far': '{n} m',
+    'campaign.squad.end.next': 'Next chapter: in development',
+    'campaign.squad.line.open': '{who}: Stay close. Nobody wanders off.',
+    'campaign.squad.line.standers': '{who}: Some standing still ahead.',
+    'campaign.squad.line.hush': '{who}: Not a sound.',
+    'campaign.squad.line.tide': "{who}: They're on us! Backs to the wall!",
+    'campaign.squad.line.behind': '{who}: Behind us!',
+    'campaign.squad.line.reload': '{who}: Changing magazine!',
+    'campaign.squad.line.mateDown': '{who}: {name} is down!',
+    'campaign.squad.line.hang': "{who}: Hold on, I'm on my way!",
+    'campaign.squad.line.lifting': '{who}: Up you get. I have you.',
+    'campaign.squad.line.thanks': '{who}: Owe you one.',
+    'campaign.squad.line.low': '{who}: Use your medicine box.',
+    'campaign.squad.line.give': "{who}: Take it. There's more in the box.",
+    'campaign.squad.line.giveLast': "{who}: Take it. That's my last one.",
+    'campaign.squad.line.burster': '{who}: It bursts. Not up close!',
+    'campaign.squad.line.butcher': '{who}: Big one! Everyone on it!',
+    'campaign.squad.line.spitter': '{who}: It spits. Spread out!',
+    'campaign.squad.line.far': "{who}: Don't walk alone.",
+    'campaign.squad.line.supplies': '{who}: Ammo over here.',
+    'campaign.squad.line.gate': '{who}: This gate\'s slow. Hold them off!',
+    'campaign.squad.line.lull': '{who}: Breathe.',
+    'campaign.squad.line.inside': '{who}: All in. Pull it down.',
+    // ---- squad: first-time lines ----
+    'campaign.coach.squadBox': 'One medicine box at a time. Hold F to heal. Aim at a hurt companion and hold to treat them',
+    'campaign.coach.squadTouchBox': 'One medicine box at a time. Hold MED to heal. Aim at a hurt companion and hold to treat them',
+    'campaign.coach.lift': 'A companion is down. Stand still beside them, or hold E',
+    'campaign.coach.touchLift': 'A companion is down. Stand still beside them, or hold USE',
+    'campaign.coach.down': 'You are down. The pistol still fires. A companion will come',
+    'campaign.coach.rejoin': '{name} is out for now. They rejoin at the next checkpoint',
   },
 };

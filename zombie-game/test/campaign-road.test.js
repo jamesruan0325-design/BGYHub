@@ -31,6 +31,24 @@ const { createBot, HABITS, BOT_KINDS } = await import('../src/campaign/bot.js');
 
 const STEP = 1 / 60;
 const D = CONFIG.campaign.director;
+
+/**
+ * A scene of one survivor: runs `scene` with the squad's size at 1 (it is read when a run is
+ * entered), whatever the game ships, and puts the number back.
+ */
+function alone(scene) {
+  const S = CONFIG.campaign.squad;
+  const size = S.size;
+  S.size = 1;
+  try { return scene(); } finally { S.size = size; }
+}
+/** Runs `scene` with companions whose guns reach nowhere: they walk, and shoot nobody. */
+function gunless(scene) {
+  const S = CONFIG.campaign.squad;
+  const hit = S.hit;
+  S.hit = [[0, 0]];
+  try { return scene(); } finally { S.hit = hit; }
+}
 const MATERIALS = ['concrete', 'metal', 'wood', 'paint', 'matte', 'glow', 'signGlow', 'signLit', 'signFlicker'];
 const CAMPAIGN_EVENTS = ['campaign:door', 'campaign:state', 'campaign:tide', 'campaign:spawn', 'campaign:stander', 'campaign:wake', 'campaign:cull', 'campaign:item',
   'campaign:gate', 'campaign:notice', 'campaign:speaker'];
@@ -106,17 +124,18 @@ function withDirector(numbers, fn) {
 }
 
 /** The same for a body standing there: its middle or either edge, `half` metres to each side as seen from the eye. */
-function bodyInView(ctx, x, z, half) {
-  const P = ctx.player.pos;
+function bodyInView(ctx, x, z, half, P = ctx.player.pos) {
   const d = Math.hypot(x - P.x, z - P.z) || 1;
   const sx = (-(z - P.z) / d) * half;
   const sz = ((x - P.x) / d) * half;
-  return inView(ctx, x, z) || inView(ctx, x + sx, z + sz) || inView(ctx, x - sx, z - sz);
+  return inView(ctx, x, z, P) || inView(ctx, x + sx, z + sz, P) || inView(ctx, x - sx, z - sz, P);
 }
 
-/** The harness's own test of "in view": the world's raycast, level at eye height, from the eye to the place. */
-function inView(ctx, x, z) {
-  const P = ctx.player.pos;
+/**
+ * The harness's own test of "in view": the world's raycast, level at eye height, from the eye to
+ * the place. The eye is the player's unless `P` is somebody else's place.
+ */
+function inView(ctx, x, z, P = ctx.player.pos) {
   const eye = new THREE.Vector3(P.x, CONFIG.player.eyeHeight, P.z);
   const d = Math.hypot(x - P.x, z - P.z);
   if (d < 0.05) return true;
@@ -190,9 +209,9 @@ test('parts: an end asked for from inside an event is carried out before anythin
   assert.deepEqual([s.campaign.snapshot().state, s.campaign.snapshot().failed, log.length], ['failed', true, 1], 'the part did not step in the step that ended the run');
 });
 
-test('parts: the list of a run is checkpoint, use, doors, gate, road, items, survivor, touch, guide, omens, sound, coach, tidy; leaving asks the HUD for a fresh play HUD, once', () => {
+test('parts: the list of a run is checkpoint, use, doors, gate, squad, road, items, survivor, touch, guide, omens, sound, coach, squadtalk, squadblip, tidy; leaving asks the HUD for a fresh play HUD, once', () => {
   const s = stage();
-  assert.deepEqual(s.campaign.parts.map((p) => p.name), ['checkpoint', 'use', 'doors', 'gate', 'road', 'items', 'survivor', 'touch', 'guide', 'omens', 'sound', 'coach', 'tidy']);
+  assert.deepEqual(s.campaign.parts.map((p) => p.name), ['checkpoint', 'use', 'doors', 'gate', 'squad', 'road', 'items', 'survivor', 'touch', 'guide', 'omens', 'sound', 'coach', 'squadtalk', 'squadblip', 'tidy']);
   assert.equal(s.campaign.botKind, 'shooter');
   let asked = 0;
   s.start();
@@ -440,7 +459,7 @@ test('road: Standers are created asleep on their spots, hidden from the player, 
   assert.equal(s.campaign.snapshot().road.awake, 0);
 });
 
-test('road: a Stander wakes when a survivor is very near, or in its view with nothing in between', () => {
+test('road: a Stander wakes when a survivor is very near, or in its view with nothing in between', () => alone(() => {
   const s = withStanders(0, -5);
   const road = s.road();
   const wake = D.standers.wake;
@@ -490,9 +509,9 @@ test('road: a Stander wakes when a survivor is very near, or in its view with no
     }
   }
   assert.ok(done, 'a Stander with open ground in front of it and beside it was found');
-});
+}));
 
-test('road: a Stander does not see through a wall', () => {
+test('road: a Stander does not see through a wall', () => alone(() => {
   // For every Stander near the start of Old Street the test looks for a place inside its view
   // distance that the eye cannot reach, turns the Stander to face that place (to take the angle
   // out of it), and puts the player there: it sleeps on.
@@ -519,7 +538,7 @@ test('road: a Stander does not see through a wall', () => {
   }
   assert.ok(tested >= 1, 'at least one Stander had a hidden place inside its view distance');
   assert.deepEqual(s.of('campaign:wake'), []);
-});
+}));
 
 test('road: a Stander that is hurt wakes, and its neighbours within 5 m wake 0.4 s after it', () => {
   // Spots 19 and 20, at (-11, -97) and (-9, -94), stand 3.6 m apart in the clinic's yard. A seed is
@@ -630,7 +649,8 @@ test('road: what is left behind is removed without a trace: 60 m behind and unse
   assert.equal(t.ctx.zombies.list.includes(seen), true);
 });
 
-test('road: a zombie that hunts without moving, unseen, is taken out and one of its kind is ordered again from a hidden place', () => {
+// (The companions' guns reach nowhere here: one of them has a line to the runner the test holds, and would shoot it.)
+test('road: a zombie that hunts without moving, unseen, is taken out and one of its kind is ordered again from a hidden place', () => gunless(() => {
   const R = CONFIG.campaign.road.stuck;
   const s = stage({ seed: 2, god: true });
   s.start();
@@ -662,7 +682,7 @@ test('road: a zombie that hunts without moving, unseen, is taken out and one of 
   for (let i = 0; i < 60 * 12; i++) { watched.pos.set(0, 0, -120); t.campaign.step(STEP); }
   assert.equal(t.ctx.zombies.list.includes(watched), true);
   assert.deepEqual(t.of('campaign:cull').filter((e) => e.why === 'stuck'), []);
-});
+}));
 
 // ---- whole walks ---------------------------------------------------------------------------------------------
 
@@ -673,7 +693,7 @@ test('road: a zombie that hunts without moving, unseen, is taken out and one of 
  * control and a wait at the box until the gate may be passed, the last shutter's chain from
  * inside. Returns what the run sent and counted.
  */
-function walk(seed, { speed = 2.2, max = 420, watch = null } = {}) {
+function walk(seed, { speed = 2.2, max = 420, watch = null, each = null } = {}) {
   const random = Math.random;
   Math.random = mulberry32(seed + 1000);          // the horde's looks draw from here; seeded so that a walk repeats
   try {
@@ -687,9 +707,14 @@ function walk(seed, { speed = 2.2, max = 420, watch = null } = {}) {
     let killIn = 0;
     const cast = new Set();
     let seen = 0;
+    let seenByMate = 0;
     s.events.on('zombie:spawn', ({ zombie }) => {
       cast.add(zombie.type);
       if (bodyInView(s.ctx, zombie.pos.x, zombie.pos.z, zombie.radius)) seen += 1;
+      // The same from where each companion stands.
+      for (const mate of s.ctx.survivors.slice(1)) {
+        if (bodyInView(s.ctx, zombie.pos.x, zombie.pos.z, zombie.radius, mate.pos)) seenByMate += 1;
+      }
     });
     for (const name of CAMPAIGN_EVENTS) {
       s.events.on(name, (e) => log.push(`${s.campaign.snapshot().time.toFixed(3)} ${name} ${JSON.stringify(e)} p=${s.campaign.snapshot().progress.toFixed(4)}`));
@@ -729,6 +754,7 @@ function walk(seed, { speed = 2.2, max = 420, watch = null } = {}) {
       }
       s.step();
       steps += 1;
+      if (each) each(s);
       if (s.ctx.zombies.count > most) most = s.ctx.zombies.count;
       killIn -= STEP;
       if (killIn <= 0) {
@@ -742,13 +768,13 @@ function walk(seed, { speed = 2.2, max = 420, watch = null } = {}) {
         if (best) s.ctx.zombies.damage(best, 1000, { source: 'bullet' });
       }
     }
-    return { log, most, cast, seen, snap: s.campaign.snapshot(), draws: s.ctx.draws, seconds: steps / 60 };
+    return { log, most, cast, seen, seenByMate, snap: s.campaign.snapshot(), tally: s.campaign.part('squad').tally(), draws: s.ctx.draws, seconds: steps / 60 };
   } finally {
     Math.random = random;
   }
 }
 
-test('road: over whole walks the cast is four types by the way, never a Butcher or a Horde King, never more than 24 alive', () => {
+test('road: over whole walks the cast is four types by the way, never a Butcher or a Horde King, never more than 24 alive', () => alone(() => {
   const T = D.tide;
   const types = new Set();
   let tides = 0;
@@ -780,6 +806,48 @@ test('road: over whole walks the cast is four types by the way, never a Butcher 
   assert.ok(tides >= 3, `${tides} tides in three walks`);
   assert.ok(!types.has('brute') && !types.has('boss'));
   assert.ok(types.has('walker') && types.has('runner'), 'walkers and runners came');
+}));
+
+// ---- the squad on whole walks (its own rules are in test/campaign-squad.test.js) ------------------------
+
+test('squad: over whole walks the companions come along on their own feet: nobody stands in a solid or is put anywhere, nothing is created in view of one, and all four are hunted', () => {
+  const hunted = [0, 0, 0, 0];
+  let seen = 0;
+  let created = 0;
+  for (const seed of [1, 2, 3]) {
+    let checks = 0;
+    let far = 0;
+    let calm = 0;
+    const w = walk(seed, {
+      watch(s) { s.events.on('zombie:spawn', () => { created += 1; }); },
+      each(s) {
+        const P = s.player.pos;
+        // Who lies on the ground is left where they lie, and somebody goes back for them: how far
+        // the companions keep up is read while nobody has been down for 3 s, and of the living.
+        calm = s.ctx.survivors.some((b) => b.alive && b.downed) ? 0 : calm + STEP;
+        for (const b of s.ctx.survivors.slice(1)) {
+          if (b.alive && calm > 3) far = Math.max(far, Math.hypot(b.pos.x - P.x, b.pos.z - P.z));
+          for (const c of s.campaign.chapter.level.colliders) {
+            assert.ok(!(c.solid && c.active !== false && b.pos.x > c.minX && b.pos.x < c.maxX && b.pos.z > c.minZ && b.pos.z < c.maxZ), `${b.id} at (${b.pos.x.toFixed(2)}, ${b.pos.z.toFixed(2)}) is in a solid`);
+          }
+          checks += 1;
+        }
+      },
+    });
+    assert.equal(w.snap.state, 'done', `seed ${seed}: arrived, everybody through the gate and inside the hall`);
+    assert.equal(w.seen, 0, `seed ${seed}: bodies created in the player's view`);
+    seen += w.seenByMate;
+    assert.ok(checks > 1000);
+    assert.ok(far < CONFIG.campaign.squad.sprintBeyond, `seed ${seed}: the farthest a companion was from the player: ${far.toFixed(1)} m`);
+    assert.deepEqual(w.snap.squad.map((m) => m.id), ['you', 'zhou', 'hui', 'shitou']);
+    w.snap.squad.forEach((m, i) => { hunted[i] += m.hunted; });
+    assert.deepEqual(w.tally.map((t) => [t.placed, t.shortened, t.walled]), [[0, 0, 0], [0, 0, 0], [0, 0, 0]], `seed ${seed}`);
+  }
+  assert.ok(created > 100, `${created} bodies created in three walks`);
+  assert.equal(seen, 0, 'bodies created with their middle or an edge in a companion\'s view');
+  const all = hunted.reduce((a, b) => a + b, 0);
+  assert.ok(all > 100, `${all.toFixed(0)} zombie-seconds of hunting`);
+  for (let i = 0; i < 4; i++) assert.ok(hunted[i] / all > 0.05, `survivor ${i} was hunted ${(100 * hunted[i] / all).toFixed(0)} % of the zombie-seconds`);
 });
 
 test('road: the same seed gives the same run, event for event; another seed gives another', () => {
@@ -933,12 +1001,13 @@ test('bot: the kinds are shooter, idle and thumbs; every bot walks, only the idl
     const bot = createBot(s.ctx, () => null, () => kind);
     return HABITS.filter((h) => h.bots.includes(kind)).length + (bot ? 0 : 1);
   };
-  assert.equal(names('idle'), 3, 'the chains, the gate, the way');
+  assert.equal(names('idle'), 4, 'lying still for a lift, the chains, the gate, the way');
   assert.ok(names('shooter') >= 7);
-  assert.deepEqual(HABITS.filter((h) => h.bots.includes('idle')).map((h) => h.make({}, {}).name), ['chain', 'gate', 'walk']);
-  assert.deepEqual(HABITS.filter((h) => !h.bots.includes('idle')).map((h) => h.make({}, { rand: () => 0.5 }).name), ['reload', 'medicine', 'hands', 'speaker', 'fight', 'careful', 'take']);
-  // The order they are tried in: a thing that lies near comes before a chain and the gate.
-  assert.deepEqual(HABITS.map((h) => h.make({}, { rand: () => 0.5 }).name), ['reload', 'medicine', 'hands', 'speaker', 'fight', 'careful', 'take', 'chain', 'gate', 'walk']);
+  assert.deepEqual(HABITS.filter((h) => h.bots.includes('idle')).map((h) => h.make({}, {}).name), ['lie', 'chain', 'gate', 'walk']);
+  assert.deepEqual(HABITS.filter((h) => !h.bots.includes('idle')).map((h) => h.make({}, { rand: () => 0.5 }).name), ['reload', 'medicine', 'hands', 'speaker', 'fight', 'careful', 'lift', 'take']);
+  // The order they are tried in: a companion on the ground comes after the fight and before
+  // anything that lies near; a thing that lies near comes before a chain and the gate.
+  assert.deepEqual(HABITS.map((h) => h.make({}, { rand: () => 0.5 }).name), ['reload', 'medicine', 'hands', 'speaker', 'fight', 'careful', 'lie', 'lift', 'take', 'chain', 'gate', 'walk']);
 });
 
 test('bot: the idle bot walks past an awake zombie and never fires; the shooter stops and shoots it', () => {
@@ -995,6 +1064,101 @@ test('bot: the shooter does not fire at what it cannot see, and never two steps 
   }
   assert.equal(inView(s.ctx, -19, -100), false);
   assert.equal(fired, 0);
+});
+
+/**
+ * The careful habit alone, with what it asks of a bot answered by the test: one sleeper 20 m up the
+ * road in plain view, a loaded gun in the hand. `crosshair()`: does the mark lie under the sights in
+ * this step; `finger()`: does a round leave when the habit pulls. Steps of 1/60 s.
+ */
+async function carefulAlone(crosshair, finger) {
+  const { createCareful } = await import('../src/campaign/bot/careful.js');
+  const sleeper = (id, z) => ({ id, pos: { x: 0, y: 0, z } });
+  const one = sleeper(1, -20);
+  const pulls = [];
+  const me = {
+    asleep: [{ z: one, d: 20, seen: true }], chapter: { fields: { metresAt: (x, z) => -z } },
+    eye: { x: 0, y: 1.6, z: 0 }, stats: { sniped: 0, gaveUp: 0 }, time: 0,
+    sights() {}, turn() {}, rand: () => 0.5, aimError: (own) => own,
+    onMark: () => crosshair(), pull: (mark) => { const out = finger(); pulls.push([mark.id, out]); return out; },
+  };
+  const ctx = {
+    weapons: { current: { mag: 5, reloading: false } }, player: { pos: { x: 0, y: 0, z: 0 }, yaw: 0, pitch: 0 },
+    zombies: { getHeadPosition: (z, out) => out.set(z.pos.x, 1.6, z.pos.z) },
+  };
+  const habit = createCareful(ctx, me);
+  /** Steps for `seconds`; the steps the habit took (it stood and aimed). */
+  const run = (seconds) => { let took = 0; for (let i = 0; i < Math.round(seconds * 60); i++) if (habit.step(1 / 60)) took += 1; return took; };
+  return { habit, me, one, sleeper, pulls, run };
+}
+
+test('bot: a sleeper aimed at for sleeperPatience seconds with no round fired at it is left for the try, and the way goes on; a round at it begins the count again; a new try forgets; 0 never gives one up', async () => {
+  const B = CONFIG.campaign.bot;
+  assert.equal(B.sleeperPatience, 6);
+  const careful = HABITS.find((h) => h.make.name === 'createCareful');
+  assert.deepEqual(careful.bots, ['shooter', 'thumbs'], 'the mouse player and the phone player have the same habit');
+  // The crosshair never comes to lie on it (a head over a car's roof, for a thumb): 6 s, and no longer.
+  let s = await carefulAlone(() => false, () => true);
+  assert.equal(s.run(5.9), 354, 'it stands and aims for the first 5.9 s');
+  assert.equal(s.me.stats.gaveUp, 0);
+  assert.equal(s.run(0.2), 5, 'and at 6 s it gives the step away');
+  assert.deepEqual([s.me.stats.gaveUp, s.me.stats.sniped, s.pulls.length], [1, 0, 0]);
+  assert.equal(s.run(30), 0, 'that one is left for the rest of the try');
+  assert.equal(s.me.stats.gaveUp, 1, 'and given up once');
+  // Another sleeper is still its to try, for its own 6 s.
+  const two = s.sleeper(2, -22);
+  s.me.asleep = [{ z: s.one, d: 20, seen: true }, { z: two, d: 22, seen: true }];
+  assert.equal(s.run(7), 359);
+  assert.equal(s.me.stats.gaveUp, 2);
+  // A new try: both are tried again.
+  s.habit.reset();
+  assert.equal(s.run(1), 60);
+  // On the mark, but the round does not leave (the thumb is not on the button): no round was fired at it, so it is left as well.
+  s = await carefulAlone(() => true, () => false);
+  assert.equal(s.run(8), 359);
+  assert.ok(s.pulls.length > 0 && s.pulls.every((p) => p[1] === false));
+  assert.deepEqual([s.me.stats.gaveUp, s.me.stats.sniped], [1, 0]);
+  // Rounds leave for it: each begins the count again, and it is never left (a round every 0.6 s for a minute).
+  s = await carefulAlone(() => true, () => true);
+  assert.equal(s.run(60), 3600);
+  assert.ok(s.me.stats.sniped > 50, `${s.me.stats.sniped} rounds`);
+  assert.equal(s.me.stats.gaveUp, 0);
+  // One round after 5 s of aiming, then nothing: 6 s more from that round, not 1.
+  let on = false;
+  s = await carefulAlone(() => on, () => true);
+  assert.equal(s.run(5), 300);
+  on = true;
+  assert.equal(s.run(0.5), 30);
+  assert.equal(s.me.stats.sniped, 1);
+  on = false;
+  assert.equal(s.run(5.5), 330, 'still aiming 5.5 s after the round');
+  const more = s.run(1);
+  assert.ok(more >= 24 && more <= 29, `and given up 6 s after the round, not 6 s after the first look: ${more} steps more`);
+  assert.equal(s.me.stats.gaveUp, 1);
+  // The seconds are those it aimed at that one: time away (a fight) does not count, and what was aimed before does.
+  s = await carefulAlone(() => false, () => true);
+  assert.equal(s.run(4), 240);
+  const list = s.me.asleep;
+  s.me.asleep = [];
+  assert.equal(s.run(20), 0);
+  s.me.asleep = list;
+  assert.equal(s.run(1.9), 114);
+  assert.equal(s.run(0.3), 5);
+  assert.equal(s.me.stats.gaveUp, 1);
+  // With 0 the bot of the prologue: it never gives one up.
+  B.sleeperPatience = 0;
+  try {
+    s = await carefulAlone(() => false, () => true);
+    assert.equal(s.run(120), 7200);
+    assert.equal(s.me.stats.gaveUp, 0);
+  } finally { B.sleeperPatience = 6; }
+  // And with 2.5: after 2.5 s.
+  B.sleeperPatience = 2.5;
+  try {
+    s = await carefulAlone(() => false, () => true);
+    assert.equal(s.run(4), 149);
+    assert.equal(s.me.stats.gaveUp, 1);
+  } finally { B.sleeperPatience = 6; }
 });
 
 test('bot: the shooter stops for a Stander it sees ahead, raises the sights and fires single rounds at its head', () => {

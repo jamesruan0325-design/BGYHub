@@ -4,12 +4,16 @@
 // decision B-9) are worked out as far as today's game lets them be measured; every rate comes
 // with its standard error, so that nobody reads six runs as a law.
 //
-//   node tools/campaign-band.mjs --seeds 1-6 [--pages desktop,touch] [--bot shooter|idle|thumbs]
+//   node tools/campaign-band.mjs --seeds 1-6 [--pages desktop,touch] [--bot shooter|idle|thumbs|newcomer]
 //        [--jobs 2] [--out DIR] [--preset low] [--ratio 1.5] [--max 900] [--render 6] [--json FILE] [--reuse]
-//        [--set campaign.director.tide.runners=0.5,...] [--retries 3]
+//        [--set campaign.director.tide.runners=0.5,...] [--retries 3] [--cpu 1] [--pixels]
 //
 //   --seeds   1-6, or 1,2,5; one run for each on every page
-//   --bot     thumbs plays through the touch controls: with it, --pages must be touch alone
+//   --cpu, --pixels  handed on to every run (tools/campaign-sim.mjs)
+//   --bot     thumbs plays through the touch controls: with it, --pages must be touch alone.
+//             newcomer is the mouse player (shooter) with a second's reaction and 0.08 rad of
+//             aiming error (NEWCOMER below), the instrument the road of four is sized for (owner's
+//             decision I-15): with it, --pages must be desktop alone, and rows 12, 17 and 18 are judged
 //   --jobs    runs at a time (2: the machine has four cores and is shared)
 //   --out     where each run's JSON and text are kept (default: a folder under the system's
 //             temporary directory); --reuse takes a run's JSON from there when it is already there
@@ -29,6 +33,9 @@
 // After the bands the table says what a tide is like (design 1.3, rules 4 and 6: how many of a
 // tide reach the player, how soon, and how it ends) and the variety row of design 8.5 (the start
 // guns, the overlap of the Stander sets, the spread of each tide's start along the way).
+// Beside a squad it also tells how long the player waited for a companion at each door, how long
+// the three were in the line of fire in the gate's hold and outside it, and how many tries after
+// the first began with everybody on their feet (atDoors below; told, not judged).
 //
 // The director's two rules beside the states have rows of their own (firstTides and passed below):
 // no tide in the first steps (no first tide warned before tide.firstAfter, the dwell rule's
@@ -57,7 +64,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { fateCounts, THUMBS_NEED_TOUCH } from './campaign-sim.mjs';
+import { fateCounts, huntedShares, THUMBS_NEED_TOUCH } from './campaign-sim.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 
@@ -65,7 +72,25 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 // table marks what is over).
 // firstAfter: the game's own wait of the first tide (CONFIG.campaign.director.tide.firstAfter; a
 // test holds the two together). unmet: per cent of tides of which nobody came within 3 m.
-export const LIMITS = { drawCalls: 48, triangles: 78000, fieldMeanMs: 0.40, alive: 24, firstAfter: { metres: 45, clock: 40 }, unmet: 20 };
+// hunted: the band every survivor's share of the zombie-seconds of hunting lies in, in per cent
+// (hunted evenly, with four walking).
+// company: per cent of the frames of Quiet with the player walking forward in which a
+// companion's lamp is in the picture and not hidden (company is visible; at least so many).
+// pose: seconds; no companion's figure keeps a pose for less before it changes it (a figure that
+// did would be seen to twitch: the game keeps a pose CONFIG.campaign.squad.figure.hold seconds).
+// rescue: seconds from the player's going down, with a companion on their feet, to the start of
+// a lift: the median and the 90th percentile over all such times of the runs (at most so many);
+// with fewer than minDowns such times the row is not judged, and says so (row 11).
+// friendsKills, humanDown, mateDown are the newcomer's (I-15) and told for any other bot.
+// friendsKills: the companions' share of the kills, in per cent (row 12). humanDown: per cent of
+// the runs in which the player goes down at least once (row 17: the rescue is part of the game).
+// mateDown: per cent of the runs in which a companion goes down at least once (row 18: at least
+// so many, aimed at). stood: per cent of the player's falls with a companion on their feet that end
+// standing (row 19: at least so many).
+// drawCalls, triangles: a drawn frame with no companion in it; a run that tells how many
+// companions each frame drew is held frame by frame against the limit for that many (BUDGET of
+// tools/campaign-sim.mjs: 54 and 87 000 with three).
+export const LIMITS = { drawCalls: 48, triangles: 78000, fieldMeanMs: 0.40, alive: 24, firstAfter: { metres: 45, clock: 40 }, unmet: 20, hunted: [15, 40], company: 60, pose: 0.3, friendsKills: [35, 60], rescue: { median: 6, p90: 12, minDowns: 15 }, humanDown: [30, 60], mateDown: 20, stood: 80, voices: { all: 24, free: 8 } };
 
 /** "1-3,7" -> [1, 2, 3, 7] */
 export function seedList(text) {
@@ -162,6 +187,18 @@ export function passPlaces(res) {
   return where;
 }
 
+/**
+ * The newcomer (owner's decision I-15): the mouse player who notices a thing after a second and aims
+ * with a spread of 0.08 rad. Two switches of the test bots, not numbers of the game.
+ */
+export const NEWCOMER = 'campaign.bot.reaction=1,campaign.bot.aimError=0.08';
+
+/** Whether a run file is a newcomer's: the mouse player with both of those numbers set as NEWCOMER has them. */
+export function isNewcomer(res) {
+  const set = new Map(res.set || []);
+  return res.bot === 'shooter' && NEWCOMER.split(',').every((kv) => { const [k, v] = kv.split('='); return set.get(k) === Number(v); });
+}
+
 /** One run's row of the table, from the JSON of tools/campaign-sim.mjs. */
 export function rowOf(res) {
   const e = res.end || {};
@@ -171,16 +208,39 @@ export function rowOf(res) {
   const gaps = [];
   for (let i = 1; i < d.tides.length; i++) gaps.push(d.tides[i].at - d.tides[i - 1].at);
   return {
-    page: res.page, seed: res.seed, bot: res.bot,
+    page: res.page, seed: res.seed, bot: isNewcomer(res) ? 'newcomer' : res.bot,
     how, done: e.state === 'done', died: e.state === 'failed',
     // The run's time is the chapter's clock (B-18), not the seconds since the run was entered.
     metres: e.metres, zone: e.zone, time: e.clock,
     tides: d.tides.length, gaps, lifts: d.tides.map((t) => t.strainPeak - t.strainBefore),
     mostAlive: road.mostAlive || 0,
     created: res.created.length, inView: res.inView, edgeInView: res.edgeInView,
+    // Beside a squad: zombie-seconds each survivor was hunted, by id (null in a run of one).
+    hunted: res.hunted && Object.keys(res.hunted).length > 1 ? res.hunted : null,
+    // Harm, lifts and medicine among the survivors, over all tries (null in a run of one).
+    care: res.care || null,
+    // At the doors and in the gate's hold, over all tries (null in a run of one, and in a run file from before the tool counted them).
+    doors: res.doors || null,
+    // The companions that walked: what the game and the tool counted of each (without the tracks).
+    mates: (res.squad || []).filter((m) => m.seconds).map(({ track, ...counts }) => counts),
     calls: res.worst && res.worst.calls ? res.worst.calls.calls : null,
     triangles: res.worst && res.worst.triangles ? res.worst.triangles.triangles : null,
+    // A drawn run that says how many companions each frame drew: frames over the limit for that
+    // many, the least a frame had to spare, and the dearest frame for each number drawn.
+    budget: res.budget ? {
+      over: res.budget.over, spare: { calls: res.budget.nearest.calls, triangles: res.budget.nearest.triangles },
+      by: Object.fromEntries(Object.keys(res.budget.by).map((n) => [n, { frames: res.budget.by[n].frames, calls: res.budget.by[n].calls.calls, triangles: res.budget.by[n].triangles.triangles, limit: res.budget.by[n].limit }])),
+    } : null,
+    frameCost: res.frameCost || null, cpu: res.cpu || 1, buildMs: res.start ? res.start.build : null, lookMs: res.start && res.start.look ? res.start.look.ms : null,
+    // Company is visible, and companions put back into the player's picture (null in a run of one).
+    company: res.company || null, placings: res.placings || [],
+    // The kills by their source, and those a companion made of an infected asleep (null in a run file from before they fought).
+    killsBy: res.killsBy || null, squadAsleep: res.squadAsleep || 0,
     fieldMs: res.fields.meanMs, fieldWorstMs: res.fields.maxMs,
+    // A frame's cost on the real clock: all the followings of the fields over the steps of the
+    // run, and the squad's own step (null in a run file from before the tool timed them).
+    fieldFrameMs: res.squadStep && res.squadStep.steps > 0 && Number.isFinite(res.fields.ms) ? res.fields.ms / res.squadStep.steps : null,
+    squadMs: res.squadStep && res.squadStep.steps > 0 ? res.squadStep.meanMs : null, squadWorstMs: res.squadStep ? res.squadStep.maxMs : null,
     stuck: res.stuck.seconds, stuckByGame: road.stuckSeconds || 0,
     errors: res.errors.length,
     calm: (d.shares.quiet || 0) + (d.shares.lull || 0), outside: d.outside,
@@ -210,6 +270,8 @@ export function rowOf(res) {
     attempts: (res.attempts || []).map((a) => ({
       metres: a.metres, zone: a.zone, clock: a.clock, state: a.death ? a.death.state : null, down: a.death && a.death.down ? { zone: a.death.down.zone, metres: a.death.down.metres } : null, from: a.again ? a.again.metres : null,
       passes: known(a.passes), firstTide: a.firstTide || null, breaks: known(a.breaks), held: known(a.held),
+      // How the next try began: at which checkpoint, and the four as they stood there (null: a run of one, or an older run file).
+      start: a.again && a.again.squad ? { at: a.again.reached, you: a.again.you, squad: a.again.squad } : null,
     })),
     // The director's two rules in the run's last try: Dreads that passed, the first tide's
     // warning {clock, metres}, whether the dwell rule broke its wait, whether the try was held to
@@ -217,6 +279,8 @@ export function rowOf(res) {
     passes: known(d.passes), firstTide: d.firstTide || null, breaks: known(d.breaks), held: known(d.held),
     passWhere: passPlaces(res),
     rules: (res.start && res.start.rules) || null,
+    // The numbers of the game that tuning moves, as the run's page ran them (null: a run file from before the harness wrote them).
+    tuning: (res.start && res.start.tuning) || null,
     // Every tide with what became of its own creatures (tideRows of the harness), where each
     // began, and what the run drew at its start.
     tideRows: res.tides || [], tideMetres: d.tides.map((t) => t.metres),
@@ -243,6 +307,38 @@ export function settingsOf(rows) {
   const how = drawn.length > 1 ? 'some drawn, some undrawn' : drawn[0] === null ? '' : drawn[0] ? 'drawn' : 'undrawn';
   const ratios = said.filter((r) => r.ratio !== null).map((r) => r.ratio);
   return `picture preset ${list(said.map((r) => r.preset))}${ratios.length ? `, pixel ratio ${list(ratios)}` : ''}${how ? `, ${how}` : ''}`;
+}
+
+/** One run's tuning numbers as words (rowOf().tuning). */
+function tuningWords(t) {
+  const n = (v) => (v === null || v === undefined ? 'none' : String(v));
+  return `squad.size ${n(t.size)}, squad.damageMul ${n(t.damageMul)}, tide.squad ${t.tide ? `${n(t.tide.base)} + ${n(t.tide.perProgress)}p, pulse ${n(t.tide.pulse)}, runners ${n(t.tide.runners)}, mercy ${n(t.tide.mercy)}` : 'none'}, ` +
+    `gate.squad ${t.gate ? `awake ${t.gate.awake.join(' to ')}, refill ${n(t.gate.refill)}, notice ${n(t.gate.notice)}, runners ${n(t.gate.runners)}` : 'none'}, teammateDamageMul ${n(t.teammateDamageMul)}, lift.blowBack ${n(t.blowBack)}, lift.guard ${n(t.guard)}, ` +
+    `fight.onMate ${n(t.onMate)}, bot.sleeperPatience ${n(t.sleeperPatience)}`;
+}
+
+/**
+ * The numbers of the game that tuning moves, as the pages of a list of runs ran them, for the
+ * table's head: two tables are read side by side only when these lines are the same. Read from
+ * the run files (start.tuning of tools/campaign-sim.mjs), not from the code that prints the table.
+ * @returns {{text: string, sets: {words: string, runs: number}[], untold: number}}
+ *   sets: each different set of numbers with the runs that had it; untold: runs whose file does
+ *   not say (made before the harness wrote them)
+ */
+export function tuningOf(rows) {
+  const sets = [];
+  let untold = 0;
+  for (const r of rows) {
+    if (!r.tuning) { untold += 1; continue; }
+    const words = tuningWords(r.tuning);
+    const had = sets.find((x) => x.words === words);
+    if (had) had.runs += 1; else sets.push({ words, runs: 1 });
+  }
+  let text;
+  if (sets.length === 0) text = 'not told by these run files (made before the harness wrote them)';
+  else if (sets.length === 1 && untold === 0) text = sets[0].words;
+  else text = `MIXED, these runs are not one table: ${sets.map((x) => `[${x.runs} runs: ${x.words}]`).join(' ')}${untold ? ` [${untold} runs: not told]` : ''}`;
+  return { text, sets, untold };
 }
 
 /**
@@ -397,6 +493,354 @@ export function variety(rows) {
 }
 
 /** The rows of design 8.4 that can be measured from a list of runs of one bot. */
+/**
+ * Hunted evenly (with four walking): each survivor's share of the zombie-seconds of hunting.
+ * Over the runs that had a squad and in which somebody was hunted:
+ *   runs      how many those are;  seconds: their zombie-seconds in all
+ *   pooled    {id: per cent of all those zombie-seconds}
+ *   perRun    {id: mean and standard error of the run's own share}
+ *   inside    the rate of runs in which every survivor's share lies within LIMITS.hunted
+ *   even      true when every pooled share lies within it; null without such a run
+ */
+export function huntedEvenly(rows) {
+  const [low, high] = LIMITS.hunted;
+  const mine = rows.filter((r) => r.hunted && huntedShares(r.hunted));
+  const out = { runs: mine.length, seconds: 0, pooled: null, perRun: null, inside: rate(0, 0), even: null };
+  if (!mine.length) return out;
+  const ids = Object.keys(mine[0].hunted);
+  const sum = Object.fromEntries(ids.map((id) => [id, 0]));
+  const shares = Object.fromEntries(ids.map((id) => [id, []]));
+  let inside = 0;
+  for (const r of mine) {
+    const s = huntedShares(r.hunted);
+    let ok = true;
+    for (const id of ids) {
+      sum[id] += r.hunted[id] || 0;
+      shares[id].push(s[id] || 0);
+      if (!(s[id] >= low && s[id] <= high)) ok = false;
+    }
+    if (ok) inside += 1;
+  }
+  out.seconds = ids.reduce((a, id) => a + sum[id], 0);
+  out.pooled = huntedShares(sum);
+  out.perRun = Object.fromEntries(ids.map((id) => [id, mean(shares[id])]));
+  out.inside = rate(inside, mine.length);
+  out.even = ids.every((id) => out.pooled[id] >= low && out.pooled[id] <= high);
+  return out;
+}
+
+/**
+ * The companions' walk (with four walking), over the runs in which companions walked:
+ *   runs        how many those are
+ *   shortened   frames in which a companion shortened the player's step, in all (band 9: 0)
+ *   placed      times a companion was put back, in all; why {far, lost}; perRun: mean and
+ *               standard error a run; inView: placings the tool saw from another survivor's eye (0)
+ *   walled      seconds a companion's middle was in a solid or beyond a shut door, in all (0);
+ *               solid: the tool's own seconds in a solid
+ *   lane        seconds a run in the player's line of fire, summed over the companions: mean and
+ *               standard error (the game's count); laneTool: the same by the tool's own test
+ *   close       seconds a run nearer than squad.keep to the player, summed over the companions;
+ *               crowd: to another companion; nearest: the least metres to the player in any run
+ *   farthest    the most metres of path a companion was from the player in any run
+ *   seconds     {slot, sprint, placed}: per cent of the companions' seconds in each `doing`
+ *   off         mean metres a companion was from its goal
+ *   poses       changes of pose a second, each figure: mean and standard error over the
+ *               companions of every run that tells it (a figure's changes over its seconds);
+ *               briefest: the fewest seconds any figure kept a pose, null when no run tells it
+ *               (LIMITS.pose: no pose is kept for less)
+ *   byId        {id: {shortened, placed, lane, close, farthest}}: the same for each companion
+ */
+export function squadWalk(rows) {
+  const mine = rows.filter((r) => r.mates && r.mates.length);
+  const out = {
+    runs: mine.length, shortened: 0, placed: 0, why: { far: 0, lost: 0 }, perRun: mean([]), inView: 0, walled: 0, solid: 0,
+    lane: mean([]), laneTool: mean([]), close: mean([]), crowd: mean([]), nearest: null, farthest: 0,
+    seconds: { slot: 0, sprint: 0, placed: 0, fight: 0 }, off: mean([]), poses: mean([]), briefest: null, byId: {},
+  };
+  if (!mine.length) return out;
+  const sum = (list, f) => list.reduce((a, m) => a + (f(m) || 0), 0);
+  const all = { slot: 0, sprint: 0, placed: 0, fight: 0 };
+  for (const r of mine) {
+    for (const m of r.mates) {
+      const tool = m.tool || {};
+      out.shortened += m.shortened || 0;
+      out.placed += m.placed || 0;
+      out.why.far += (m.why && m.why.far) || 0;
+      out.why.lost += (m.why && m.why.lost) || 0;
+      out.inView += tool.placedInView || 0;
+      out.walled += m.walled || 0;
+      out.solid += tool.solid || 0;
+      if (m.nearest !== null && m.nearest !== undefined && (out.nearest === null || m.nearest < out.nearest)) out.nearest = m.nearest;
+      if (m.farthest > out.farthest) out.farthest = m.farthest;
+      for (const k of Object.keys(all)) all[k] += m.seconds[k] || 0;
+      const one = out.byId[m.id] || (out.byId[m.id] = { shortened: 0, placed: 0, lane: 0, close: 0, farthest: 0 });
+      one.shortened += m.shortened || 0;
+      one.placed += m.placed || 0;
+      one.lane += m.lane || 0;
+      one.close += m.close || 0;
+      if (m.farthest > one.farthest) one.farthest = m.farthest;
+    }
+  }
+  const total = all.slot + all.sprint + all.placed + all.fight;
+  for (const k of Object.keys(all)) out.seconds[k] = total > 0 ? (all[k] / total) * 100 : 0;
+  out.perRun = mean(mine.map((r) => sum(r.mates, (m) => m.placed)));
+  out.lane = mean(mine.map((r) => sum(r.mates, (m) => m.lane)));
+  out.laneTool = mean(mine.map((r) => sum(r.mates, (m) => m.tool && m.tool.lane)));
+  out.close = mean(mine.map((r) => sum(r.mates, (m) => m.close)));
+  out.crowd = mean(mine.map((r) => sum(r.mates, (m) => m.crowd)));
+  out.off = mean(mine.flatMap((r) => r.mates.map((m) => m.off || 0)));
+  const told = mine.flatMap((r) => r.mates).filter((m) => Number.isFinite(m.poses));
+  out.poses = mean(told.map((m) => { const t = m.seconds.slot + m.seconds.sprint + m.seconds.placed + (m.seconds.fight || 0); return t > 0 ? m.poses / t : 0; }));
+  for (const m of told) if (Number.isFinite(m.briefest) && (out.briefest === null || m.briefest < out.briefest)) out.briefest = m.briefest;
+  return out;
+}
+
+/**
+ * The companions' guns over the runs in which they had them (brief section 6, rows 10 and 12):
+ *   runs, rounds, hits, kills, damage   summed over the companions and the runs
+ *   cone        rounds whose target, or the body they struck, was the player's own, by the
+ *               game's count; coneTool: by the tool's own geometry at every round (row 10: both
+ *               must be 0); ownTool of hitsTool: the tool's hits by the body struck alone (run
+ *               files written before the tool counted so have neither: read as 0 of 0)
+ *   held        rounds held back for a survivor in the line; spared: held back because the first
+ *               infected on the line slept or was the player's own; past: rounds the tool found
+ *               fired past a survivor (must be 0); asleep: rounds at one asleep, and kills by a
+ *               companion of one asleep (must be 0)
+ *   mate, mateTool  rounds at, or striking, an infected inside the player's aim that was at a
+ *               companion (squad.fight.onMate: nobody's own, allowed), by the game's count and by
+ *               the tool's; none of them is in cone, coneTool or ownTool
+ *   share       the companions' kills as per cent of all kills: pooled, and run by run (mean
+ *               and standard error); judged: every run is a newcomer's; ok: the pooled share
+ *               lies within LIMITS.friendsKills (null where it is not judged)
+ *   killsBy     the kills by their source, summed
+ *   seconds     seconds a run the three fought, summed over them: mean and standard error
+ *   byId        for each companion {rounds, hits, kills, damage, seconds}
+ */
+export function squadFight(rows) {
+  const mine = rows.filter((r) => r.mates && r.mates.some((m) => m.guns));
+  const out = {
+    runs: mine.length, rounds: 0, hits: 0, kills: 0, damage: 0, cone: 0, coneTool: 0, ownTool: 0, hitsTool: 0, mate: 0, mateTool: 0, held: 0, spared: 0, past: 0, asleep: 0,
+    share: { pooled: null, perRun: mean([]), judged: false, ok: null }, killsBy: {}, seconds: mean([]), byId: {},
+  };
+  if (!mine.length) return out;
+  let all = 0;
+  let friends = 0;
+  const shares = [];
+  for (const r of mine) {
+    for (const m of r.mates) {
+      const g = m.guns;
+      if (!g) continue;
+      const tool = m.tool || {};
+      out.rounds += g.shots; out.hits += g.hits; out.kills += g.kills; out.damage += g.damage;
+      out.cone += g.cone; out.coneTool += tool.cone || 0; out.held += g.held; out.past += tool.past || 0; out.asleep += tool.asleep || 0;
+      out.ownTool += tool.own || 0; out.hitsTool += tool.hits || 0; out.spared += g.spared || 0;
+      out.mate += g.mate || 0; out.mateTool += tool.mate || 0;
+      const one = out.byId[m.id] || (out.byId[m.id] = { rounds: 0, hits: 0, kills: 0, damage: 0, seconds: 0 });
+      one.rounds += g.shots; one.hits += g.hits; one.kills += g.kills; one.damage += g.damage; one.seconds += m.seconds.fight || 0;
+    }
+    out.asleep += r.squadAsleep || 0;
+    for (const [by, n] of Object.entries(r.killsBy || {})) out.killsBy[by] = (out.killsBy[by] || 0) + n;
+    const mineKills = (r.killsBy && r.killsBy.squad) || 0;
+    all += r.kills || 0;
+    friends += mineKills;
+    if (r.kills > 0) shares.push((mineKills / r.kills) * 100);
+  }
+  out.share.pooled = all > 0 ? (friends / all) * 100 : null;
+  out.share.perRun = mean(shares);
+  out.share.judged = out.share.pooled !== null && mine.every((r) => r.bot === 'newcomer');
+  out.share.ok = out.share.judged ? out.share.pooled >= LIMITS.friendsKills[0] && out.share.pooled <= LIMITS.friendsKills[1] : null;
+  out.seconds = mean(mine.map((r) => r.mates.reduce((a, m) => a + ((m.seconds && m.seconds.fight) || 0), 0)));
+  return out;
+}
+
+/**
+ * "Company is visible" (brief section 6, row 14) over the runs that looked for it: of the frames
+ * of Quiet in which the player walked forward, those with a companion's lamp in the picture and
+ * not hidden.
+ *   runs, frames     the runs with at least one such frame, and their frames together
+ *   seen, ray        per cent of those frames, pooled, by the spawn picks' test and by a free
+ *                    line from the camera; perRun: the same run by run, mean and standard error
+ *   byId             {id: per cent of the frames with that companion's lamp so (the spawn picks' test)}
+ *   lamps            {chest, back}: which lamp the first one found in a frame was
+ *   picture          null, or what the drawn frames of runs made with --pixels showed: {frames,
+ *                    lit, ray (per cent), rayLit, rayDark, hidLit (lamps)}
+ *   placed, inSight  companions put back in these runs, and those of them in the player's
+ *                    picture in the first frame they were drawn at the new place (must be 0)
+ *   ok               the pooled share by the spawn picks' test is at least LIMITS.company
+ */
+export function companyVisible(rows) {
+  const mine = rows.filter((r) => r.company && r.company.frames > 0);
+  const out = { runs: mine.length, frames: 0, seen: null, ray: null, perRun: { seen: mean([]), ray: mean([]) }, byId: {}, lamps: { chest: 0, back: 0 }, picture: null, placed: 0, inSight: 0, ok: true };
+  for (const r of rows) for (const p of r.placings || []) { out.placed += 1; if (p[4]) out.inSight += 1; }
+  if (!mine.length) return out;
+  let seen = 0; let ray = 0;
+  const pic = { frames: 0, lit: 0, ray: 0, rayLit: 0, rayDark: 0, hidLit: 0 };
+  for (const r of mine) {
+    const c = r.company;
+    out.frames += c.frames; seen += c.seen; ray += c.ray;
+    for (const id of Object.keys(c.by)) out.byId[id] = (out.byId[id] || 0) + c.by[id].seen;
+    out.lamps.chest += c.lamps.chest; out.lamps.back += c.lamps.back;
+    if (c.picture) for (const k of Object.keys(pic)) pic[k] += c.picture[k] || 0;
+  }
+  out.seen = (seen / out.frames) * 100;
+  out.ray = (ray / out.frames) * 100;
+  for (const id of Object.keys(out.byId)) out.byId[id] = (out.byId[id] / out.frames) * 100;
+  out.perRun.seen = mean(mine.map((r) => (r.company.seen / r.company.frames) * 100));
+  out.perRun.ray = mean(mine.map((r) => (r.company.ray / r.company.frames) * 100));
+  if (pic.frames > 0) out.picture = { ...pic, lit: (pic.lit / pic.frames) * 100, ray: (pic.ray / pic.frames) * 100, lamps: { rayLit: pic.rayLit, rayDark: pic.rayDark, hidLit: pic.hidLit } };
+  out.ok = out.seen >= LIMITS.company;
+  return out;
+}
+
+/**
+ * The drawn frames of the runs that say how many companions each frame drew, against the limit
+ * for that many: {runs, frames, over {calls, triangles} (frames over their limit), by {n: {frames,
+ * calls, triangles, limit}} (the dearest frame of any run for each number drawn), spare {calls,
+ * triangles} (the least any frame had to spare, with how many were drawn and alive)}.
+ */
+export function drawBudget(rows) {
+  const mine = rows.filter((r) => r.budget);
+  const out = { runs: mine.length, frames: 0, over: { calls: 0, triangles: 0 }, by: {}, spare: { calls: null, triangles: null } };
+  for (const r of mine) {
+    out.over.calls += r.budget.over.calls; out.over.triangles += r.budget.over.triangles;
+    for (const n of Object.keys(r.budget.by)) {
+      const b = r.budget.by[n];
+      const row = out.by[n] || (out.by[n] = { frames: 0, calls: 0, triangles: 0, limit: b.limit });
+      row.frames += b.frames; out.frames += b.frames;
+      if (b.calls > row.calls) row.calls = b.calls;
+      if (b.triangles > row.triangles) row.triangles = b.triangles;
+    }
+    for (const k of ['calls', 'triangles']) {
+      const s = r.budget.spare[k];
+      if (s && (!out.spare[k] || s.spare < out.spare[k].spare)) out.spare[k] = { ...s, page: r.page, seed: r.seed };
+    }
+  }
+  return out;
+}
+
+/**
+ * Harm, lifts and medicine among the survivors, over the runs that had a squad (all tries of
+ * each run):
+ *   mates     for each companion the sums of what its facts said: downs, deaths, back, lifts
+ *             given and taken, boxes given, used, picked up and got, seconds on the ground
+ *   human     times down, with a companion on their feet, lifted by whom, died waiting; lifts
+ *             of the player begun and broken
+ *   standing  the seconds from the player's going down (with a companion on their feet) to
+ *             standing by a lift: n, median, p90, worst; null where no run recorded one (a run
+ *             file made before the harness kept them has none). It has no target of its own: it
+ *             is told beside row 11, whose seconds end where a lift starts
+ *   rescue    the seconds from the player's going down (with a companion on their feet) to the
+ *             start of a lift: n, median, p90; judged: n is at least LIMITS.rescue.minDowns; ok:
+ *             median <= LIMITS.rescue.median and p90 <= LIMITS.rescue.p90, or null where the row
+ *             is not judged (the band's row 11); null with no such wait
+ *   humanDown the runs in which the player went down at least once, as a rate (row 17; whether it
+ *             is judged depends on the bot: bands())
+ *   mateDown  the runs in which a companion went down at least once, as a rate (row 18)
+ *   stoodUp   of the player's falls with a companion on their feet, those that ended standing by
+ *             a lift, as a rate, with ok: at least LIMITS.stood per cent, null with no such fall
+ *             (row 19); the seconds are `standing`
+ *   deaths    row 20: {runs: the runs with a companion's death as a rate, dead, back: companions
+ *             who died, and who stood again at a checkpoint}
+ *   lost      why each failed try was lost: {bar, giveup, allDown, ...}
+ *   brought   times a door had a companion put beside the player
+ */
+export function careAmong(rows) {
+  const mine = rows.filter((r) => r.care);
+  const out = { runs: mine.length, mates: {}, human: { downs: 0, downsWith: 0, lifted: {}, unlifted: 0, lifts: 0, gave: 0, boxesGot: 0, begun: 0, broken: 0, eased: 0 }, rescue: null, standing: null, lost: {}, brought: 0, humanDown: rate(0, 0), mateDown: rate(0, 0), stoodUp: { ...rate(0, 0), ok: null }, deaths: { runs: rate(0, 0), dead: 0, back: 0 } };
+  const waits = [];
+  const stood = [];
+  let kept = true;                // every run's file kept the seconds to standing
+  let fellRuns = 0;
+  let mateRuns = 0;
+  let deathRuns = 0;
+  for (const r of mine) {
+    const c = r.care;
+    for (const id of Object.keys(c.mates)) {
+      const to = out.mates[id] || (out.mates[id] = {});
+      for (const k of Object.keys(c.mates[id])) to[k] = (to[k] || 0) + c.mates[id][k];
+    }
+    const h = c.human;
+    for (const k of ['downs', 'downsWith', 'unlifted', 'lifts', 'gave', 'boxesGot', 'begun', 'broken', 'eased']) out.human[k] += h[k] || 0;
+    if (!h.stood) kept = false;
+    if (h.downs > 0) fellRuns += 1;
+    const ones = Object.values(c.mates);
+    if (ones.some((m) => m.downs > 0)) mateRuns += 1;
+    if (ones.some((m) => m.deaths > 0)) deathRuns += 1;
+    for (const m of ones) { out.deaths.dead += m.deaths || 0; out.deaths.back += m.back || 0; }
+    for (const by of Object.keys(h.lifted)) out.human.lifted[by] = (out.human.lifted[by] || 0) + h.lifted[by];
+    for (const w of h.waits) waits.push(w);
+    for (const w of h.stood || []) stood.push(w);
+    for (const why of c.lost) out.lost[why] = (out.lost[why] || 0) + 1;
+    out.brought += c.brought || 0;
+  }
+  if (waits.length > 0) {
+    const sorted = waits.slice().sort((a, b) => a - b);
+    const p90 = sorted[Math.min(sorted.length - 1, Math.ceil(0.9 * sorted.length) - 1)];
+    const mid = median(sorted);
+    const judged = sorted.length >= LIMITS.rescue.minDowns;
+    out.rescue = { n: sorted.length, median: mid, p90, worst: sorted[sorted.length - 1], judged, ok: judged ? mid <= LIMITS.rescue.median && p90 <= LIMITS.rescue.p90 : null };
+  }
+  out.humanDown = rate(fellRuns, mine.length);
+  out.mateDown = rate(mateRuns, mine.length);
+  out.deaths.runs = rate(deathRuns, mine.length);
+  // Row 19. A run file from before the harness kept the seconds to standing is read by its lifts of the player.
+  const ended = kept ? stood.length : Object.values(out.human.lifted).reduce((a, n) => a + n, 0);
+  const up = rate(Math.min(ended, out.human.downsWith), out.human.downsWith);
+  out.stoodUp = { ...up, ok: up.share === null ? null : up.share >= LIMITS.stood };
+  if (stood.length > 0) {
+    const sorted = stood.slice().sort((a, b) => a - b);
+    out.standing = { n: sorted.length, median: median(sorted), p90: sorted[Math.min(sorted.length - 1, Math.ceil(0.9 * sorted.length) - 1)], worst: sorted[sorted.length - 1] };
+  }
+  return out;
+}
+
+/**
+ * At the doors and in the gate's hold beside a squad, over the runs that tell (all tries of each):
+ *   waits   {door: {n, refused, behind, longest}} for each shutter with a chain and for the gate:
+ *           per run the seconds it refused the player for a companion's sake, and the seconds a
+ *           companion on their feet was still behind, each {median, max}; longest: the longest
+ *           stretch of the latter in any run. n: the runs that came to the door
+ *   brought companions put beside the player at a door
+ *   hold, road {seconds, perMinute}: the seconds of the gate's hold and of the way outside it, and
+ *           the seconds in a minute of them the three were in the player's line of fire
+ *   stands  {id: {seconds, opening, box}}: of the hold's seconds, the per cent each companion was
+ *           in the gate's own place in the wall, and near the control box
+ *   starts  the tries after a run's first: {n, whole: those that began with everybody on their feet}
+ */
+export function atDoors(rows) {
+  const mine = rows.filter((r) => r.doors);
+  const out = { runs: mine.length, waits: {}, brought: 0, hold: { seconds: 0, lane: 0 }, road: { seconds: 0, lane: 0 }, stands: {}, starts: { n: 0, whole: 0 } };
+  const lists = {};
+  for (const r of mine) {
+    const d = r.doors;
+    for (const id of Object.keys(d.waits)) {
+      const to = lists[id] || (lists[id] = { refused: [], behind: [], longest: [] });
+      for (const k of Object.keys(to)) to[k].push(d.waits[id][k]);
+    }
+    out.brought += d.brought.length;
+    for (const part of ['hold', 'road']) for (const k of ['seconds', 'lane']) out[part][k] += d[part][k];
+    for (const id of Object.keys(d.stands)) {
+      const to = out.stands[id] || (out.stands[id] = { seconds: 0, opening: 0, box: 0 });
+      for (const k of Object.keys(to)) to[k] += d.stands[id][k];
+    }
+    for (const a of r.attempts || []) {
+      if (!a.start) continue;
+      out.starts.n += 1;
+      if (Object.values(a.start.squad).every((m) => !m.dead && !m.down)) out.starts.whole += 1;
+    }
+  }
+  for (const id of Object.keys(lists)) {
+    const spread = (values) => ({ median: median(values), max: Math.max(...values) });
+    out.waits[id] = { n: lists[id].refused.length, refused: spread(lists[id].refused), behind: spread(lists[id].behind), longest: Math.max(...lists[id].longest) };
+  }
+  for (const part of ['hold', 'road']) out[part] = { seconds: out[part].seconds, perMinute: out[part].seconds > 0 ? (60 * out[part].lane) / out[part].seconds : null };
+  for (const id of Object.keys(out.stands)) {
+    const s = out.stands[id];
+    out.stands[id] = { seconds: s.seconds, opening: (100 * s.opening) / s.seconds, box: (100 * s.box) / s.seconds };
+  }
+  return out;
+}
+
 export function bands(rows) {
   const out = {};
   const pages = [...new Set(rows.map((r) => r.page))];
@@ -437,6 +881,13 @@ export function bands(rows) {
   const deaths = rows.filter((r) => r.died);
   out.deathsInLull = rate(deaths.filter((r) => r.deathState === 'lull').length, deaths.length);
   out.deathStates = deaths.reduce((a, r) => { a[r.deathState] = (a[r.deathState] || 0) + 1; return a; }, {});
+  out.hunted = huntedEvenly(rows);
+  out.care = careAmong(rows);
+  out.doors = atDoors(rows);
+  out.squad = squadWalk(rows);
+  out.fight = squadFight(rows);
+  out.company = companyVisible(rows);
+  out.draw = drawBudget(rows);
   out.created = rows.reduce((a, r) => a + r.created, 0);
   out.inView = rows.reduce((a, r) => a + r.inView, 0);
   out.edgeInView = rows.reduce((a, r) => a + r.edgeInView, 0);
@@ -462,6 +913,12 @@ export function bands(rows) {
   out.healthLeft = mean(rows.filter((r) => r.done).map((r) => r.health));
   out.downs = mean(rows.map((r) => r.downs));
   out.wentDown = rate(rows.filter((r) => r.downs > 0).length, rows.length);
+  // Rows 17 and 18 are judged by who played: both are the newcomer's (row 12 too: squadFight).
+  const newcomers = rows.length > 0 && rows.every((r) => r.bot === 'newcomer');
+  const hd = out.care.humanDown;
+  out.row17 = { ...hd, judged: newcomers && hd.share !== null, ok: newcomers && hd.share !== null ? hd.share >= LIMITS.humanDown[0] && hd.share <= LIMITS.humanDown[1] : null };
+  const md = out.care.mateDown;
+  out.row18 = { ...md, judged: newcomers && md.share !== null, ok: newcomers && md.share !== null ? md.share >= LIMITS.mateDown : null };
   out.heals = mean(rows.map((r) => r.heals));
   out.tides = tideBands(rows);
   out.variety = variety(rows);
@@ -482,10 +939,11 @@ export function table(rows, bot) {
   const lines = [];
   const set = settingsOf(rows);
   lines.push(`bot ${bot}: ${rows.length} runs${set ? `; ${set} (a seed gives this run with these settings only)` : ''}`);
+  lines.push(`the game's numbers in these runs: ${tuningOf(rows).text}`);
   lines.push('page    seed  ended            at m  zone       clock s  tides  most  made  seen  edge  calls   tris    field ms  stuck s  errors  down  heals  took g/b/a/n  tries  own count');
   for (const r of rows) {
     lines.push(`${r.page.padEnd(7)} ${pad(r.seed, 4)}  ${r.how.padEnd(15)} ${pad(r.metres.toFixed(0), 5)}  ${String(r.zone).padEnd(10)} ${pad(r.time.toFixed(1), 7)} ${pad(r.tides, 6)} ${pad(r.mostAlive, 5)}${over(r.mostAlive, LIMITS.alive)}${pad(r.created, 5)} ${pad(r.inView, 5)} ${pad(r.edgeInView, 5)} ` +
-      `${pad(r.calls, 6)}${over(r.calls, LIMITS.drawCalls)}${pad(r.triangles, 6)}${over(r.triangles, LIMITS.triangles)}  ${pad(r.fieldMs.toFixed(3), 7)}${over(r.fieldMs, LIMITS.fieldMeanMs)} ${pad(r.stuck.toFixed(1), 7)} ${pad(r.errors, 6)} ${pad(r.downs, 5)} ${pad(r.heals, 6)}  ${`${r.took.gun}/${r.took.box}/${r.took.ammo}/${r.took.grenade}`.padEnd(12)} ${pad(r.tries, 5)} ${pad(r.ownRetries === null ? '-' : r.ownRetries, 10)}`);
+      `${pad(r.calls, 6)}${r.budget ? (r.budget.over.calls > 0 ? '!' : ' ') : over(r.calls, LIMITS.drawCalls)}${pad(r.triangles, 6)}${r.budget ? (r.budget.over.triangles > 0 ? '!' : ' ') : over(r.triangles, LIMITS.triangles)}  ${pad(r.fieldMs.toFixed(3), 7)}${over(r.fieldMs, LIMITS.fieldMeanMs)} ${pad(r.stuck.toFixed(1), 7)} ${pad(r.errors, 6)} ${pad(r.downs, 5)} ${pad(r.heals, 6)}  ${`${r.took.gun}/${r.took.box}/${r.took.ammo}/${r.took.grenade}`.padEnd(12)} ${pad(r.tries, 5)} ${pad(r.ownRetries === null ? '-' : r.ownRetries, 10)}`);
   }
   const b = bands(rows);
   lines.push('');
@@ -504,7 +962,91 @@ export function table(rows, bot) {
   lines.push(`  tides that lift strain by 20        ${b.lifts.text}`);
   lines.push(`  Quiet plus Lull, outside holds      ${b.calm.pooled === null ? 'no time outside' : `${b.calm.pooled.toFixed(1)} % of all seconds; run by run ${b.calm.perRun.text} %`}`);
   lines.push(`  deaths in a Lull                    ${b.deathsInLull.text}; deaths by state ${JSON.stringify(b.deathStates)}`);
-  lines.push(`  created in view                     ${b.inView} of ${b.created} by the line to the middle of the body; ${b.edgeInView} with the middle or an edge`);
+  lines.push(`  created in view                     ${b.inView} of ${b.created} by the line to the middle of the body; ${b.edgeInView} with the middle or an edge${b.hunted.runs > 0 ? ' (from the eye of any survivor)' : ''}`);
+  if (b.hunted.runs > 0) {
+    const h = b.hunted;
+    const ids = Object.keys(h.pooled);
+    lines.push(`  hunted evenly (each ${LIMITS.hunted[0]} to ${LIMITS.hunted[1]} %)       ${ids.map((id) => `${id} ${h.pooled[id].toFixed(1)} %`).join(', ')} of ${h.seconds.toFixed(0)} zombie-seconds in ${h.runs} runs${h.even ? '' : ' !'}; ` +
+      `run by run ${ids.map((id) => `${id} ${h.perRun[id].mean.toFixed(1)} ± ${h.perRun[id].se.toFixed(1)}`).join(', ')}; runs with every share inside: ${h.inside.text}`);
+  }
+  if (b.care && b.care.runs > 0) {
+    const c = b.care; const h = c.human; const r = c.rescue;
+    const liftedAll = Object.values(h.lifted).reduce((a, n) => a + n, 0);
+    lines.push(`  rescue (median <= ${LIMITS.rescue.median} s, p90 <= ${LIMITS.rescue.p90} s)   ${r ? `median ${r.median.toFixed(2)} s, p90 ${r.p90.toFixed(2)} s, longest ${r.worst.toFixed(2)} s over ${r.n} times the player went down with a companion on their feet and a lift began${r.judged ? (r.ok ? '' : ' !') : ` (NOT JUDGED: ${r.n} such downs, the row needs ${LIMITS.rescue.minDowns})`}` : `the player never went down with a companion on their feet and a lift begun (NOT JUDGED: 0 such downs, the row needs ${LIMITS.rescue.minDowns})`}; ` +
+      `the player was down ${h.downs} times in ${c.runs} runs (${h.downsWith} with a companion on their feet), lifted ${liftedAll} times${liftedAll ? ` (${Object.keys(h.lifted).map((id) => `${id} ${h.lifted[id]}`).join(', ')})` : ''}, died waiting ${h.unlifted}`);
+    // Row 11 ends where a lift starts. Beside it: how many of those downs ended on their feet by a lift, and after how long.
+    const st = c.standing;
+    const up = c.stoodUp;
+    lines.push(`  lifted to standing (at least ${LIMITS.stood} %)   ${up.share === null ? 'the player never fell with a companion on their feet' : `${up.text} of the player's falls with a companion on their feet ended standing${up.ok ? '' : ' !'}`}${st ? `; on their feet by a lift after median ${st.median.toFixed(2)} s, p90 ${st.p90.toFixed(2)} s, longest ${st.worst.toFixed(2)} s (n ${st.n})` : ''}; lifts of the player begun ${h.begun}, taken back by a blow ${h.eased} times, broken ${h.broken}`);
+    // Rows 17, 18 and 20.
+    const r17 = b.row17; const r18 = b.row18; const dd = c.deaths;
+    lines.push(`  the player goes down (${LIMITS.humanDown[0]} to ${LIMITS.humanDown[1]} % of runs)  ${r17.text}${r17.judged ? (r17.ok ? '' : ' !') : ' (told: the target is the newcomer\'s)'}`);
+    lines.push(`  a companion goes down (${LIMITS.mateDown} % or more)   ${r18.text} of runs${r18.judged ? (r18.ok ? '' : ' ! (under what is aimed at)') : ' (told: the aim is the newcomer\'s)'}`);
+    lines.push(`  a companion dies (told)             runs with a death ${dd.runs.text}; ${dd.dead} died, ${dd.back} stood again at a checkpoint`);
+    lines.push(`  the try was lost because            ${Object.keys(c.lost).length ? Object.keys(c.lost).map((why) => `${({ bar: 'the player was dead (the bar ran out)', giveup: 'the player gave the try up', allDown: 'all were down at once' })[why] || why} ${c.lost[why]}`).join(', ') : 'no try was lost'}`);
+    for (const id of Object.keys(c.mates)) {
+      const m = c.mates[id];
+      lines.push(`  ${`${id}:`.padEnd(36)}down ${m.downs} times (${(m.secondsDown || 0).toFixed(0)} s on the ground), dead ${m.deaths}, back at a checkpoint ${m.back}; lifts given ${m.liftsGiven}, taken ${m.liftsTaken}; boxes given ${m.boxesGiven}, used ${m.boxesUsed}, picked up ${m.boxesTaken}, got from the player ${m.boxesGot}`);
+    }
+    lines.push(`  the player among them               lifted a companion ${h.lifts} times, gave a box ${h.gave} times, was given one ${h.boxesGot} times; a door had a companion put beside the player ${c.brought} times`);
+  }
+  if (b.doors.runs > 0) {
+    const d = b.doors; const each = (part) => (part.perMinute === null ? 'no time' : `${part.perMinute.toFixed(2)} s a minute (of ${part.seconds.toFixed(0)} s)`);
+    lines.push(`  waited at a door for a companion    ${Object.keys(d.waits).map((id) => { const w = d.waits[id]; return `${id}: refused median ${w.refused.median.toFixed(2)} s, most ${w.refused.max.toFixed(2)} s; somebody behind median ${w.behind.median.toFixed(2)} s, longest ${w.longest.toFixed(2)} s (n ${w.n})`; }).join('; ') || 'no door was come to'}; put beside the player ${d.brought}`);
+    lines.push(`  the three in the line of fire       in the gate's hold ${each(d.hold)}, on the way outside it ${each(d.road)}`);
+    if (Object.keys(d.stands).length) lines.push(`  in the gate's hold                  ${Object.keys(d.stands).map((id) => `${id} in the gateway ${d.stands[id].opening.toFixed(1)} %, by the control box ${d.stands[id].box.toFixed(1)} %`).join(', ')} of its seconds`);
+    if (d.starts.n > 0) lines.push(`  tries after the first               ${d.starts.n}, begun with everybody on their feet ${d.starts.whole}${d.starts.whole < d.starts.n ? ' !' : ''}`);
+  }
+  if (b.squad.runs > 0) {
+    const q = b.squad;
+    lines.push(`  never in the way                    ${q.shortened} frames in which a companion shortened the player's step, in ${q.runs} runs${q.shortened > 0 ? ' !' : ''}`);
+    lines.push(`  companions put back                 ${q.placed} in ${q.runs} runs (${q.perRun.text} a run): ${q.why.far} farther than the way allows, ${q.why.lost} with no way; in a survivor's view ${q.inView}${q.inView > 0 ? ' !' : ''}`);
+    lines.push(`  companions in the line of fire      ${q.lane.text} s a run (the tool's own test: ${q.laneTool.text} s), the three together`);
+    lines.push(`  companions in a solid or shut out   ${q.walled.toFixed(2)} s in ${q.runs} runs (the tool, in a solid: ${q.solid.toFixed(2)} s)${q.walled > 0 || q.solid > 0 ? ' !' : ''}`);
+    lines.push(`  companions nearer than they keep    the player ${q.close.text} s a run (the nearest ${q.nearest === null ? 'not told' : `${q.nearest.toFixed(2)} m`}); another companion ${q.crowd.text} s a run`);
+    const timed = rows.filter((r) => r.squadMs !== null && r.squadMs !== undefined && r.mates && r.mates.length);
+    if (timed.length) {
+      const ms = (list) => { const m = mean(list); return `${m.mean.toFixed(4)} ± ${m.se.toFixed(4)} (n ${m.n})`; };
+      lines.push(`  a frame's cost (told, real clock)   the fields ${ms(timed.map((r) => r.fieldFrameMs))} ms, the squad's step ${ms(timed.map((r) => r.squadMs))} ms (the worst step ${Math.max(...timed.map((r) => r.squadWorstMs)).toFixed(2)} ms)`);
+    }
+    lines.push(`  companions' walk                    in their place ${q.seconds.slot.toFixed(1)} %, fighting ${q.seconds.fight.toFixed(1)} %, sprinting ${q.seconds.sprint.toFixed(1)} %, lost ${q.seconds.placed.toFixed(1)} % of their seconds; ${q.off.text} m from their goal; the farthest ${q.farthest.toFixed(1)} m of path from the player`);
+    if (q.poses.n > 0) {
+      const brief = q.briefest !== null && q.briefest < LIMITS.pose;
+      lines.push(`  companions' poses                   ${q.poses.text} changes a second, each figure; the shortest a pose was kept ${q.briefest === null ? 'not told' : `${q.briefest.toFixed(2)} s`} (no pose under ${LIMITS.pose} s)${brief ? ' !' : ''}`);
+    }
+  }
+  if (b.fight.runs > 0) {
+    const f = b.fight;
+    const ids = Object.keys(f.byId);
+    lines.push(`  the crosshair is yours (0)          ${f.cone} rounds of a companion at, or striking, an infected inside the player's aim outside the exceptions, by the game's count; ${f.coneTool} by the tool's own test at every round, of ${f.rounds} rounds in ${f.runs} runs; by the body struck alone ${f.ownTool} of ${f.hitsTool} hits${f.cone > 0 || f.coneTool > 0 || f.ownTool > 0 ? ' !' : ''}; ` +
+      `beside it, allowed: ${f.mate} rounds inside the aim at an infected that was at a companion (nobody's own), by the game's count, ${f.mateTool} by the tool's`);
+    lines.push(`  strength (friends' kills ${LIMITS.friendsKills[0]} to ${LIMITS.friendsKills[1]} %)  ${f.share.pooled === null ? 'no kills' : `${f.share.pooled.toFixed(1)} %`} of all kills${f.share.judged ? (f.share.ok ? '' : ' !') : ' (told: the band is the newcomer\'s)'}; run by run ${f.share.perRun.text} %; kills by source ${JSON.stringify(f.killsBy)}; ` +
+      `${ids.map((id) => `${id} ${f.byId[id].kills} kills, ${f.byId[id].rounds} rounds, ${f.byId[id].hits} hits, ${f.byId[id].damage.toFixed(0)} damage in ${f.byId[id].seconds.toFixed(0)} s of fighting`).join('; ')}`);
+    lines.push(`  companions' fire                    fighting ${f.seconds.text} s a run, the three together; rounds held back for a survivor in the line ${f.held}, for one asleep or the player's own first on the line ${f.spared}; fired past a survivor (the tool) ${f.past}${f.past > 0 ? ' !' : ''}; at one asleep, or one killed asleep ${f.asleep}${f.asleep > 0 ? ' !' : ''}`);
+    lines.push(`  sound (at most ${LIMITS.voices.all} voices, ${LIMITS.voices.free} never theirs)  not read here: a run of this tool has no sound system. Read by npm test (test/campaign-sound.test.js, "the scripted minute with all three companions firing") and by tools/sound-render.mjs (check 5), which play that minute through the sound system and read its own counts`);
+  }
+  const co = b.company;
+  if (co.runs > 0) {
+    lines.push(`  company is visible (at least ${LIMITS.company} %)   ${co.seen.toFixed(1)} % of ${co.frames} frames of Quiet with the player walking forward, in ${co.runs} runs${co.ok ? '' : ' !'} (a lamp in the picture, not hidden by the spawn picks' test); run by run ${co.perRun.seen.text} %; ` +
+      `by a free line from the camera ${co.ray.toFixed(1)} % (run by run ${co.perRun.ray.text} %); ${Object.keys(co.byId).map((id) => `${id} ${co.byId[id].toFixed(1)} %`).join(', ')}; the first lamp found on a chest ${co.lamps.chest}, on a back ${co.lamps.back}`);
+    if (co.picture) {
+      lines.push(`  the same in the picture             of ${co.picture.frames} drawn frames a lamp's own colour was where a lamp should be in ${co.picture.lit.toFixed(1)} % (the free line said ${co.picture.ray.toFixed(1)} %); ` +
+        `lamps called free and shown ${co.picture.lamps.rayLit}, called free and not shown ${co.picture.lamps.rayDark}, called hidden and shown ${co.picture.lamps.hidLit}`);
+    }
+  }
+  if (co.placed > 0) lines.push(`  put back into the player's picture  ${co.inSight} of ${co.placed} placings${co.inSight > 0 ? ' !' : ''} (the figure in the first frame it is drawn at its new place)`);
+  if (b.draw.runs > 0 && b.draw.frames > 0) {
+    const dr = b.draw;
+    lines.push(`  a drawn frame, by companions drawn  ${Object.keys(dr.by).sort().map((n) => `${n}: most ${dr.by[n].calls} draw calls of ${dr.by[n].limit.calls}, ${dr.by[n].triangles} triangles of ${dr.by[n].limit.triangles} (${dr.by[n].frames} frames)`).join('; ')}; ` +
+      `frames over their limit: ${dr.over.calls} by draw calls, ${dr.over.triangles} by triangles${dr.over.calls + dr.over.triangles > 0 ? ' !' : ''}; ` +
+      `the least to spare ${dr.spare.calls.spare} draw calls (${dr.spare.calls.page} seed ${dr.spare.calls.seed}, ${dr.spare.calls.mates} drawn, ${dr.spare.calls.alive} alive, ${dr.spare.calls.zone}), ${dr.spare.triangles.spare} triangles (${dr.spare.triangles.page} seed ${dr.spare.triangles.seed}, ${dr.spare.triangles.mates} drawn, ${dr.spare.triangles.alive} alive)`);
+    const costs = rows.filter((r) => r.frameCost);
+    if (costs.length) {
+      const m = (f) => { const v = mean(costs.map(f)); return `${v.mean.toFixed(2)} ± ${v.se.toFixed(2)}`; };
+      lines.push(`  the frame's script (told, cpu x${[...new Set(costs.map((r) => r.cpu))].join(', x')})   median ${m((r) => r.frameCost.median)} ms, 95th percentile ${m((r) => r.frameCost.p95)} ms, run by run (n ${costs.length}); the chapter's build ${m((r) => r.buildMs)} ms` +
+        `${costs.some((r) => r.lookMs !== null) ? `, the figures ${m((r) => r.lookMs || 0)} ms` : ''}`);
+    }
+  }
   lines.push(`  page errors                         ${b.errors}`);
   const ft = b.firstTide; const fg = b.firstTideGame;
   if (ft.tries > 0) {
@@ -566,12 +1108,16 @@ function runOne(job, options) {
     // A run with retries is another run than the one without: it has a file of its own.
     const file = path.join(options.out, `${options.bot}-${job.page}-s${job.seed}${options.retries > 0 ? `-r${options.retries}` : ''}.json`);
     if (options.reuse && fs.existsSync(file)) { resolve({ ...job, file, code: 0, reused: true }); return; }
-    const args = [path.join(here, 'campaign-sim.mjs'), '--seed', String(job.seed), '--page', job.page, '--bot', options.bot,
+    const newcomer = options.bot === 'newcomer';
+    const set = [options.set, newcomer ? NEWCOMER : ''].filter(Boolean).join(',');
+    const args = [path.join(here, 'campaign-sim.mjs'), '--seed', String(job.seed), '--page', job.page, '--bot', newcomer ? 'shooter' : options.bot,
       '--preset', options.preset, '--ratio', String(options.ratio), '--max', String(options.max), '--out', file];
     if (options.root) args.push('--root', options.root);
     if (options.render !== undefined) args.push('--render', String(options.render));
-    if (options.set) args.push('--set', options.set);
+    if (set) args.push('--set', set);
     if (options.retries > 0) args.push('--retries', String(options.retries));
+    if (options.cpu > 1) args.push('--cpu', String(options.cpu));
+    if (options.pixels) args.push('--pixels');
     const child = spawn(process.execPath, args, { stdio: ['ignore', 'pipe', 'pipe'] });
     let text = '';
     child.stdout.on('data', (d) => { text += d; });
@@ -591,9 +1137,14 @@ if (invoked) {
     jobs: Math.max(1, Number(arg('jobs', 2))), preset: arg('preset', 'low'), ratio: Number(arg('ratio', 1.5)), max: Number(arg('max', 900)),
     out: arg('out', fs.mkdtempSync(path.join(os.tmpdir(), 'campaign-band-'))), root: arg('root', undefined), reuse: process.argv.includes('--reuse'),
     set: arg('set', ''), render: arg('render', undefined), retries: Math.max(0, Math.floor(Number(arg('retries', 0)) || 0)),
+    cpu: Number(arg('cpu', 1)) || 1, pixels: process.argv.includes('--pixels'),
   };
   if (options.bot === 'thumbs' && options.pages.some((page) => page !== 'touch')) {
     console.error(`${THUMBS_NEED_TOUCH} Ask for --pages touch.`);
+    process.exit(2);
+  }
+  if (options.bot === 'newcomer' && options.pages.some((page) => page !== 'desktop')) {
+    console.error('The newcomer plays with keys and mouse. Ask for --pages desktop.');
     process.exit(2);
   }
   fs.mkdirSync(options.out, { recursive: true });

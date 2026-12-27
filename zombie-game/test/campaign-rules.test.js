@@ -30,6 +30,20 @@ const { ITEM_MODELS, modelTriangles } = await import('../src/campaign/items.js')
 const STEP = 1 / 60;
 const R = CONFIG.campaign.rules;
 const D = CONFIG.campaign.director;
+// This file is the rules of a survivor alone: every run in it is a run of one (the squad's size
+// is read when a run is entered). The rules among four are test/campaign-squadlife.test.js.
+CONFIG.campaign.squad.size = 1;
+
+/**
+ * A scene of one survivor: runs `scene` with the squad's size at 1 (it is read when a run is
+ * entered), whatever the game ships, and puts the number back.
+ */
+function alone(scene) {
+  const S = CONFIG.campaign.squad;
+  const size = S.size;
+  S.size = 1;
+  try { return scene(); } finally { S.size = size; }
+}
 const W = CONFIG.weapons;
 const KEY = 'zombie-night:campaign';
 const BEST = '{"score":4936,"wave":7}';
@@ -712,7 +726,7 @@ test('checkpoint: a start beyond the chapter\'s start gives the stored health an
   assert.deepEqual([g.player.health, g.player.pos.z], [100, 13]);
 });
 
-test('checkpoint: failing after the market counts a retry; the retry begins at the market with what was carried there', () => {
+test('checkpoint: failing after the market counts a retry; the retry begins at the market with what was carried there', () => alone(() => {
   const storage = storageStandIn({ 'zombie-night:best': BEST });
   const { s } = playedToMarket(storage);
   const market = s.campaign.chapter.level.checkpoints.find((cp) => cp.id === 'market');
@@ -763,7 +777,7 @@ test('checkpoint: failing after the market counts a retry; the retry begins at t
   assert.deepEqual(stored(storage).checkpoint.tally, { downs: 0, retries: 0, downsAll: 0 }, 'a chapter begun anew counts from nothing');
   assert.deepEqual([...storage.touched].sort(), [KEY]);
   assert.equal(storage.data.get('zombie-night:best'), BEST);
-});
+}));
 
 test('checkpoint: a run given up for its checkpoint (resume with retry) counts a retry, as a failed one does; a plain resume counts none', () => {
   const storage = storageStandIn({ 'zombie-night:best': BEST });
@@ -807,7 +821,7 @@ test('checkpoint: a start without resume begins the chapter and replaces what is
   assert.deepEqual([stored(storage).checkpoint.id, stored(storage).checkpoint.time], ['start', 0]);
 });
 
-test('checkpoint: one that this build cannot place, or that storage will not keep, is no checkpoint', () => {
+test('checkpoint: one that this build cannot place, or that storage will not keep, is no checkpoint, and the title offers none', () => {
   // Another chapter's, an unknown place, draws of another level: the run begins at the beginning.
   const storage = storageStandIn();
   const { s } = playedToMarket(storage);
@@ -818,13 +832,16 @@ test('checkpoint: one that this build cannot place, or that storage will not kee
   const damage = {
     'another chapter': (save) => { save.checkpoint.chapter = 'c9'; },
     'a place the level does not have': (save) => { save.checkpoint.id = 'bridge'; },
-    'draws of another level': (save) => { save.checkpoint.draws.standers.pop(); },
+    'draws of another level: a sleeper less': (save) => { save.checkpoint.draws.standers.pop(); },
+    'draws of another level: a thing less': (save) => { save.checkpoint.draws.items.pop(); },
+    'draws of another level: no gun': (save) => { save.checkpoint.draws.guns = []; },
     'not this game\'s form': (save) => { save.checkpoint.weapons = 'all of them'; },
   };
   for (const [name, change] of Object.entries(damage)) {
     const save = JSON.parse(good);
     change(save);
     const t = stage({ storage: storageStandIn({ [KEY]: JSON.stringify(save) }) });
+    assert.equal(t.campaign.stored(), null, `${name}: "continue" would begin at the beginning, so it is not offered`);
     t.start({ resume: true });
     assert.deepEqual([t.player.pos.x, t.player.pos.z, t.campaign.snapshot().time], [0, 13, 0], name);
     assert.equal(t.part('checkpoint').resume, null, name);
@@ -1099,7 +1116,7 @@ function playedToGate(storage, seed = 2) {
   return { s, level, market, box, beyond: level.checkpoints.find((cp) => cp.id === 'beyond') };
 }
 
-test('checkpoint: north of the gate is written when the player has passed the gate\'s line, in the hold from step 2 on and not before; stored() names it; the save stays under 4 kB', () => {
+test('checkpoint: north of the gate is written when the player has passed the gate\'s line, in the hold from step 2 on and not before; stored() names it; the save stays under 4 kB', () => alone(() => {
   const storage = storageStandIn({ 'zombie-night:best': BEST });
   const { s, level, box, beyond } = playedToGate(storage);
   const gate = s.part('gate');
@@ -1145,9 +1162,9 @@ test('checkpoint: north of the gate is written when the player has passed the ga
   assert.ok(JSON.stringify(save).length < 4096, `${JSON.stringify(save).length} bytes`);
   assert.ok(storage.data.get(KEY).length < 4096, `${storage.data.get(KEY).length} bytes as written`);
   assert.deepEqual([...storage.touched].sort(), [KEY]);
-});
+}));
 
-test('checkpoint: a run that starts north of the gate has what was carried there and finds the gate\'s event over: the leaves open, no hold, no notice; one that fails beyond the gate starts there', () => {
+test('checkpoint: a run that starts north of the gate has what was carried there and finds the gate\'s event over: the leaves open, no hold, no notice; one that fails beyond the gate starts there', () => alone(() => {
   const storage = storageStandIn();
   const { s, level, box, beyond } = playedToGate(storage);
   s.run(2 * GATE.stepTime + GATE.slide + 0.5);
@@ -1211,9 +1228,9 @@ test('checkpoint: a run that starts north of the gate has what was carried there
   assert.deepEqual([t.player.pos.x, t.player.pos.z, t.player.health, t.player.downed], [beyond.spawn[0].x, beyond.spawn[0].z, 60, false]);
   assert.deepEqual([t.campaign.snapshot().gate.state, t.campaign.snapshot().doors.steps.gate, t.part('checkpoint').retries], ['over', GATE.steps, 1]);
   assert.equal(level.checkpoints.length, 3);
-});
+}));
 
-test('checkpoint: north of the gate is written after the hold too, and never by a body that did not come through the gate; a start at the market finds the gate as a fresh run does', () => {
+test('checkpoint: north of the gate is written after the hold too, and never by a body that did not come through the gate; a start at the market finds the gate as a fresh run does', () => alone(() => {
   // The gate never started: whoever stands north of it did not come through it.
   const idle = storageStandIn();
   const a = playedToMarket(idle).s;
@@ -1251,7 +1268,7 @@ test('checkpoint: north of the gate is written after the hold too, and never by 
   t.put(box.x, box.z + 1);
   t.run(0.3);
   assert.equal(t.campaign.snapshot().use.id, 'gate', 'the control box waits to be used');
-});
+}));
 
 test('items: a found gun is in the hand at once and says so, and the reload it interrupts is dropped; a player on the ground keeps the pistol', () => {
   const s = stage();
@@ -1315,7 +1332,7 @@ function standsWell(s, z) {
   return s.ctx.nav.isWalkable(z.pos.x, z.pos.z);
 }
 
-test('standing up clears a space: five infected around a downed player are moved 2.5 m straight away and do not strike for 1.5 s; the event says how many and how long', () => {
+test('standing up clears a space: five infected around a downed player are moved 2.5 m straight away and do not strike for 1.5 s; the event says how many and how long', () => alone(() => {
   assert.deepEqual(R.stand, { shove: 3, push: 2.5, calm: 1.5, grace: 1.5, glide: 0.2 });
   const s = stage();
   s.start();
@@ -1377,9 +1394,9 @@ test('standing up clears a space: five infected around a downed player are moved
   // They are still infected: after the calm they come and strike again.
   s.run(4);
   assert.ok(s.player.health < health || s.player.downed, 'after the calm they strike again');
-});
+}));
 
-test('standing up: an infected against a wall stops at the wall, and one with a wall behind the player\'s back is not pushed through anything; nobody ends inside a solid or off the ground', () => {
+test('standing up: an infected against a wall stops at the wall, and one with a wall behind the player\'s back is not pushed through anything; nobody ends inside a solid or off the ground', () => alone(() => {
   const s = stage();
   s.start();
   // In the shop, 1.9 m from its east wall (x 6.5): one infected between the player and the wall, one on the open side.
@@ -1449,9 +1466,9 @@ test('standing up: an infected against a wall stops at the wall, and one with a 
     });
     if (i < Math.round(R.stand.glide / STEP)) onGround = ring.map((z) => c.ctx.nav.isWalkable(z.pos.x, z.pos.z));
   }
-});
+}));
 
-test('standing up: the push takes what is awake within 3 m and nothing else: one 2.5 m off is moved and one 3.5 m off is not, a sleeper at arm\'s length stays where it sleeps, and a solid stops a body by itself', () => {
+test('standing up: the push takes what is awake within 3 m and nothing else: one 2.5 m off is moved and one 3.5 m off is not, a sleeper at arm\'s length stays where it sleeps, and a solid stops a body by itself', () => alone(() => {
   const s = stage();
   s.start();
   s.put(0, -22);
@@ -1512,7 +1529,7 @@ test('standing up: the push takes what is awake within 3 m and nothing else: one
   }
   assert.ok(most <= 6.5 - walled.radius + 1e-6, `the push put it inside the wall: x ${most} (radius ${walled.radius})`);
   assert.ok(walled.pos.x > from && walled.pos.x - from < R.stand.push - 1, `it went toward the wall and stopped at it: ${walled.pos.x - from} m`);
-});
+}));
 
 test('standing up: the grace ends on time: a blow 0.1 s before its end does nothing, one 0.1 s after it harms; a start gives no grace', () => {
   const s = stage();
@@ -1733,15 +1750,14 @@ test('down: giving up is offered only with no box carried, none in reach and nob
     assert.deepEqual(s.campaign.snapshot().survivor.reach.giveUp, { offered: false, ring: 0 }, 'a standing mate');
     s.run(1, { use: true });
     assert.equal(s.campaign.snapshot().survivor.reach.giveUp.ring, 0);
-    mate.down = true;
-    s.run(STEP);
-    assert.equal(s.campaign.snapshot().survivor.reach.giveUp.offered, true, 'the mate is down too');
-    mate.down = false;
-    s.run(STEP);
-    assert.equal(s.campaign.snapshot().survivor.reach.giveUp.offered, false);
+    // (A mate who is on the ground too is everybody on the ground at once: that try is lost
+    // there and then, H-4, and nothing is offered. test/campaign-squadlife.test.js has it.)
     mate.dead = true;
     s.run(STEP);
     assert.equal(s.campaign.snapshot().survivor.reach.giveUp.offered, true, 'the mate is dead');
+    mate.dead = false;
+    s.run(STEP);
+    assert.equal(s.campaign.snapshot().survivor.reach.giveUp.offered, false);
   } finally {
     records.length = 1;
     s.input.state.use = false;
@@ -1793,7 +1809,7 @@ test('down: giving up is offered only with no box carried, none in reach and nob
 
 // ---- the result across retries --------------------------------------------------------------------------
 
-test('result: the times down of every try are kept across retries and carried by a checkpoint; a failed run says where the next try starts; begun anew or finished, the count is cleared', () => {
+test('result: the times down of every try are kept across retries and carried by a checkpoint; a failed run says where the next try starts; begun anew or finished, the count is cleared', () => alone(() => {
   const storage = storageStandIn();
   const { s } = playedToMarket(storage);
   const market = s.campaign.chapter.level.checkpoints.find((cp) => cp.id === 'market');
@@ -1870,7 +1886,7 @@ test('result: the times down of every try are kept across retries and carried by
   slow.campaign.finish();
   assert.ok(slow.ended[0].time > fresh.ended[0].time);
   assert.deepEqual(slow.campaign.record('c1'), { done: true, best: fresh.ended[0].time });
-});
+}));
 
 // ---- a save of the preview ---------------------------------------------------------------------------------
 
@@ -1923,7 +1939,7 @@ test('a save of the preview loads: the title is offered Continue at the market, 
   assert.equal(storage.data.get('zombie-night:best'), BEST);
 });
 
-test('a save of the preview loads: one at the chapter\'s start, with the chapter finished before, starts there with full health and keeps what was finished, the best time read from the time it kept', () => {
+test('a save of the preview loads: one at the chapter\'s start, with the chapter finished before, starts there with full health and keeps what was finished, the best time read from the time it kept', () => alone(() => {
   const was = JSON.parse(PREVIEW.start);
   assert.deepEqual([was.v, was.checkpoint.id, was.checkpoint.tally, Object.keys(was.chapters.c1)], [1, 'start', { downs: 0, retries: 0 }, ['done', 'lamps', 'time']]);
   const storage = storageStandIn({ [KEY]: PREVIEW.start });
@@ -1956,7 +1972,7 @@ test('a save of the preview loads: one at the chapter\'s start, with the chapter
   u.campaign.finish();
   assert.ok(u.ended[0].time > was.chapters.c1.time, `${u.ended[0].time} s`);
   assert.deepEqual(stored(again).chapters.c1, { done: true, lamps: 1, time: was.chapters.c1.time, best: was.chapters.c1.time });
-});
+}));
 
 // ---- loaded guns at a start from a checkpoint (owner's decision E-4) ---------------------------------------
 

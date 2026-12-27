@@ -47,12 +47,21 @@
 // corner parts, nor on the objective, nor on a control of the touch layer; and at the end of the play screen
 // the run's own gate is started and the bracket that is drawn is held against the square the gate part takes
 // a shot in (src/campaign/events.js `square`), with rays half a pixel inside and outside its edges.
+// The companions of a run of four (the states named squad*): every state has three plates, which are
+// parts; a companion who is down has an arc turned to them, a mark that is measured as the circle it
+// turns in (its ink ends at TROUBLE_REACH of the tide's ring: src/hud.js) against the thumbs'
+// rectangles and controls, the corner parts, the objective and the plates. A squad state says how many
+// plates and arcs it shows, and a state with the companions' lines how many rows the notice lane
+// holds (three; on an upright touch page two): another number is a fault. The result has two forms
+// more: a run of four with its lamps, and a run of one without.
 // On a touch page every state is measured with every button the layer can show at once: the two
 // held buttons of a campaign run (用 / USE and 药 / MED, the input layer's own holdButtons) and
 // the scope button (a gun with a scope in hand). A part that meets one of them is a crossing.
 import fs from 'node:fs';
 import path from 'node:path';
 import { openGame, realErrors, screenshot } from './lib/browser.mjs';
+import { stringTables } from '../src/i18n.js';
+import { TROUBLE_REACH } from '../src/hud.js';
 
 /** The sizes of design 8.6, each with the page a screen of that size normally is. */
 export const SIZES = [
@@ -111,6 +120,15 @@ const LONG_RESULT = () => {
   G.campaign.finish();
   G.ctx.hud.showScreen('chapterend', { chapter: 'c1', done: true, failed: false, time: 5999, downs: 2, downsAll: 12, retries: 12 });
 };
+// ... and of a run with companions (the page's own, CONFIG.campaign.squad.size): a lamp for each of the four,
+// one of them dark, and four figures of metres. `alone`: the same result of a run of one, which has neither.
+const SQUAD_RESULT = (alone) => {
+  const G = window.__game;
+  const size = G.ctx.config.campaign.squad.size;
+  if (alone) { G.ctx.events.emit('ui:quit', {}); G.ctx.config.campaign.squad.size = 1; G.start({ game: 'campaign' }); G.ctx.config.campaign.squad.size = size; }
+  G.campaign.finish();
+  G.ctx.hud.showScreen('chapterend', { chapter: 'c1', done: true, failed: false, time: 5999, downs: 2, downsAll: 12, retries: 12, metres: 1318, arrived: ['you', 'zhou', 'shitou'] });
+};
 // A chapter that was finished, with nothing stored past its start: the title's third form, under the longest time.
 const FINISHED = () => {
   window.localStorage.setItem('zombie-night:campaign', JSON.stringify({ v: 1, chapters: { c1: { done: true, lamps: 0, time: 5999, best: 5999 } }, checkpoint: null, taught: [] }));
@@ -167,6 +185,8 @@ export const SCREENS = {
       { name: 'failed-from', steps: [[AT_MARKET], [FAILED_AT, true]] },
       { name: 'failed-from-start', steps: [[ROAD], [FAILED_AT, false]] },
       { name: 'done', steps: [[ROAD], [LONG_RESULT]] },
+      { name: 'done-four', steps: [[ROAD], [SQUAD_RESULT, false]], lamps: 4 },
+      { name: 'done-alone', steps: [[ROAD], [SQUAD_RESULT, true]], lamps: 0 },
     ],
   },
 };
@@ -198,6 +218,23 @@ const GEAR = { id: 'gear', key: 'campaign.goal.gear', args: {}, place: PLACE, me
 const GATE_IDLE = { id: 'gate', state: 'idle', hold: false, step: 0, steps: 4, speaker: { alive: true, health: 1 } };
 const GATE_HELD = { id: 'gate', state: 'running', hold: true, step: 2, steps: 4, speaker: { alive: true, health: 1 } };
 const CHECKPOINT = { id: 'market', zh: '农贸市场北门', en: 'Market north door', time: 200, stored: true };
+
+// The companions of a run of four, as campaign.snapshot().squad has them (brief 9.3), each `dx`, `dz` metres
+// from where the state stands the player. Every state has three who are well unless it says otherwise: their
+// plates are measured against everything a run can put up.
+const MATE = (id, dx, dz, more = {}) => ({ id, dx, dz, yaw: 0, health: 100, down: false, dead: false, downs: 0, bar: 0, barMax: 30, boxes: 0, slot: 0, doing: 'follow', coming: null, ...more });
+const SQUAD = [MATE('zhou', -1.8, 1.4), MATE('hui', 1.6, 1.8), MATE('shitou', 0.3, 2.9)];
+const ON_GROUND = { down: true, health: 1, bar: 23.4, downs: 1 };
+const MATE_USE = { id: 'mate:zhou', kind: 'mate', who: 'zhou', verb: 'lift', time: 3, still: false, blocked: null, refused: null, by: 'key', progress: 0.5, speed: 0 };
+// The longest of the companions' lines in each language, three of them (what the notice lane holds at the most),
+// with the longest name where a line names a companion.
+const LONG_LINES = {};
+const TABLES = stringTables();
+for (const lang of Object.keys(TABLES)) {
+  const table = TABLES[lang];
+  LONG_LINES[lang] = Object.keys(table).filter((key) => key.startsWith('campaign.squad.line.')).sort((a, b) => table[b].length - table[a].length || (a < b ? -1 : 1)).slice(0, 3);
+}
+const SAY = (i, who, about = null) => ['campaign:squad:say', { who, line: i, about }];
 
 export const PLAY_STATES = [
   { name: 'road', stage: { guide: GO }, tip: true },
@@ -280,19 +317,85 @@ export const PLAY_STATES = [
     events: [['campaign:take', { id: 'a', kind: 'grenade' }], ['campaign:take', { id: 'b', kind: 'ammo' }], ['campaign:full', { id: 'c', kind: 'box' }]] },
   { name: 'things-box', stage: { guide: END },
     events: [['campaign:take', { id: 'a', kind: 'box' }], ['weapon:unlock', { weaponId: 'sniper' }], ['campaign:take', { id: 'b', kind: 'gun', gun: 'sniper' }]] },
+  // ---- the companions (design 4.6, brief 9.3) ----
+  // A run of one: no plate, no arc (the tool says so if there is one).
+  { name: 'alone', stage: { guide: GO, squad: [] }, plates: 0 },
+  // Three on their feet: one hurt, one with a medicine box; the objective at its longest beside them.
+  { name: 'squad', stage: { guide: HOLD, gate: GATE_HELD, squad: [MATE('zhou', -1.8, 1.4), MATE('hui', 1.6, 1.8, { health: 34 }), MATE('shitou', 0.3, 2.9, { boxes: 1 })] }, at: 'gate', tip: true, plates: 3, arcs: 0 },
+  // One on the ground, with the seconds left and an arc turned to them; another on the way to them.
+  { name: 'squad-down', stage: { guide: GO, squad: [MATE('zhou', -9, -6, ON_GROUND), MATE('hui', -3, -2, { coming: 'zhou', doing: 'lift' }), MATE('shitou', 0.3, 2.9, { boxes: 1 })] }, plates: 3, arcs: 1,
+    events: [['campaign:squad:down', { who: 'zhou', count: 1, bar: 30, x: 0, z: 0 }]] },
+  // All three on the ground, on three sides, with a tide from the same side as one of them, the gate's hold and its
+  // notices, and a prompt: the most the ring round the crosshair carries.
+  { name: 'squad-down-all', stage: { guide: HOLD, gate: GATE_HELD, use: SHUTTER,
+    squad: [MATE('zhou', -9, 2, { ...ON_GROUND, bar: 9.2 }), MATE('hui', 8, 3, { ...ON_GROUND, bar: 3 }), MATE('shitou', 0.5, 12, ON_GROUND)] }, at: 'gate', plates: 3, arcs: 3,
+    events: [['campaign:tide', { index: 2, side: 'behind', seconds: 6 }], ['campaign:notice', { id: 'gate', n: 2, runners: 3, elapsed: 20 }]] },
+  // ... and seen from four ways round, so that the arcs stand in every quarter of the ring.
+  ...[0.8, 2.4, -2.4, -0.8].map((yaw, i) => ({ name: `squad-down-turn${i + 1}`, stage: { guide: GO, squad: [MATE('zhou', -9, -6, ON_GROUND), MATE('hui', 7, -7, { ...ON_GROUND, bar: 3 }), MATE('shitou', 0.3, 2.9)] }, yaw, plates: 3, arcs: 2, tip: i % 2 === 0 })),
+  // The player on the ground: who is on the way and from how far; nobody who can come, with the way out of the
+  // try; and a companion's hand on the player, the ring with their name.
+  { name: 'squad-you-down', stage: { guide: GO, survivor: { ...DOWN, boxes: 0 }, squad: SQUAD }, plates: 3,
+    events: [['campaign:squad:coming', { who: 'hui', whom: 'you', metres: 6 }]], coach: true },
+  { name: 'squad-you-far', stage: { guide: HOLD, gate: GATE_HELD, survivor: { ...DOWN, boxes: 0, reach: REACH_BOX }, squad: [MATE('zhou', -9, -6), MATE('hui', 7, -7, ON_GROUND), MATE('shitou', 0.3, 2.9, { dead: true, health: 0 })] }, at: 'gate', plates: 3, arcs: 1,
+    events: [['campaign:squad:coming', { who: 'zhou', whom: 'you', metres: 28.4 }], ['campaign:downhit', { cost: 2, bar: 14 }]], coach: true },
+  { name: 'squad-you-nobody', stage: { guide: GO, survivor: { ...DOWN, boxes: 0, bar: 3.2, reach: REACH_NONE }, squad: [MATE('zhou', -9, -6, ON_GROUND), MATE('hui', 7, -7, ON_GROUND), MATE('shitou', 0.3, 2.9, { dead: true, health: 0 })] }, plates: 3, arcs: 2, tip: true },
+  { name: 'squad-you-lift', stage: { guide: GO, survivor: { ...DOWN, boxes: 0 }, squad: SQUAD, lift: 0.6 }, plates: 3,
+    events: [['campaign:squad:coming', { who: 'zhou', whom: 'you', metres: 2 }], ['campaign:squad:lift', { phase: 'start', by: 'zhou', whom: 'you', seconds: 3 }]] },
+  // One dead: their plate dark and struck through, and no arc for them.
+  { name: 'squad-dead', stage: { guide: GO, squad: [MATE('zhou', -1.8, 1.4), MATE('hui', 1.6, 1.8, { dead: true, health: 0, boxes: 1 }), MATE('shitou', 0.3, 2.9, { health: 20 })] }, plates: 3, arcs: 0,
+    events: [['campaign:squad:dead', { who: 'hui', x: 0, z: 0 }]] },
+  // The prompt on a companion, with its ring: to lift the one with the longest name, and to give them medicine.
+  { name: 'squad-lift', stage: { guide: GO, use: MATE_USE, squad: [MATE('zhou', -0.6, -1, ON_GROUND), MATE('hui', 1.6, 1.8), MATE('shitou', 0.3, 2.9)] }, plates: 3, arcs: 0,
+    events: [['campaign:use', { id: 'mate:zhou', kind: 'mate', who: 'zhou', verb: 'lift' }]] },
+  { name: 'squad-give', stage: { guide: HOLD, gate: GATE_HELD, use: { ...MATE_USE, verb: 'give', time: 0, progress: 0 }, squad: [MATE('zhou', -0.6, -1, { health: 22 }), MATE('hui', 1.6, 1.8), MATE('shitou', 0.3, 2.9)] }, at: 'gate', plates: 3, arcs: 0,
+    events: [['campaign:use', { id: 'mate:zhou', kind: 'mate', who: 'zhou', verb: 'give' }]], tip: true },
+  // The medicine box held for a companion: the ring under the crosshair keeps their name through the hold.
+  { name: 'squad-give-hold', stage: { guide: HOLD, gate: GATE_HELD, survivor: { ...WELL, health: 40, healing: true, heal: 0.6 }, squad: [MATE('zhou', -0.6, -1, { health: 22 }), MATE('hui', 1.6, 1.8), MATE('shitou', 0.3, 2.9)] }, at: 'gate', plates: 3, arcs: 0,
+    events: [['campaign:heal', { phase: 'start', seconds: 3, down: false, whom: 'zhou' }]], names: { '#cg-heal-verb': 'zhou' } },
+  // The notice lane full of the companions' lines, the three longest of the language; and two of them under a
+  // notice of the loudspeaker, with the hold's objective.
+  { name: 'squad-lines', stage: { guide: GO, squad: SQUAD }, plates: 3, lines: true,
+    events: [SAY(0, 'zhou', 'shitou'), SAY(1, 'hui', 'zhou'), SAY(2, 'shitou', 'zhou')] },
+  { name: 'squad-lines-hold', stage: { guide: HOLD, gate: GATE_HELD, squad: [MATE('zhou', -9, 2, ON_GROUND), MATE('hui', 1.6, 1.8), MATE('shitou', 0.3, 2.9)] }, at: 'gate', plates: 3, arcs: 1, lines: true,
+    events: [['campaign:notice', { id: 'gate', n: 2, runners: 3, elapsed: 20 }], SAY(0, 'hui', 'zhou'), SAY(1, 'shitou', 'zhou')] },
   // The seven coach lines (src/campaign/coach.js), each with what may be up beside it (a line waits for a toast
   // to have gone, so the ones here are the worst a stand-in can show, not what a run shows). They stand where
   // the first-run hint stands, and come last: a line leaves its sentence in the hint's element.
   { name: 'coach-take', stage: { guide: RAISE, coach: { line: 'take', args: {} } }, mark: 'chain' },
   { name: 'coach-saved', stage: { guide: GO, coach: { line: 'saved', args: { n: 100 } } }, tip: true },
-  { name: 'coach-box', stage: { guide: GO, coach: { line: 'box', args: {} } }, events: [['campaign:take', { id: 'a', kind: 'box' }]], tip: true },
+  // (The medicine box's line as a run of one reads it: the prologue's sentence. Among four it has other words, below.)
+  { name: 'coach-box', stage: { guide: GO, squad: [], coach: { line: 'box', args: {} } }, events: [['campaign:take', { id: 'a', kind: 'box' }]], tip: true, plates: 0 },
   { name: 'coach-cap', stage: { guide: GO, survivor: { ...WELL, health: 25, regenCap: 25 }, coach: { line: 'cap', args: { n: 25 } } } },
   { name: 'coach-sleeper', stage: { guide: GO, coach: { line: 'sleeper', args: {} } }, events: [['campaign:tide', { index: 1, side: 'ahead', seconds: 6 }]], tip: true },
   { name: 'coach-gate', stage: { guide: { ...GO, id: 'start', key: 'campaign.goal.start', args: {} }, gate: GATE_IDLE, coach: { line: 'gate', args: { n: 60 } },
     use: { ...SHUTTER, id: 'gate', verb: 'campaign.use.gate', still: false, by: 'key' } }, at: 'gate' },
   { name: 'coach-speaker', stage: { guide: HOLD, gate: GATE_HELD, coach: { line: 'speaker', args: { n: 15 } } }, at: 'gate',
     events: [['campaign:notice', { id: 'gate', n: 1, runners: 3, elapsed: 15 }]] },
+  // A companion's line beside a first-time line: the line of the game stays up, the companion's stands in the lane.
+  { name: 'squad-lines-coach', stage: { guide: GO, squad: SQUAD, coach: { line: 'sleeper', args: {} } }, plates: 3, lines: true,
+    events: [SAY(0, 'zhou', 'shitou'), SAY(1, 'hui', 'zhou')] },
+  // The first-time lines of a run with companions (owner's decision I-5), each at its occasion with a companion's
+  // line beside it, the longest of the language (`rows`: how many rows the notice lane holds then).
+  // The medicine box's line among four, the box just taken.
+  { name: 'coach-box-squad', stage: { guide: GO, squad: SQUAD, coach: { line: 'box', args: {} } }, plates: 3, lines: true, rows: 2, tip: true,
+    events: [['campaign:take', { id: 'a', kind: 'box' }], SAY(0, 'shitou', 'zhou')] },
+  // A companion on the ground, their arc and their seconds: the line about lifting; and with the prompt on them.
+  { name: 'coach-lift', stage: { guide: GO, squad: [MATE('zhou', -9, -6, ON_GROUND), MATE('hui', 1.6, 1.8), MATE('shitou', 0.3, 2.9, { boxes: 1 })], coach: { line: 'lift', args: {} } }, plates: 3, arcs: 1, lines: true, rows: 1,
+    events: [['campaign:squad:down', { who: 'zhou', count: 1, bar: 30, x: 0, z: 0 }], SAY(0, 'hui', 'zhou')] },
+  { name: 'coach-lift-prompt', stage: { guide: HOLD, gate: GATE_HELD, use: MATE_USE, squad: [MATE('zhou', -0.6, -1, ON_GROUND), MATE('hui', 1.6, 1.8), MATE('shitou', 0.3, 2.9)], coach: { line: 'lift', args: {} } }, at: 'gate', plates: 3, arcs: 0, lines: true, rows: 2,
+    events: [['campaign:use', { id: 'mate:zhou', kind: 'mate', who: 'zhou', verb: 'lift' }], SAY(0, 'hui', 'zhou'), SAY(1, 'shitou', 'zhou')] },
+  // The player on the ground among four: the fall's line is read there, in the notice lane, beside the line of
+  // the one who comes; and in the gate's hold under a notice of the loudspeaker, with the farthest way.
+  { name: 'coach-down', stage: { guide: GO, survivor: { ...DOWN, boxes: 0 }, squad: SQUAD, coach: { line: 'down', args: {}, lane: true } }, plates: 3, lines: true, rows: 2,
+    events: [['campaign:squad:coming', { who: 'zhou', whom: 'you', metres: 28.4 }], SAY(0, 'zhou', 'shitou')] },
+  { name: 'coach-down-hold', stage: { guide: HOLD, gate: GATE_HELD, survivor: { ...DOWN, boxes: 0, reach: REACH_BOX }, squad: [MATE('zhou', -9, -6), MATE('hui', 7, -7, ON_GROUND), MATE('shitou', 0.3, 2.9)],
+    coach: { line: 'down', args: {}, lane: true } }, at: 'gate', plates: 3, arcs: 1, lines: true, rows: 3,
+    events: [['campaign:squad:coming', { who: 'zhou', whom: 'you', metres: 28.4 }], ['campaign:notice', { id: 'gate', n: 2, runners: 3, elapsed: 20 }], SAY(0, 'zhou', 'hui')] },
+  // A companion dead, the one with the longest name: the line that says they come back, and their dark plate.
+  { name: 'coach-rejoin', stage: { guide: GO, squad: [MATE('zhou', -1.8, 1.4, { dead: true, health: 0 }), MATE('hui', 1.6, 1.8), MATE('shitou', 0.3, 2.9, { health: 20 })], coach: { line: 'rejoin', args: { who: 'zhou' } } }, plates: 3, arcs: 0, lines: true, rows: 1,
+    events: [['campaign:squad:dead', { who: 'zhou', x: 0, z: 0 }], SAY(0, 'hui', 'zhou')], names: { '#hud-coach': 'zhou' } },
 ];
+for (const state of PLAY_STATES) if (!state.stage.squad) state.stage.squad = SQUAD;
 
 /** Runs in the page, once: a campaign run is begun and then held where it is. */
 const PLAY_OPEN = () => {
@@ -301,7 +404,7 @@ const PLAY_OPEN = () => {
   G.debug.god = true;
   // The run's own coach has said everything already (src/campaign/coach.js, the save's list): the lines that
   // are measured are the stand-in snapshot's, each in its state, and the first-run hint stands where no line is.
-  window.localStorage.setItem('zombie-night:campaign', JSON.stringify({ v: 1, chapters: {}, checkpoint: null, taught: ['take', 'box', 'cap', 'sleeper', 'saved', 'gate', 'speaker'] }));
+  window.localStorage.setItem('zombie-night:campaign', JSON.stringify({ v: 1, chapters: {}, checkpoint: null, taught: ['take', 'box', 'cap', 'sleeper', 'saved', 'gate', 'speaker', 'lift', 'down', 'rejoin'] }));
   G.start({ game: 'campaign' });
   // The states stand the player at the start and before the gate. What the run itself says on the way there
   // (the checkpoint between the two) is said now, before the first state, and not in the middle of one.
@@ -314,7 +417,7 @@ const PLAY_OPEN = () => {
 const PLAY_HOLD = () => { window.__game.debug.timeScale = 0; };
 
 /** Runs in the page: put a state up. */
-const PLAY_SHOW = ({ state, touch }) => {
+const PLAY_SHOW = ({ state, touch, lines }) => {
   const G = window.__game; const ctx = G.ctx; const player = ctx.player; const level = G.campaign.chapter.level;
   G.debug.hudStage = null;
   ctx.hud.reset();
@@ -370,10 +473,13 @@ const PLAY_SHOW = ({ state, touch }) => {
   // On a touch page the gate part says the loudspeaker's bracket is its target while the hold runs and the
   // loudspeaker plays (its snapshot's speaker.wide, E-7): the stand-in says what the part would.
   if (touch && full.gate.hold === true && full.gate.speaker && full.gate.speaker.alive === true) full.gate = { ...full.gate, speaker: { ...full.gate.speaker, wide: true } };
+  // The survivors, as the run's snapshot lists them: the player first, then the companions where the state has them.
+  const you = { id: 'you', x: player.pos.x, z: player.pos.z, yaw: player.yaw, health: full.survivor.health, down: full.survivor.down === true, dead: false, downs: 0, bar: 0, boxes: 0, slot: 0, doing: 'you' };
+  full.squad = [you, ...(state.stage.squad || []).map((m) => ({ ...m, x: player.pos.x + m.dx, z: player.pos.z + m.dz }))];
   G.debug.hudStage = full;
   // The first-run hint at the foot of the screen, which reset() has taken down: up in the states that say so.
   document.getElementById('hud-coach').classList.toggle('is-on', !!state.coach);
-  window.__fitEvents = state.events || [];
+  window.__fitEvents = (state.events || []).map(([name, payload]) => (name === 'campaign:squad:say' ? [name, { who: payload.who, about: payload.about, key: lines[payload.line] }] : [name, payload]));
   window.__fitSay = state.say || [];
   window.__fitTouch = touch;
 };
@@ -391,6 +497,27 @@ const PLAY_EVENTS = () => {
     const el = a.effect && a.effect.target;
     if (el && el.closest && el.closest('#hud-toasts, #hud-unlock') && a.playState === 'running') { a.currentTime = 700; a.pause(); }
   }
+};
+
+/**
+ * ... and before the state is measured: a row of the notice lane that makes room for another moves there in
+ * 0.2 s (the lane's own transition). On a loaded machine (two of these tools side by side) a frame can come
+ * late and the row be measured some tenths of a pixel short of its place, on another row's edge: what is
+ * still moving in the lane is put where it is going. And a toast that the HUD raised after the state's events
+ * (the tide's warning comes up with the next frame) was not there to be stopped with the others: it slides
+ * into its place in the first fifth of a second of its stay, and a frame that comes late finds it a pixel
+ * short of it, on the row above. It is stopped in the middle of its stay like the others. Returns how many
+ * rows were put in their place either way.
+ */
+const PLAY_SETTLE = () => {
+  let moved = 0;
+  for (const a of document.getAnimations()) {
+    const el = a.effect && a.effect.target;
+    if (!el || !el.closest || a.playState !== 'running') continue;
+    if (a.transitionProperty) { if (el.closest('#hud-toasts')) { a.finish(); moved += 1; } continue; }
+    if (el.closest('#hud-toasts, #hud-unlock') && typeof a.currentTime === 'number' && a.currentTime < 700) { a.currentTime = 700; a.pause(); moved += 1; }
+  }
+  return moved;
 };
 
 /**
@@ -471,17 +598,18 @@ SCREENS.play = {
   },
   states: PLAY_STATES,
   scope: '#hud-root',
-  parts: ['#hud-radar', '#hud-vitals', '#hud-slots', '#hud-ammo', '.powerups .chip', '#cg-goal .wave-plate', '#cg-act > *', '.toast-body', '#hud-tip', '#hud-coach', '#hud-unlock',
+  parts: ['#hud-radar', '#hud-vitals', '#hud-slots', '#hud-ammo', '.powerups .chip', '#cg-goal .wave-plate', '#cg-mates .cg-mate', '#cg-act > *', '.toast-body', '#hud-tip', '#hud-coach', '#hud-unlock',
     '#touch-root .tc-btn', '#touch-root .tc-stick', '#touch-root .tc-pause'],
-  inside: ['#cg-goal .wave-plate', '#cg-act > *', '.toast-body', '#hud-vitals', '#hud-tip'],
-  marks: ['#cg-tide', '#cg-mark', '#cg-pin', '#cg-edge'],
+  inside: ['#cg-goal .wave-plate', '#cg-mates .cg-mate', '#cg-act > *', '.toast-body', '#hud-vitals', '#hud-tip'],
+  marks: ['#cg-tide', '#cg-mark', '#cg-pin', '#cg-edge', '.cg-arc'],
+  reach: TROUBLE_REACH,
   told: [],
   controls: ['#touch-root .tc-btn', '#touch-root .tc-stick', '#touch-root .tc-pause'],
-  lines: { '.toast.is-notice .toast-text': 2, '.toast:not(.is-notice) .toast-text': 2, '.cg-goal-text': 2, '.cg-how': 2, '.cg-verb': 2, '.cg-down-way': 2, '.cg-down-give span': 2 },
+  lines: { '.toast.is-notice .toast-text': 2, '.toast:not(.is-notice) .toast-text': 2, '.cg-goal-text': 2, '.cg-how': 2, '.cg-verb': 2, '.cg-down-way': 2, '.cg-down-give span': 2, '#cg-down-mate-text': 2 },
 };
 
 /** Runs in the page: the rectangles of the parts, the crossings and the cut texts. */
-const MEASURE = ({ parts, inside, scope = '#menu', marks = [], told = [], controls = [], lines = {}, touch = false, zones = false }) => {
+const MEASURE = ({ parts, inside, scope = '#menu', marks = [], told = [], controls = [], lines = {}, touch = false, zones = false, reach = 1 }) => {
   const W = window.innerWidth; const H = window.innerHeight; const EPS = 0.5;
   const shown = (el) => { const s = getComputedStyle(el); const r = el.getBoundingClientRect(); return !el.hidden && s.display !== 'none' && s.visibility !== 'hidden' && r.width > 0 && r.height > 0 && el.offsetParent !== null; };
   const name = (el) => (el.id ? `#${el.id}` : `${el.tagName.toLowerCase()}.${String(el.className).split(' ')[0]}`);
@@ -566,8 +694,9 @@ const MEASURE = ({ parts, inside, scope = '#menu', marks = [], told = [], contro
     for (const sel of marks) for (const el of document.querySelectorAll(sel)) {
       if (!shown(el) && !el.children.length) continue;
       if (getComputedStyle(el).display === 'none' || faint(el)) continue;
-      if (el.id === 'cg-tide') {
-        const r = el.offsetWidth / 2; const b = el.getBoundingClientRect(); const cx = (b.left + b.right) / 2; const cy = (b.top + b.bottom) / 2;
+      if (el.id === 'cg-tide' || el.classList.contains('cg-arc')) {
+        // (a companion's trouble arc turns in the tide's square, its ink within `reach` of the radius)
+        const r = el.offsetWidth / 2 * (el.id === 'cg-tide' ? 1 : reach); const b = el.getBoundingClientRect(); const cx = (b.left + b.right) / 2; const cy = (b.top + b.bottom) / 2;
         const nx = Math.max(area.x0, Math.min(cx, area.x1)); const ny = Math.max(area.y0, Math.min(cy, area.y1));
         const d = Math.hypot(cx - nx, cy - ny);
         if (d < r - EPS) crossings.push(`${name(el)} in ${area.name}: its circle reaches ${(r - d).toFixed(1)} px into it`);
@@ -589,6 +718,17 @@ const MEASURE = ({ parts, inside, scope = '#menu', marks = [], told = [], contro
       if (!['#hud-slots', '#hud-ammo', '#hud-radar', '#hud-vitals'].includes(p.name)) continue;
       const d = Math.hypot(cx - Math.max(p.x0, Math.min(cx, p.x1)), cy - Math.max(p.y0, Math.min(cy, p.y1)));
       if (d < r - EPS) crossings.push(`${name(el)} x ${p.name}: its band reaches ${(r - d).toFixed(1)} px into it`);
+    }
+  }
+  // A companion's trouble arc turns likewise: its ink may reach none of those, nor a companion's plate, nor the
+  // objective, whichever way the companion lies.
+  for (const el of marks.includes('.cg-arc') ? document.querySelectorAll('.cg-arc') : []) {
+    if (getComputedStyle(el).display === 'none' || faint(el)) continue;
+    const r = el.offsetWidth / 2 * reach; const b = el.getBoundingClientRect(); const cx = (b.left + b.right) / 2; const cy = (b.top + b.bottom) / 2;
+    for (const p of list) {
+      if (!['#hud-slots', '#hud-ammo', '#hud-radar', '#hud-vitals', 'div.wave-plate'].includes(p.name) && !p.name.startsWith('#cg-mate-')) continue;
+      const d = Math.hypot(cx - Math.max(p.x0, Math.min(cx, p.x1)), cy - Math.max(p.y0, Math.min(cy, p.y1)));
+      if (d < r - EPS) crossings.push(`${name(el)} x ${p.name}: its ink reaches ${(r - d).toFixed(1)} px into it`);
     }
   }
   // The sign to a loudspeaker that is off the screen is placed by the HUD, not by the world: it may lie on
@@ -758,7 +898,7 @@ export async function fitCase({ root, screen = 'title', width, height, touch, la
     await g.page.waitForFunction(() => !!(window.__game && window.__game.ctx), null, { timeout: 60000 });
     // The entrance of a screen moves its parts: they are measured where they come to rest.
     await g.page.addStyleTag({ content: '*, *::before, *::after { animation: none !important; transition: none !important; }' });
-    const what = { parts: def.parts, inside: def.inside, scope: def.scope, marks: def.marks, told: def.told, controls: def.controls, lines: def.lines, touch, zones: !!def.states };
+    const what = { parts: def.parts, inside: def.inside, scope: def.scope, marks: def.marks, told: def.told, controls: def.controls, lines: def.lines, touch, zones: !!def.states, reach: def.reach };
     const tag = `${width}x${height}-${touch ? 'touch' : 'mouse'}-${lang}`;
     if (!def.states) {
       // A menu screen: one page, every form in turn. The case's result is the sum of its forms'.
@@ -774,6 +914,11 @@ export async function fitCase({ root, screen = 'title', width, height, touch, la
         sum.states.push({ name: form.name, ...m, shot: file });
         sum.texts += m.texts;
         if (m.parts.length > sum.parts.length) sum.parts = m.parts;
+        if (form.lamps !== undefined) {
+          const lamps = await g.page.evaluate(() => [...document.querySelectorAll('#end-lamps .end-lamp')].filter((el) => !el.hidden && el.getBoundingClientRect().width > 0).map((el) => el.classList.contains('is-lit')));
+          if (lamps.length !== form.lamps) sum.crossings.push(`[${form.name}] ${lamps.length} lamps are up, ${form.lamps} expected`);
+          if (form.lamps && lamps.filter(Boolean).length !== 3) sum.crossings.push(`[${form.name}] ${lamps.filter(Boolean).length} lamps are lit, 3 expected`);
+        }
         for (const line of m.crossings) sum.crossings.push(`[${form.name}] ${line}`);
         for (const line of m.cuts) sum.cuts.push(`[${form.name}] ${line}`);
         for (const line of m.dots) sum.dots.push(`[${form.name}] ${line}`);
@@ -788,10 +933,11 @@ export async function fitCase({ root, screen = 'title', width, height, touch, la
     const sum = { screen, width, height, touch, lang, parts: [], marks: [], texts: 0, crossings: [], cuts: [], dots: [], notes: [], states: [], shot: '' };
     for (const state of def.states) {
       if (only && state.name !== only) continue;
-      await g.page.evaluate(PLAY_SHOW, { state, touch });
+      await g.page.evaluate(PLAY_SHOW, { state, touch, lines: LONG_LINES[lang] });
       await g.page.waitForTimeout(120);
       await g.page.evaluate(PLAY_EVENTS);
       await g.page.waitForTimeout(160);
+      sum.settled = (sum.settled || 0) + await g.page.evaluate(PLAY_SETTLE);
       const m = await g.page.evaluate(MEASURE, what);
       const file = shots ? path.join(shots, `${screen}-${state.name}-${tag}.png`) : '';
       if (file) await screenshot(g.page, file);
@@ -802,6 +948,30 @@ export async function fitCase({ root, screen = 'title', width, height, touch, la
       for (const line of m.cuts) sum.cuts.push(`[${state.name}] ${line}`);
       for (const line of m.dots) sum.dots.push(`[${state.name}] ${line}`);
       for (const line of m.notes) if (!sum.notes.includes(line)) sum.notes.push(line);
+      // The companions' states say how many plates and arcs they show, and the lane how many lines it may hold.
+      const plates = m.parts.filter((p) => p.name.startsWith('#cg-mate-')).length;
+      const arcs = m.marks.filter((k) => k.name.startsWith('#cg-arc-')).length;
+      if (state.plates !== undefined && plates !== state.plates) sum.crossings.push(`[${state.name}] ${plates} companions' plates are up, ${state.plates} expected`);
+      if (state.arcs !== undefined && arcs !== state.arcs) sum.crossings.push(`[${state.name}] ${arcs} trouble arcs are up, ${state.arcs} expected`);
+      // A state that names a companion somewhere says where: the text there holds their name in the page's language.
+      if (state.names) {
+        const missing = await g.page.evaluate((names) => Object.entries(names).filter(([sel, who]) => {
+          const el = document.querySelector(sel);
+          return !el || !el.textContent.includes(window.__game.i18n.t(`campaign.squad.name.${who}`));
+        }).map(([sel, who]) => `${sel} does not name ${who}`), state.names);
+        for (const line of missing) sum.crossings.push(`[${state.name}] ${line}`);
+      }
+      if (state.lines) {
+        const lane = await g.page.evaluate(() => ({ ...window.__game.ctx.hud.notices(), shapes: document.querySelectorAll('#hud-toasts .toast-icon .cg-shape').length }));
+        const said = state.events.filter((e) => e[0] === 'campaign:squad:say').length;
+        const most = touch && height > width ? 2 : 3;
+        // What the state puts into the lane: every event of it, or the number the state names (`rows`: some of its
+        // events are no row, and a first-time line that is read on the ground is one).
+        const rows = state.rows !== undefined ? state.rows : state.events.length;
+        if (lane.limit !== most) sum.crossings.push(`[${state.name}] the notice lane's limit is ${lane.limit}, ${most} expected`);
+        if (lane.up !== Math.min(rows, most)) sum.crossings.push(`[${state.name}] the notice lane holds ${lane.up} rows, ${Math.min(rows, most)} expected`);
+        if (lane.shapes < Math.min(said, most)) sum.crossings.push(`[${state.name}] ${lane.shapes} lines carry their speaker's shape, ${Math.min(said, most)} expected`);
+      }
       // A state that looks at the loudspeaker has its bracket up, not the sign at the edge.
       if (state.bracket && !m.marks.some((k) => k.name === '#cg-mark')) sum.crossings.push(`[${state.name}] the loudspeaker's bracket is not up`);
     }
@@ -863,7 +1033,7 @@ for (const name of screens) {
     const ok = r.crossings.length === 0 && r.cuts.length === 0 && r.dots.length === 0 && r.errors.length === 0;
     if (!ok) bad += 1;
     console.log(`${name} ${String(r.width).padStart(4)} x ${String(r.height).padEnd(3)} ${r.touch ? 'touch' : 'mouse'} ${r.lang}: ${r.states.length} ${SCREENS[name].states ? 'states' : 'forms'}, ${r.parts.length} parts, ${r.texts} texts, ` +
-      `${r.crossings.length} crossings, ${r.cuts.length} cut texts, ${r.dots.length} dots at a line break${r.brackets ? `, the bracket against its target from ${r.brackets} views` : ''}${r.errors.length ? `, ${r.errors.length} page errors` : ''}`);
+      `${r.crossings.length} crossings, ${r.cuts.length} cut texts, ${r.dots.length} dots at a line break${r.brackets ? `, the bracket against its target from ${r.brackets} views` : ''}${r.settled ? `, ${r.settled} rows of the notice lane put in their place before a measurement` : ''}${r.errors.length ? `, ${r.errors.length} page errors` : ''}`);
     for (const line of [...r.crossings, ...r.cuts, ...r.dots, ...r.errors.map((e) => e.split('\n')[0].slice(0, 200))]) console.log(`    ${line}`);
     for (const line of r.notes || []) told.add(`${r.width} x ${r.height}: ${line}`);
   }

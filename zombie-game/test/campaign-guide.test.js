@@ -32,6 +32,18 @@ if (typeof globalThis.document === 'undefined') {
 const { createCampaign, PARTS } = await import('../src/campaign/index.js');
 
 const STEP = 1 / 60;
+/**
+ * A scene of one survivor: runs `scene` with the squad's size at 1 (it is read when a run is
+ * entered), whatever the game ships, and puts the number back. The rules of a squad of four
+ * that walks are in test/campaign-squad.test.js.
+ */
+function alone(scene) {
+  const S = CONFIG.campaign.squad;
+  const size = S.size;
+  S.size = 1;
+  try { return scene(); } finally { S.size = size; }
+}
+
 const H = CONFIG.campaign.hud;
 const G = CONFIG.campaign.events.gate;
 const MATERIALS = ['concrete', 'metal', 'wood', 'paint', 'matte', 'glow', 'signGlow', 'signLit', 'signFlicker'];
@@ -246,7 +258,7 @@ test('part: guide stands in the list after every part it reads and before tidy, 
   assert.deepEqual(s.campaign.snapshot().guide, { id: 'none', key: null, args: {}, place: null, metres: 0, bearing: null, way: null, target: null });
 });
 
-test('part: a chapter from the first shelter to the last, line by line', () => {
+test('part: a chapter from the first shelter to the last, line by line', () => alone(() => {
   const s = stage();
   s.start();
   const level = s.campaign.chapter.level;
@@ -359,7 +371,7 @@ test('part: a chapter from the first shelter to the last, line by line', () => {
   }
   assert.deepEqual(s.goals.map((e) => e.id).filter((id, i, all) => id !== all[i - 1]),
     ['gear', 'raise', 'go', 'start', 'go', 'start', 'hold', 'pass', 'end', 'close']);
-});
+}));
 
 test('part: within thirty metres the arrow points at the goal\'s own thing, farther off along the way', () => {
   const s = stage();

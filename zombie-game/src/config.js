@@ -329,6 +329,13 @@ export const CONFIG = {
     // path. One of the `turns` places in the squad has its turn every `turn` seconds, so a field
     // is turns * turn = 0.2 s old at most, the wave game's own interval.
     fields: { reach: 72, turn: 0.05, turns: 4 },
+    // Whom a zombie hunts beside a squad (src/zombies.js, choosePrey): the survivor that costs it
+    // least, in metres. The cost is the metres of the way to them, `perHunter` for every other
+    // zombie already hunting them, `keep` less for the one it hunts now, `down` more for one on
+    // the ground. beyond: a survivor the path field knows no way to (farther than fields.reach, or
+    // walled off) counts as this far plus the straight line. Where one survivor walks alone none
+    // of it is read.
+    prey: { perHunter: 1.5, keep: 4, down: 6, beyond: 200 },
     // The road (src/campaign/road.js), which turns the director's orders into infected. types: the
     // prologue's cast (owner's decision B-4); an order for any other type comes as a walker. Every
     // standerBeat seconds the road looks which Stander spots can be filled unseen; every cullBeat
@@ -371,10 +378,30 @@ export const CONFIG = {
       // its own colour a thing gives back with no light on it.
       takeRadius: 1.5, itemDrawWithin: 45, itemGlow: 0.45,
       still: { speed: 0.5, delay: 0.4, leave: 1.0 }, kickTime: 1, chainTime: 3, fuseTime: 4, eventUseTime: 1,
-      ammoFraction: 0.35, teammateDamageMul: 0.5,
+      ammoFraction: 0.35,
+      // teammateDamageMul: the share of a blow a companion takes. 0.6, was 0.5. The newcomer at the
+      // first try and the idle player arrived, companions at 0.65 of their strength, the gate's
+      // notice 3: 0.35 95 % ± 5 (20 runs) and 73 ± 8 (30); 0.5 90 ± 7 (20) and 60 ± 7 (50); 0.7 75 ± 7
+      // (40) and 28 ± 6 (50). With notice 5, 100 runs each: 0.55 70 ± 5 and 29 ± 5; 0.6 69 ± 5 and 24 ± 4.
+      teammateDamageMul: 0.6,
+      // lift.blowBack: seconds a blow on the one who lifts takes back from the ring of a lift, a
+      // companion's and the player's alike; the ring is never under nothing, and the lift goes
+      // on (owner's decision I-1). 0: a blow changes nothing. At liftTime or more a blow empties
+      // the ring and the lift is broken and begins again, which was the rule before this number.
+      // It stays 0.5. Of the falls with a companion on their feet those that ended standing, newcomer
+      // and idle player, 100 runs each: 0 74 % ± 7 and 74 ± 3, 0.5 71 ± 7 and 57 ± 4; and at another
+      // strength of the companions 0.5 48 ± 9 and 51 ± 5, 1 36 ± 9 and 37 ± 5 (3 as 1). But with 0
+      // the idle player arrives in 49 % ± 5 of runs where 0.5 has 33 ± 5, and the newcomer's first
+      // tries do not move (73 against 71): the lifts that 0 saves are the idle player's.
+      // lift.guard: the share of its usual part of a blow that a companion takes while the ring of a
+      // lift it gives is filling: it is bent over somebody and cannot fight (1: all of it; the player
+      // who lifts takes everything). 0.35. Without it whoever knelt by the player was felled over them
+      // in every lift that failed the newcomer, 7 of 7. Of the falls with a companion on their feet those that
+      // ended standing, newcomer, 40 runs each at the gate as it was: 0.5 9 of 11, 0.25 10 of 11.
+      lift: { blowBack: 0.5, guard: 0.35 },
     },
     // The director (src/campaign/pacing.js). The solo numbers were tuned on this chapter with the
-    // test bots (design stage 1.8; report c-tune): the phone player on the touch page, the mouse
+    // test bots (design stage 1.8): the phone player on the touch page, the mouse
     // player on the desktop page, low preset, pixel ratio 1.5. "Choosing" is seeds 101 to 120,
     // 20 runs a bot; "confirming" is seeds 201 to 240 for the phone player and 201 to 220 for
     // the mouse player, run once on the numbers below. A rate comes with its standard error.
@@ -382,7 +409,31 @@ export const CONFIG = {
     // (25 of 40) and with up to 3 retries in 20 of 20 (seeds 201 to 220); the mouse player in
     // 85 % ± 8 (17 of 20). Tides that lift strain by 20: 84 % ± 4 (70 of 83) and 78 % ± 9
     // (18 of 23); tides of which nobody came within 3 m of the player: 10 % ± 3 and 13 % ± 7.
-    // The squad's numbers are still the start values of design 7.7.
+    // The squad's numbers (tide.squad here, events.gate.squad, squad.damageMul,
+    // rules.teammateDamageMul) were tuned together, with four walking (design stage 2.6),
+    // on the same preset and ratio. Beside the two bots stands the newcomer, the
+    // mouse player who notices a thing after a second and aims with a spread of 0.08 rad
+    // (tools/campaign-band.mjs, NEWCOMER): a person new to the game, and the road is sized for
+    // them (owner's decision I-15). "Idle" is a player who only walks. Choosing is seeds 3661 to
+    // 3760: 100 runs of the newcomer and 100 idle for each set near the choice, 40 of each
+    // fighting bot; a set farther off had 20 to 60 runs. The choice was made three times. The first
+    // (gate [14, 20] refill 4, damageMul 0.67) failed on seeds 3761 to 3840. The second (runners 0.8,
+    // pulse 8, gate [16, 12] refill 5 notice 5) held on seeds 3861 to 3900, the newcomer at the first
+    // try in 70 % ± 7, but 28 of 30 falls were in the gate's hold and only 2 of the newcomer's 9 with a
+    // companion on their feet ended standing. The numbers below are the third: whoever lifts is
+    // guarded (rules.lift.guard), the gate is softer and the tides on the road run more.
+    // Confirming them, seeds 3901 to 3960, 60 runs of each player who fights: the mouse and the phone
+    // player arrived at the first try in 60 of 60 runs each, the newcomer in 85 % ± 5 (51 of 60;
+    // 85 % ± 4 of the 100 choosing runs), all 60 within 3 retries; the idle player in 52 % ± 8 (21 of 40). The newcomer fell in 27 % ± 6
+    // of runs and had 39.1 % of the kills made by the companions; of the three players' falls with
+    // a companion on their feet 12 of 14 ended standing. 3 of 23 falls were on the road; the
+    // newcomer's choosing runs had 20 of 46 there: the two together 23 of 65.
+    // Before: 18 + 8p, pulse 6, 0.45 runners, mercy 85, gate [10, 16] refill 4 notice 3 runners
+    // 0.35, damageMul 1, teammateDamageMul 0.5: the player fell in none of 60 runs of the three who
+    // fight, no try was lost, and the idle player arrived in 10 of 10.
+    // Where two targets pull against each other they do so in one place, the gate's hold: what
+    // stops the idle player there also stops the newcomer, half as much at best. So the idle
+    // player is not a target any more, only told.
     director: {
       strain: { perHealth: 1, near: { range: 7, perWeight: 2 }, hunt: { range: 25, each: 0.4, max: 4 }, down: 22, held: 12,
                 calmAfter: 2, calmRate: 6, slowRate: 1.5, humanShare: 0.6,
@@ -433,7 +484,27 @@ export const CONFIG = {
       //   gate's hold and 2 in a Lull. base stays 10 (E-1). If a player says the prologue is
       //   too easy, base is the number to move first, to 11: on seeds 701 to 724 it read the
       //   phone player at 71 % ± 9 (17 of 24), with the gate's count at [6, 10].
-      tide:  { solo: { base: 10, perProgress: 7, pulse: 4 }, squad: { base: 18, perProgress: 8, pulse: 6 },
+      // tide.squad: runners 0.9, was the shared 0.45, and mercy 101, was the shared 85 (nobody's
+      //   strain passes 100: such a tide ends by its number or its time). Both are the squad's
+      //   own; one alone keeps tide.runners and tide.mercy. The size stays 18 + 8p.
+      //   What presses is who comes and how long they may press, not how many: walkers are shot
+      //   long before they arrive. Runners, newcomer, 40 runs each beside 100 at 0.8: they fell
+      //   in 40 % of runs with 0.8, 50 with 0.85, 48 with 0.9; on the road (not in the gate's
+      //   hold) 0.16, 0.25 and 0.38 times a run; arrived at the first try 71, 63 and 73 %, no
+      //   step beyond its error (7 to 8). 0.9 since the gate is softer and whoever lifts is guarded:
+      //   the newcomer, 100 runs, fell in 35 % of them, 20 of 46 times on the road, and arrived at
+      //   the first try in 85 % ± 4. 1 with pulse 12 and the gate at [12, 12], 40 runs: 28 % and 85 ± 6.
+      //   Mercy, 100 newcomers each: 101, 93 (and 40 at 85) arrived 71, 69 (70) %; fell on the
+      //   road 16, 10 (of 40: 3) times; Quiet plus Lull 32.6, 35.5 (37) % of the time: a tide
+      //   that is let go leaves more rest and less danger on the road. The bots rest 42 % at 101.
+      //   Size, newcomer, 20 runs each: 18 + 8p 90 % ± 7, 21 + 9p and 24 + 10p 75 % ± 10; and 100
+      //   runs each at a harder gate: 16 + 8p 74 % ± 4, 18 + 8p 64 % ± 5, with the idle player at
+      //   33 and 34 %. The larger tide cost first tries both times.
+      //   pulse 10, was 6: how many come at once. 6 and 8 told apart no row (20 runs: 95 % ± 5 and
+      //   90 ± 7). With 0.9 runners and the softer gate, 40 runs each, the newcomer's falls on the
+      //   road were 5 of 21 with 8 and 11 of 20 with 10. A Quiet of its own length for a squad
+      //   ([10, 20] and [22, 40] against the shared [18, 34]) moved nothing either and is gone.
+      tide:  { solo: { base: 10, perProgress: 7, pulse: 4 }, squad: { base: 18, perProgress: 8, pulse: 10, runners: 0.9, mercy: 101 },
                pulseEvery: 2.5, tightLess: 2, runners: 0.45, spitterFrom: 0.35, exploderFrom: 0.5,
                maxTime: 45, endAwake: 4, mercy: 85, mercyFor: 3, warn: 3,
                // firstAfter: the first tide of a run from the chapter's start is not warned before the
@@ -511,20 +582,194 @@ export const CONFIG = {
       //   first tries fall in this hold (phone 8 of 12, mouse 6 of 9): if the prologue is
       //   still too hard for a person, [4, 6] is the next step (93 % ± 4, 37 of 40, on the
       //   choosing seeds).
+      // squad: awake [14, 12], was [10, 16]; runners 0.5, was 0.35; refill 4 and notice 3 as they were.
+      //   The hold is what stops a player who does nothing (all their lost runs end there) and where
+      //   four of five of the newcomer's lost tries are lost.
+      //   Tuned last at [16, 12] refill 5 notice 5; then taken back a step on all three, for the
+      //   newcomer's falls were in this hold and nowhere else (owner's order; tide.squad took over).
+      //   awake falls over the hold where the design's rises, because the two are stopped at
+      //   different times: three of four of the idle player's falls come in its first 30 s (they
+      //   walk through at 35 s), four of five of the newcomer's after them. The newcomer at the
+      //   first try and the idle player arrived, notice 5, companions at 0.65 to 0.75:
+      //     [14, 20] refill 4  69 % ± 5 and 24 % ± 4 (100 runs each), but 58 ± 8 and 35 ± 8 on the
+      //                        first confirming set, where it failed
+      //     [14, 14] refill 4  80 ± 6 (40) and 50 ± 6 (60)
+      //     [14, 14] refill 5  88 ± 5 (40) and 45 ± 6 (60)
+      //     [16, 12] refill 5  76 ± 4 and 38 ± 5 (100 each); the mouse 40 of 40, the phone 39 of 40
+      //     [18, 9]  refill 6  73 ± 7 (40) and 28 ± 6 (60; [16, 12] on the same seeds 73 and 35), with a
+      //                        companion down in 36 of 40 runs
+      //   The most awake at once is 14 where [14, 20] has 20.
+      //   notice, the same seeds, crowd [14, 20], newcomer (40) and idle (60 runs):
+      //   1: 83 % ± 6 and 57 % ± 6; 3: 73 ± 7 and 42 ± 6; 5: 68 ± 7 and 27 ± 6. 7, with the crowd at
+      //   [14, 14]: 50 ± 8 and 28 ± 6, where 5 had 88 and 45: too many at once for the newcomer.
+      //   runners (teammateDamageMul 0.7): 0.5 75 % ± 7 and 28 % ± 6; 0.65 55 ± 8 and 22 ± 6.
+      //   refill, [14, 20], notice 3, 20 runs each: 3 90 ± 7 and 70 ± 10; 4 95 ± 5 and 35 ± 11; 5 80 ± 9
+      //   and 50 ± 11.
+      //   The idle player was asked to arrive in at most 30 % of runs. That is given up for the
+      //   newcomer's first tries (owner's order): over 53 sets, whatever stopped the one also
+      //   stopped the other. If a player who does nothing should be stopped more often, awake
+      //   [18, 9] with refill 6 is the way.
       gate: { steps: 4, stepTime: 15, stepWidth: 2, passFrom: 2, noticeEvery: 15, bridgeShare: 0.7, slide: 1.5,
-              solo: { awake: [5, 8], refill: 3, notice: 2, runners: 0.35 }, squad: { awake: [10, 16], refill: 4, notice: 3, runners: 0.35 },
+              solo: { awake: [5, 8], refill: 3, notice: 2, runners: 0.35 }, squad: { awake: [14, 12], refill: 4, notice: 3, runners: 0.5 },
               speaker: { health: 60, saves: 15, touchLeast: 20 }, bruteAtStep: 4 },
       bus:  { seat: 5, tries: [5, 25, 45, 65, 85], open: 88, awake: [8, 16], refill: 4, perTry: 4, bruteAtTry: 4, leaveAfter: 2 },
     },
+    // The squad (src/campaign/squad.js). size: survivors in a run, the player counted (1: the
+    // player walks alone, as in the prologue before there were companions; read when a run is
+    // entered). armed: see below; while it is false (0) no blow
+    // harms them, and the director and the gate keep the numbers of a survivor alone
+    // (director.tide.solo, events.gate.solo). slots: metres from the player in the frame of the
+    // way, which is read from the route's field where the player stands: `side` to either hand
+    // and `back` behind for the two at the flanks, `rear` straight behind for the third, `point`
+    // ahead for the one who leads while the road is quiet. keep: metres a companion keeps from
+    // the player and from the others by its own steering. lane: the player's line of fire,
+    // `angle` degrees to either side of the aim out to `length` metres, which a companion leaves.
+    // sprintBeyond: metres of path from the player beyond which it sprints; catchUp: metres it
+    // may fall behind its own place, measured the way the player goes, before it does too.
+    // brisk: m/s a companion that does not run may walk faster than the player walks, to close
+    // on its place and to step to a place that has moved aside; with it added the walk stays
+    // under figure.sprintBelow, so a brisk walk is drawn as a walk. placeBeyond, placeAfter: metres of path from the player, or seconds with no
+    // way to them, after which it is put into a cell nobody sees, placeBand metres of path behind
+    // the player. clear: metres round a chain's standing place and an event's control box in
+    // which no companion is asked to stand. figure: how a companion's figure follows its body
+    // (src/campaign/squadlook.js draws it): slower than `standBelow` m/s over the ground it is
+    // drawn standing, from `walkFrom` walking (between the two it goes on with what it did),
+    // from `sprintFrom` sprinting until it is slower than `sprintBelow`; that speed is the
+    // ground covered over the last `over` seconds, and a pose once taken is kept `hold` seconds
+    // at least (longer than squadLook.blend, in which one pose passes into the next, and than
+    // the 0.3 s under which the band marks a pose as a twitch); it turns `turn` radians
+    // a second; standing, it faces the nearest awake infected within `watch` metres that it has
+    // a free line to, looked for every `watchEvery` seconds.
+    // The guns (src/campaign/squadguns.js; who carries which is COMPANIONS in squad.js).
+    // reaction: seconds between taking a new target and the first round at it. hit: the chance
+    // that a round hits, [metres, chance] with straight lines between, the first chance up to the
+    // first distance and none beyond the last. leaveAim: degrees to either side of the player's
+    // aim in which an infected is the player's and is left alone, unless it is within `close`
+    // metres of the player or the player reloads or is down. backArc: the degrees of the
+    // player's view; what goes for the player outside it comes first. guns: damage a round;
+    // seconds between rounds; the SMG fires bursts of `burst` rounds and rests `rest` seconds
+    // after each; the shotgun's damage falls from the first number at range[0] metres to the
+    // second at range[1], beyond which it does not fire; mag rounds, reload seconds.
+    // fight: `threat` metres within which the nearest infected comes before a farther one, and
+    // within which a reload is told as pressed; `clear` metres a round's line keeps from another
+    // survivor nearer than the target; `guard` metres from the player within which an infected
+    // that hunts them counts as going for them; `onDowned` metres from a survivor on the ground;
+    // `scan` seconds between two looks for a target and `rays` the most lines of sight tried
+    // in one; `show` seconds a figure stays in its firing pose after a round; `topUp` seconds without a target
+    // after which a magazine under half is changed; `hold` seconds a round that was held back
+    // waits before it is tried again.
+    // What a companion does besides fighting (src/campaign/squadmind.js, squadlife.js; design 4.3).
+    // armed: true (or 1; a tool may set 0): a blow, a glob and an infected's burst harm a
+    // companion, with rules.teammateDamageMul of what they would do to the player; the director
+    // and the gate use the squad's numbers; the first table draws its gun. liftClear: metres
+    // within which no awake infected may be for a companion to lift another companion;
+    // liftFriendDelay: seconds a companion has to have been down before another sets out for
+    // them (for the player they set out at once). giveBelow, giveClear: a companion who carries
+    // a medicine box uses it on the player when the player's health is under the one and no
+    // awake infected is within the other metres; `medic` gives first. selfBelow: under this
+    // health it uses a box on itself. fetchWithin, fetchAbove: it picks up a lying box within so
+    // many metres of its place when it carries none and the player's health is at least the
+    // other. boxes: what each starts a try with; carry: the most each can carry where that is
+    // not rules.box.carry. beside: metres from somebody at which it stands to lift them or to
+    // hand them a box. crawlTo: metres from the player at which a companion on the ground stops
+    // crawling toward them. coming: seconds between two tellings of how far a companion who has
+    // set out to lift somebody still has to go. doorWait: seconds the last shutter and the
+    // gate's hold (and so the checkpoint behind a gate) wait for a companion who is on their
+    // feet and not yet inside or through; after them the companion is put beside the player.
+    // hold: while a gate's hold runs and the player is on this side of it, the slots lie on the
+    // gate's side of the player, and the two at the player's sides keep the places the level gives
+    // them (an event's `posts`) while the player is within `within` metres of theirs; once passing
+    // counts and the player stands before the opening, nearer to it than `passing` metres, they
+    // fall in behind instead and go through with them.
     squad: {
+      size: 4, armed: true,
       slots: { side: 1.7, back: 2.0, rear: 3.4, point: 4 }, keep: 0.9, lane: { angle: 12, length: 10 },
-      sprintBeyond: 12, placeBeyond: 30, placeAfter: 4, placeBand: [8, 14],
+      sprintBeyond: 12, catchUp: 1.5, brisk: 0.45, placeBeyond: 30, placeAfter: 4, placeBand: [8, 14], clear: 1.2,
+      figure: { standBelow: 0.15, walkFrom: 0.4, sprintFrom: 6.2, sprintBelow: 5.7, over: 0.3, hold: 0.35, turn: 9, watch: 14, watchEvery: 0.25 },
+      // damageMul: the share of its gun's damage that a companion's round takes. The first number to
+      // turn when the company is too strong or too weak for the road; a run of one never reads it.
+      // 0.72, was 1. What it moves is whose kills they are: the companions' share of the newcomer's
+      // kills is 53 % at 1 (the road as it was) and, on the road as it is now, 35.4 % ± 0.6 at 0.65,
+      // 37.3 ± 0.5 at 0.7 and 38.1 ± 0.6 at 0.72 (100 runs each; the band is 35 to 60; the two fighting
+      // bots, who shoot better, read 26.8 and 28.4 % in 60 confirming runs each). 0.67 read 33.7 ± 1.0
+      // on the first confirming set, under the band. The idle player arrives in about 7 % more runs for
+      // each 0.1; the newcomer's first tries do not tell the steps apart.
+      damageMul: 0.72,
       reaction: 0.35, hit: [[8, 0.75], [20, 0.5], [35, 0.25]], leaveAim: 12, backArc: 90, close: 3,
       guns: { smg:     { damage: 9, interval: 0.1, burst: [3, 5], rest: [0.4, 0.8], mag: 30, reload: 2.0 },
               rifle:   { damage: 34, interval: 1.0, mag: 10, reload: 2.2 },
               shotgun: { damage: [70, 25], range: [6, 12], interval: 1.0, mag: 6, reload: 2.6 } },
-      liftClear: 6, liftFriendDelay: 2, giveBelow: 40, giveClear: 8, selfBelow: 30, fetchWithin: 6,
+      // fight.onMate: an infected whose prey is a companion and which is within this many metres
+      // of them is nobody's own: any companion may shoot it, inside the player's aim too (design
+      // 1.3, rule 2: "unless it is about to hit somebody"; owner's decision I-3). 0: never.
+      fight: { threat: 6, clear: 0.5, guard: 6, onDowned: 2, onMate: 2, scan: 0.2, rays: 6, show: 0.25, topUp: 3, hold: 0.2 },
+      liftClear: 6, liftFriendDelay: 2, giveBelow: 40, giveClear: 8, selfBelow: 30, fetchWithin: 6, fetchAbove: 60,
+      medic: 'shitou', boxes: { zhou: 0, hui: 0, shitou: 2 }, carry: { shitou: 2 },
+      beside: 1.1, crawlTo: 1.2, coming: 0.5, doorWait: 6,
+      hold: { within: 21, passing: 3 },
       lines: { every: 4, repeat: 30, uprightMax: 2 }, sound: { gain: 0.6, voicesEach: 2 },
+    },
+    // How the three companions are drawn (src/campaign/squadlook.js). colours: each one's lamp and
+    // mark (amber, mint, cyan). lamp: the glows, which are no lights: `size` and `back` are metres
+    // across of the chest lamp's and the back lamp's glow where they are, `flash` of the muzzle
+    // flash; a glow is never smaller on the screen than `minPx` CSS pixels (so that a lamp 40 m
+    // away in the fog is still a dot) and never larger than `maxPx`; gain, backGain, flashGain:
+    // how bright (1 is the lamp's own colour); bias: metres toward the eye at which a glow is
+    // tested against what stands before it (the hands and the gun before a chest do not put it
+    // out, a wall does); flashTime: seconds a muzzle flash lasts. floor: the share of its own
+    // colour a figure gives back unlit (the infected's is 0.2), rim: how strongly facets seen
+    // edge-on catch light. blend: seconds in which one pose passes into the next; snap: a call of
+    // set() later than this many seconds after the last takes its pose at once. walkFull: m/s
+    // from which the stride is a full one. recoil: seconds it takes to fall off, metres the gun
+    // comes back, radians its muzzle rises and the chest rocks. stride: metres of ground to one
+    // cycle of the legs, `base` + `perSpeed` for every m/s (5.2 m/s: 3.7 m, 1.4 cycles a second),
+    // and of a crawl. cull: metres round a figure's middle within which all of it lies (the
+    // sphere the camera is asked about).
+    squadLook: {
+      colours: { zhou: 0xffb347, hui: 0x6affb0, shitou: 0x4fd8ff },
+      lamp: { size: 0.34, back: 0.26, flash: 0.55, minPx: 3, maxPx: 120, gain: 1.25, backGain: 1, flashGain: 2.2, bias: 0.12, flashTime: 0.05 },
+      floor: 0.22, rim: 1, blend: 0.22, snap: 0.5, walkFull: 1.2,
+      recoil: { time: 0.07, back: 0.05, rise: 0.07, rock: 0.03 },
+      stride: { base: 1.4, perSpeed: 0.45, crawl: 0.9 },
+      cull: 2.1,
+    },
+    // The companions on the screen and in the notice lane (src/hud.js, src/campaign/squadtalk.js,
+    // src/campaign/squadblip.js). hurt: the share of its health under which a plate's bar is
+    // amber. arc: a trouble arc is turned in steps of `step` degrees, and a companion down
+    // closer than `near` metres has no side to point to. radar: a companion's mark, in design
+    // pixels (the radar is 132 across), and how far a plate's seconds are from zero when they
+    // begin to pulse faster. line: seconds a companion's line stays in the notice lane, shorter
+    // than squad.lines.every, so that one line has gone before the next is said.
+    // talk: what the companions say, and when. keep: seconds an occasion stays worth a line, by
+    // its class (a line that could not be said in that time is not said late: with a line every
+    // 4 s, a rescue waits out two lines before it, a special or a tide one, and small talk is
+    // said at once or not at all). look: seconds
+    // between two looks at the road. standers, hush: metres from the player within which a
+    // Stander that can be seen from there is called out, and within which nobody speaks up.
+    // burster, butcher, spitter: metres within which an awake one is named. low: health under
+    // which the player is told to use the box (no tide on). far, farFor: metres from every
+    // companion on their feet, for that many seconds. supplies: metres from a companion within
+    // which rounds that lie on the road are called. most: how often a line is said in a try at the
+    // most (measured on 12 runs before this was set: the Standers were called 3 to 7 times a run,
+    // more than a third of everything said). hangFrom: metres of the way to a player on the ground
+    // from which the one who sets out says so ("Hang on, I'm coming!"); from nearer, the hand on
+    // the player is what speaks ("Up you get"). after: seconds after a companion's death in which
+    // there is no small talk; nor is there any while somebody of the four lies on the ground.
+    // blip: the two notes before a line, in hertz, low for the first, middle for the second and
+    // high for the third companion; note and gap: seconds a note lasts and from one note's
+    // start to the next's; gain: how loud, before the page's volume (the guns' bus stands at 0.85).
+    squadHud: {
+      hurt: 0.5,
+      arc: { step: 2, near: 1.5 },
+      radar: { r: 3.4 },
+      line: 3.6,
+      talk: {
+        keep: { rescue: 8, special: 6, tide: 5, talk: 3 }, look: 0.5,
+        standers: 24, hush: 9, burster: 8, butcher: 30, spitter: 26,
+        low: 40, far: 16, farFor: 3, supplies: 8, hangFrom: 3, after: 5,
+        most: { standers: 2 },
+      },
+      blip: { gain: 0.05, note: 0.07, gap: 0.085, notes: { zhou: [196, 247], hui: [330, 415], shitou: [523, 659] } },
     },
     // The campaign's own infected (milestone 3). The six types above keep their numbers.
     zombies: {
@@ -546,7 +791,11 @@ export const CONFIG = {
     // are in its files, the phone player's in bot/thumbs.js); above 0, the bots that play with keys and mouse
     // notice a thing after `reaction` seconds and aim every shot with a spread of `aimError` radians, so that
     // the mouse player can be run with the phone player's two numbers and without its thumbs.
-    bot: { speaker: 0, reaction: 0, aimError: 0 },
+    // sleeperPatience is the one number here that is a habit's own and not 0: seconds a bot aims at
+    // one sleeping Stander without a round leaving for it before it gives that one up for the try and
+    // walks on (src/campaign/bot/careful.js; owner's decision I-4). 0: never, which is how the bots of
+    // the prologue played: a run of one is held against those runs with it at 0.
+    bot: { speaker: 0, reaction: 0, aimError: 0, sleeperPatience: 6 },
     // The play HUD of a run (src/campaign/guide.js, src/hud.js). Metres: within `straight` of the
     // goal's own thing (a chain, the control box) the objective's arrow points straight at it and
     // no longer along the way; a named place counts as reached `arrive` short of it, and as ahead
@@ -578,7 +827,8 @@ export const CONFIG = {
     },
     // What a first run is told (src/campaign/coach.js). Seconds: a line stays up `show`, the next
     // comes no sooner than `gap` after it, and one that has waited `drop` since its occasion was
-    // last there is dropped; `cap`: how long health must have stood at the cap. Metres: no line
+    // last there is dropped; `cap`: how long health must have stood at the cap; `least`: a line about
+    // companions, whose moment can pass while it is up, goes with it, but no sooner than this. Metres: no line
     // comes up while an infected that is awake is within `fight`; the gate's control box counts
     // as in view within `gateBox`. viewShare: the part of the view's width, from its middle, in
     // which a thing counts as in view.
@@ -586,9 +836,12 @@ export const CONFIG = {
     // The sleeper's line shows a sleeper (owner's decision E-8): one that sleeps within `sleeper`
     // metres, the middle of its body inside the middle `sleeperShare` of the view both ways (0.5:
     // the middle half), and nothing awake within `sleeperCalm` metres of the player.
+    // `lift` (a run with companions): the line about lifting is said of a companion on the ground no
+    // more than this many metres of path from the player: as far as the squad itself goes back for
+    // one of its own (squad.placeBeyond less the 4 m of src/campaign/squadlife.js).
     coach: {
-      show: 6, gap: 4, drop: 20, fight: 4, cap: 3, gateBox: 20, take: 6, viewShare: 0.8,
-      sleeper: 12, sleeperShare: 0.5, sleeperCalm: 15,
+      show: 6, least: 2, gap: 4, drop: 20, fight: 4, cap: 3, gateBox: 20, take: 6, viewShare: 0.8,
+      sleeper: 12, sleeperShare: 0.5, sleeperCalm: 15, lift: 26,
     },
     // The screens of the mode (src/hud.js, src/main.js). endView: where the finished screen of a
     // chapter looks from and at, each [x, y, z] in the chapter's own metres; the view sways `sway`

@@ -214,6 +214,10 @@ export function createPacing(cfg, rng) {
   let passedLast = false;     // a Dread has passed and no tide has begun since: the next one does not pass
 
   const draw = (range) => range[0] + (range[1] - range[0]) * rng();
+  // Two numbers a squad may have of its own (owner's decision I-14): how many of its tides run, and
+  // the strain that ends one. Where the configuration names none, and always for a survivor alone,
+  // the shared number holds.
+  const ofTide = (name) => (!solo && Number.isFinite(D.tide.squad[name]) ? D.tide.squad[name] : D.tide[name]);
 
   function setState(next, why) {
     orders.push({ kind: 'state', state: next, from: state, why });
@@ -253,7 +257,8 @@ export function createPacing(cfg, rng) {
     // Who is in it: runners among the walkers, and from set points of the way one who lobs
     // (two for a squad) and one who bursts. They take places in the total; they are not added to it.
     tideTypes = [];
-    for (let i = 0; i < total; i++) tideTypes.push(rng() < D.tide.runners ? 'runner' : 'walker');
+    const runners = ofTide('runners');
+    for (let i = 0; i < total; i++) tideTypes.push(rng() < runners ? 'runner' : 'walker');
     const specials = [];
     if (progress >= D.tide.spitterFrom) for (let i = 0; i < (solo ? 1 : 2); i++) specials.push('spitter');
     if (progress >= D.tide.exploderFrom) specials.push('exploder');
@@ -388,7 +393,7 @@ export function createPacing(cfg, rng) {
     const T = D.tide;
     if (team > tide.strainPeak) tide.strainPeak = team;
     if (ebbing) return;
-    mercyTime = team >= T.mercy ? mercyTime + dt : 0;
+    mercyTime = team >= ofTide('mercy') ? mercyTime + dt : 0;
     pulseTimer -= dt;
     while (pulseTimer <= 0 && tide.out < tide.total) {
       // A pulse waits while the level is full, and sends no more than there is room for.

@@ -28,7 +28,7 @@ import { compileLevel } from '../src/campaign/level.js';
 import { LEVEL } from '../src/campaign/levels/c1-oldstreet.js';
 import { createSound } from '../src/campaign/sound.js';
 import { createOmens, dipLevel } from '../src/campaign/omens.js';
-import { createMinuteStage, MINUTE_SECONDS, MINUTE_STEP } from '../tools/lib/sound-minute.js';
+import { createMinuteStage, MINUTE_COMPANY, MINUTE_SECONDS, MINUTE_STEP } from '../tools/lib/sound-minute.js';
 
 // ---- a stand-in for Web Audio that keeps count ------------------------------------------------
 
@@ -193,7 +193,7 @@ test('campaign sound: nothing of the mode exists before a run begins: no node, n
   const omens = createOmens(ctx, host);
   assert.equal(events.listeners, listening, 'making the two parts, as the page does at its start, listens to nothing');
   assert.equal(ctx.audio.context, null, 'and wakes no sound system');
-  assert.deepEqual(sound.snapshot(), { open: false, bed: '', cues: 0, peak: 0, played: 0, dropped: 0, heart: false, held: [] });
+  assert.deepEqual(sound.snapshot(), { open: false, bed: '', cues: 0, peak: 0, played: 0, dropped: 0, heart: false, held: [], guns: { now: 0, peak: 0, played: 0, dropped: 0, own: 0, live: 0 } });
   assert.deepEqual(omens.snapshot(), { dipping: false, lamps: 0, level: 1, warnings: 0 });
 
   // A wave run: the sound system is up, and a minute of the wave game's own events is heard.
@@ -319,6 +319,119 @@ test('campaign sound: no cue can take a voice from the gun, however many there a
     stage.end();
   } finally {
     restore();
+  }
+});
+
+// ---- the companions' guns (brief section 6, row 15) -----------------------------------------------
+
+const SQUAD_GUNS = ['squadRifle', 'squadShotgun', 'squadSmg'];
+/** Where the three stand round a player at the origin who looks north, and what each carries (the minute's own company). */
+const COMPANY = MINUTE_COMPANY;
+const round = (i) => ({ from: COMPANY[i].at, to: { x: 0, y: 1, z: -20 }, kind: 'zombie', normal: null, headshot: false, weaponId: COMPANY[i].gun, source: 'squad', who: COMPANY[i].id, index: i });
+
+test('campaign sound: the scripted minute with all three companions firing through all of it: never more than 24 one-shot voices, companions and cues never hold more than 16 of them, and every shot of the player\'s gun is heard', (t) => {
+  const counts = {};
+  const restore = watch([...GUNS, ...SQUAD_GUNS, 'squadReload'], counts);
+  try {
+    // The minute's own company (tools/lib/sound-minute.js): each fires as fast as its gun fires,
+    // magazine after magazine, for the whole minute (the SMG without the rests between its
+    // bursts): more than any tide asks of them.
+    const stage = minuteStage({ squad: true });
+    const road = stage.audio.road;
+    const stats = stage.audio.stats;
+    const shots = { pistol: 0, rifle: 0, smg: 0 };
+    for (const [, what, payload] of stage.script) if (what === 'weapon:fire') shots[payload.weaponId] += 1;
+    let peakLive = 0;
+    let peakGuns = 0;
+    let peakOwn = 0;
+    stage.run(0, MINUTE_SECONDS, () => {
+      const guns = road.guns();
+      peakLive = Math.max(peakLive, stats.live[0] + stats.live[1]);
+      peakGuns = Math.max(peakGuns, guns);
+      peakOwn = Math.max(peakOwn, guns + road.count());
+    });
+    const sent = stage.squad.rounds;
+    const reloads = stage.squad.reloads;
+    const R = road.stats;
+    t.diagnostic(`row 15, the scripted minute with three companions firing: ${sent} rounds and ${reloads} reloads of theirs sent, ${R.gunsPlayed} played, ${R.gunsDropped} left out; one-shot voices at once ${R.peakLive} of 24 (frame by frame ${peakLive}); companions' voices at once ${R.peakGuns} (frame by frame ${peakGuns}); companions and cues together ${R.peakOwn} (frame by frame ${peakOwn}), so ${24 - R.peakOwn} voices were never theirs; cues at once ${R.peakCues}; the player's shots ${shots.pistol + shots.rifle + shots.smg}, all played`);
+    assert.ok(sent > 300 && reloads > 10, `${sent} rounds, ${reloads} reloads`);
+    assert.equal(R.gunsPlayed + R.gunsDropped, sent + reloads, 'every round and every reload of theirs was asked for');
+    assert.equal(counts.squadRifle + counts.squadShotgun + counts.squadSmg + counts.squadReload, R.gunsPlayed);
+    assert.ok(R.gunsPlayed > 0.9 * (sent + reloads), 'and nearly all were played');
+    assert.ok(R.peakLive <= 24 && peakLive <= 24, `one-shot voices at once: ${R.peakLive} of 24`);
+    assert.ok(R.peakGuns <= 6 && peakGuns <= 6, `the companions held ${R.peakGuns} voices at once`);
+    assert.ok(R.peakGuns >= 4, 'and the scene is dense enough to show it');
+    assert.ok(R.peakCues <= 4);
+    assert.ok(R.peakOwn <= 16 && peakOwn <= 16, `companions and cues together held ${R.peakOwn}: ${24 - R.peakOwn} of the 24 were never theirs`);
+    for (const id of GUNS) assert.equal(counts[id], shots[id], `${id}: every one of its ${shots[id]} shots was played`);
+    assert.deepEqual(stage.part.snapshot().guns, { now: road.guns(), peak: R.peakGuns, played: R.gunsPlayed, dropped: R.gunsDropped, own: R.peakOwn, live: R.peakLive });
+    stage.end();
+  } finally {
+    restore();
+  }
+});
+
+test('campaign sound: a companion\'s gun holds two voices and its third round takes the place of its own oldest; it sounds at 0.6 of the player\'s gun from where the companion stands, and gives its voice to the player\'s shot, never the other way round', () => {
+  assert.deepEqual(CONFIG.campaign.squad.sound, { gain: 0.6, voicesEach: 2 });
+  assert.deepEqual(SQUAD_GUNS.map((id) => [SOUNDS[id].build, SOUNDS[id].gain]), ['rifle', 'shotgun', 'smg'].map((id) => [SOUNDS[id].build, SOUNDS[id].gain]), 'the guns\' own sounds');
+  for (const id of [...SQUAD_GUNS, 'squadReload']) assert.ok(SOUNDS[id].prio < 9 && SOUNDS[id].far > 0, `${id} is placed, and below a gun`);
+  const kept = [...SQUAD_GUNS, 'pistol'].map((id) => SOUNDS[id].build);
+  [...SQUAD_GUNS, 'pistol'].forEach((id, i) => { SOUNDS[id].build = (...args) => { kept[i](...args); return 5; }; });   // every one rings for five seconds
+  try {
+    const stage = minuteStage();
+    const road = stage.audio.road;
+    const stats = stage.audio.stats;
+    const fake = stage.fake;
+    const fire = (i) => { fake.currentTime += 0.05; stage.events.emit('weapon:trace', round(i)); };
+    // Five rounds of the rifle: two voices, and each new round ended the oldest.
+    for (let n = 0; n < 5; n++) fire(0);
+    assert.equal(road.guns(), 2);
+    assert.deepEqual([road.stats.gunsPlayed, road.stats.gunsDropped], [5, 0], 'all five were played');
+    // Its level: the first gain made for a round is the voice's own. From 3 m ahead of the
+    // listener, within the 5 m of full level, it is 0.6 of the gun's; from behind it is less.
+    const before = fake.made.length;
+    fake.currentTime += 0.05;
+    stage.events.emit('weapon:trace', { ...round(0), from: { x: 0, y: 1.7, z: -3 } });
+    const out = fake.made.slice(before).find((n) => n.kind === 'gain');
+    assert.ok(Math.abs(out.gain.value - 0.6 * SOUNDS.rifle.gain) < 1e-9, `level ${out.gain.value}`);
+    assert.equal(road.guns(), 2);
+    assert.ok(out.gain.value < Math.min(...GUNS.map((id) => SOUNDS[id].gain)), 'quieter than any gun in the player\'s hands');
+    // Farther off it is quieter still, and beyond earshot it is not played.
+    const far = { ...round(0), from: { x: 0, y: 1.4, z: -60 } };
+    const mark = fake.made.length;
+    fake.currentTime += 0.05;
+    stage.events.emit('weapon:trace', far);
+    const quiet = fake.made.slice(mark).find((n) => n.kind === 'gain');
+    assert.ok(quiet.gain.value > 0 && quiet.gain.value < 0.3 * SOUNDS.rifle.gain, `60 m off: ${quiet.gain.value}`);
+    const played = road.stats.gunsPlayed;
+    stage.events.emit('weapon:trace', { ...round(0), from: { x: 0, y: 1.4, z: 500 } });
+    assert.equal(road.stats.gunsPlayed, played, 'out of earshot');
+    // The other two: two each, six together; a round that is not the squad's is none of this.
+    for (let n = 0; n < 4; n++) { fire(1); fire(2); }
+    assert.deepEqual([road.guns(), road.stats.peakGuns], [6, 6]);
+    const theirs = road.stats.gunsPlayed;
+    stage.events.emit('weapon:trace', { ...round(0), source: undefined });
+    assert.deepEqual([road.guns(), road.stats.gunsPlayed], [6, theirs], 'the streak of the player\'s own round is no voice of theirs');
+    assert.equal(road.count(), 0, 'and they are no cues');
+    // Eighteen shots of the player fill the pool beside them; the next takes a companion's voice.
+    const shot = () => { fake.currentTime += 0.04; stage.events.emit('weapon:fire', { weaponId: 'pistol', muzzle: null, dir: null, hitZombie: false }); };
+    for (let n = 0; n < 18; n++) shot();
+    assert.equal(stats.live[0], 24, 'the pool is full: 18 shots and 6 voices of the companions');
+    const stolen = stats.stolen;
+    const all = stats.played;
+    shot();
+    assert.deepEqual([stats.played - all, stats.stolen - stolen, road.guns()], [1, 1, 5], 'the player\'s shot was played, in a companion\'s place');
+    // The pool full of the player's shots: a companion's round is left out, and no shot gives way.
+    for (let n = 0; n < 30; n++) shot();
+    assert.equal(road.guns(), 0);
+    const dropped = road.stats.gunsDropped;
+    const taken = stats.stolen;
+    fire(2);
+    assert.deepEqual([road.stats.gunsDropped - dropped, stats.stolen - taken, road.guns()], [1, 0, 0]);
+    stage.end();
+    assert.equal(road.guns(), 0, 'nothing of them outlives the run');
+  } finally {
+    [...SQUAD_GUNS, 'pistol'].forEach((id, i) => { SOUNDS[id].build = kept[i]; });
   }
 });
 

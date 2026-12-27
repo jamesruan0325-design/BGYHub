@@ -13,7 +13,8 @@
 //   x, z, yaw        where it stands and where it aims (yaw as src/player.js has it: 0 looks along -Z)
 //   health, maxHealth
 //   down, dead       down: on the ground with the bar running (alive, and the pistol still works)
-//   downs            times gone down that still count: it picks the bar (0: the first, the longest)
+//   downs            times gone down that still count: it picks the bar (0: the first, the longest;
+//                    from the last bar on a medicine box counts back from the last bar)
 //   bar, barMax      seconds left on the ground, and what the bar started with
 //   boxes, carry     medicine boxes carried, and the most it can carry
 //   act              null, or the action in work: {kind: 'lift' | 'box', target, t}
@@ -31,12 +32,15 @@
  *   failed(list) -> null | 'dead' | 'allDown'   the chapter is lost: the human is dead, or all of a squad are down at once
  *   alone(s, list) -> boolean                   every other survivor is down or dead (or there is none)
  *   canLift(by, s) -> boolean;  lift(by, s) -> boolean     the lifted stands with liftHealth
- *   boxTarget(by, list) -> record | null        whom a box used by `by` would heal now
- *   useBox(by, list) -> null | {target, healed, stood, bar}
- *   work(by, kind, list, dt, target?) -> {kind, target, progress, done, result}   a held action, 3 s
+ *   canTreat(by, s) -> boolean                  `by` could use a box on `s`, somebody else, now
+ *   boxTarget(by, list) -> record | null        whom a box used by `by` would heal now: a friend worse off than they are, under the aim, or themselves
+ *   useBox(by, list, target?) -> null | {target, healed, stood, bar}   on `target`, or on whom boxTarget says
+ *   heldFor(by) -> record | null                whom the box is being held for (work, 'box'), while they can take it
+ *   work(by, kind, list, dt, target?) -> {kind, target, progress, done, result}   a held action, 3 s;
+ *                                               a box goes to the one its hold began for
  *   stop(by)                                    the hold was let go (or the game paused): from zero again
  *   takeBox(s) -> boolean                       picks a box up if there is room
- *   shelter(list) -> [records that came back]   a shelter gives every bar back whole and the dead return
+ *   shelter(list)                               a shelter gives every bar back whole: the next fall is the first
  *   store(list) -> plain data for a checkpoint;  restore(list, data, least?) -> list
  */
 export function createSurvivorRules(cfg) {
@@ -130,21 +134,30 @@ export function createSurvivorRules(cfg) {
     return true;
   }
 
+  /**
+   * May `by` use a box on `s`, somebody else: with a box in hand and on their feet, on one who is
+   * hurt (under box.friendBelow health; whoever lies on the ground is) and within reach?
+   */
+  function canTreat(by, s) {
+    return s !== by && !by.dead && !by.down && by.boxes > 0 && !s.dead && s.health < B.friendBelow && inReach(by, s);
+  }
+
   function boxTarget(by, list) {
     if (by.dead || by.boxes <= 0) return null;
     // On the ground a box is for nobody, unless there is nobody left to do the lifting.
     if (by.down) return alone(by, list) ? by : null;
-    // A friend who needs it, close and under the aim, comes first; the prompt names them.
+    // A friend who needs it more than the one who holds it, close and under the aim, comes first;
+    // the prompt names them. (Not one who is better off: players at 15 and 16 health lost
+    // their box to a friend who had more and stood in the way.)
     const aimX = -Math.sin(by.yaw);
     const aimZ = -Math.cos(by.yaw);
     let friend = null;
     let best = -Infinity;
     for (const s of list) {
-      if (s === by || s.dead || !(s.health < B.friendBelow)) continue;
+      if (!canTreat(by, s) || !(s.health < by.health)) continue;
       const dx = s.x - by.x;
       const dz = s.z - by.z;
       const d = Math.hypot(dx, dz);
-      if (d > cfg.useRange) continue;
       const along = d > 1e-6 ? (dx * aimX + dz * aimZ) / d : 1;
       if (along < cosCone - 1e-9 || along <= best) continue;
       best = along;
@@ -154,8 +167,7 @@ export function createSurvivorRules(cfg) {
     return by.health < by.maxHealth ? by : null;
   }
 
-  function useBox(by, list) {
-    const target = boxTarget(by, list);
+  function useBox(by, list, target = boxTarget(by, list)) {
     if (!target) return null;
     by.boxes -= 1;
     const before = target.health;
@@ -169,11 +181,14 @@ export function createSurvivorRules(cfg) {
     } else {
       target.health = Math.min(target.maxHealth, target.health + B.heal);
     }
-    // The box also gives one step of the bar back: the next time down is a longer one again.
+    // The box also gives one step of the bar back: the next time down is a longer one again
+    // (12 to 25, 25 to 40). The step is taken from the bar that would come next, not from the
+    // count of falls: after the third fall and every later one the next bar is the last, and a
+    // box makes it the one before the last.
     // Not one's own box used on the ground: there it stands in for the lift that nobody is left
     // to give, and a lift gives no step back. (With a step back there too, a survivor who is
     // alone would only ever see the first bar: every way to their feet would reset it.)
-    if (!(stood && target === by)) target.downs = Math.max(0, target.downs - 1);
+    if (!(stood && target === by)) target.downs = Math.max(0, Math.min(target.downs, cfg.downBars.length - 1) - 1);
     return { target, healed: target.health - before, stood, bar: barFor(target.downs) };
   }
 
@@ -181,8 +196,21 @@ export function createSurvivorRules(cfg) {
     by.act = null;
   }
 
+  /**
+   * Whom the box in the hand is being held for, while they can still take it: a hold that has begun
+   * is theirs until it is done or let go, whoever steps under the aim meanwhile. (In a fight
+   * everybody is hurt and close: asked anew in every step, the ring of a player at 20 health
+   * emptied each time a companion crossed their view.) null: nobody, and boxTarget says who.
+   */
+  function heldFor(by) {
+    const s = by.act && by.act.kind === 'box' && by.boxes > 0 && !by.down ? by.act.target : null;
+    if (!s || s.dead) return null;
+    if (s === by) return s.health < s.maxHealth ? s : null;
+    return canTreat(by, s) ? s : null;
+  }
+
   function work(by, kind, list, dt, wanted) {
-    const target = kind === 'lift' ? wanted : boxTarget(by, list);
+    const target = kind === 'lift' ? wanted : heldFor(by) || boxTarget(by, list);
     const able = kind === 'lift' ? !!target && canLift(by, target) : !!target;
     if (!able) {
       by.act = null;
@@ -194,7 +222,7 @@ export function createSurvivorRules(cfg) {
     by.act.t += dt > 0 ? dt : 0;
     if (by.act.t < need) return { kind, target, progress: by.act.t / need, done: false, result: null };
     by.act = null;
-    const result = kind === 'lift' ? lift(by, target) : useBox(by, list);
+    const result = kind === 'lift' ? lift(by, target) : useBox(by, list, target);
     return { kind, target, progress: 1, done: true, result };
   }
 
@@ -204,19 +232,14 @@ export function createSurvivorRules(cfg) {
     return true;
   }
 
+  /**
+   * A shelter was reached: everybody's count of falls starts again, so that whoever goes down
+   * next has the first and longest bar. Nobody is stood up by it, no health is given, and a bar
+   * that runs at that moment runs on as it is. (The dead who return there are the caller's: they
+   * need a body and a place, src/campaign/squadlife.js, back().)
+   */
   function shelter(list) {
-    const back = [];
-    for (const s of list) {
-      s.downs = 0;
-      if (s.dead) {
-        s.dead = false;
-        s.health = cfg.liftHealth;
-        back.push(s);
-      }
-      if (s.down) { s.down = false; s.bar = 0; s.health = Math.max(s.health, cfg.liftHealth); }
-      s.act = null;
-    }
-    return back;
+    for (const s of list) s.downs = 0;
   }
 
   /** What a checkpoint keeps of each survivor (design 6.6): plain numbers and flags. */
@@ -249,6 +272,6 @@ export function createSurvivorRules(cfg) {
 
   return {
     makeSurvivor, barFor, hurt, goDown, hitWhileDown, update, failed, alone,
-    canLift, lift, boxTarget, useBox, work, stop, takeBox, shelter, store, restore,
+    canLift, lift, canTreat, boxTarget, useBox, heldFor, work, stop, takeBox, shelter, store, restore,
   };
 }

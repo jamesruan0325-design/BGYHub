@@ -2,7 +2,7 @@
 //
 // The phone player (botKind 'thumbs', src/campaign/bot/thumbs.js) plays through touch events. This
 // reads the events as they arrived at the page's touch layer and says where they go beyond what
-// the owner allows a thumb (brief of workflow B2, section 4). It knows nothing of the bot: the
+// the owner allows a thumb. It knows nothing of the bot: the
 // numbers below are the owner's, written here a second time on purpose, so that a change of the
 // bot's own constants shows up as a breach or as a failing test, not as a quiet new limit.
 //

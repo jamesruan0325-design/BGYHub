@@ -434,8 +434,18 @@ export const LEVEL = {
   // a body is through it (src/campaign/events.js, through()); a run that starts there finds the
   // event over and the door open. `yaw`: where a run that starts there looks (up the road); the
   // chapter's start has none and takes the start's own view.
+  // The start's places are where the three wait while the first shutter is down (the player's
+  // own first, then the left, the right and the rear companion's): two beside the car, inside
+  // the first view of a wide page (the view looks at the gun's table, 45 degrees right of the
+  // shutter; they stand 30 and 50 degrees right of that, outside the line of fire of a gun that
+  // points where the view looks), and one beside the shutter's west post. Nobody stands between
+  // the player and a table, the chain or the door. An upright phone's first view is 19 degrees
+  // to a side, which is all line of fire or wall: there nobody is in the first picture.
   checkpoints: [
-    { id: 'start', at: [0, 13], zh: '红星汽修', en: 'Red Star Auto', spawn: [[0, 13], [-2, 14.5], [2, 14.5], [0, 16]] },
+    { id: 'start', at: [0, 13], zh: '红星汽修', en: 'Red Star Auto', spawn: [[0, 13], [3.8, 11.9], [3.8, 13.3], [-3.6, 8.5]] },
+    // (Of a checkpoint's `spawn` the first place is the player's. The three after it are where
+    // the companions wait, and are read in the room the chapter starts in alone: at a checkpoint
+    // up the road the squad stands in its slots round the player, src/campaign/squad.js.)
     { id: 'market', at: [18, -161.5], yaw: 0, zh: '农贸市场北门', en: 'Market north door', spawn: [[17, -162], [19, -162], [17, -164.5], [19, -164.5]] },
     // The far side of the gate (owner's decision D-1): whoever has held the gate and got through
     // does not hold it again. The four stand in the open between the gate and the notice wall.
@@ -445,7 +455,9 @@ export const LEVEL = {
   // at: the thing the player uses to start the event. The gate's control box stands by the gate
   // wall, east of the gate; the loudspeaker is 5.5 m up a pole 3.5 m farther east.
   events: [
-    { id: 'gate', kind: 'gate', at: [5.5, -230.5], door: 'gate', seconds: 60, speaker: { at: [9, -229], height: 5.5 } },
+    // posts: where the companions at the player's sides stand while the gate opens: at the wall's
+    // two ends beside the opening, clear of the way through it and of the control box.
+    { id: 'gate', kind: 'gate', at: [5.5, -230.5], door: 'gate', seconds: 60, speaker: { at: [9, -229], height: 5.5 }, posts: { left: [-6, -230.8], right: [7.5, -230.8] } },
   ],
 
   rounds: [],                // the Gong-Beater's loops (milestone 3)

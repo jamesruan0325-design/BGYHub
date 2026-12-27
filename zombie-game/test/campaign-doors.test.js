@@ -39,6 +39,17 @@ const { createCampaign, PARTS } = await import('../src/campaign/index.js');
 
 const STEP = 1 / 60;
 const R = CONFIG.campaign.rules;
+
+/**
+ * A scene of one survivor: runs `scene` with the squad's size at 1 (it is read when a run is
+ * entered), whatever the game ships, and puts the number back.
+ */
+function alone(scene) {
+  const S = CONFIG.campaign.squad;
+  const size = S.size;
+  S.size = 1;
+  try { return scene(); } finally { S.size = size; }
+}
 const G = CONFIG.campaign.events.gate;
 const MATERIALS = ['concrete', 'metal', 'wood', 'paint', 'matte', 'glow', 'signGlow', 'signLit', 'signFlicker'];
 const HEARD = ['campaign:door', 'campaign:use', 'campaign:ring', 'campaign:gate', 'campaign:notice', 'campaign:speaker', 'campaign:state', 'campaign:spawn'];
@@ -84,7 +95,8 @@ function play(things, moves, ring = createRing()) {
 
 test('ring: the numbers are the design\'s, and the kinds are in the order of its table', () => {
   assert.deepEqual([R.useRange, R.still.speed, R.still.delay, R.still.leave, R.chainTime, R.eventUseTime], [1.6, 0.5, 0.4, 1.0, 3, 1]);
-  assert.deepEqual(USE_ORDER, ['kick', 'lift', 'fuse', 'chain', 'event']);
+  // ('mate' is the design's "lift": a companion on the ground.)
+  assert.deepEqual(USE_ORDER, ['kick', 'mate', 'fuse', 'chain', 'event']);
 });
 
 test('ring: what is in reach is what lies within 1.6 m, wherever the body looks', () => {
@@ -106,14 +118,14 @@ test('ring: when several things are in reach the first is the table\'s, then the
   const at = (kind, x, id = kind) => ({ id, kind, x, z: 0, time: 1, still: true });
   const rows = [
     // the things, the one that is worked
-    [[at('chain', 0.2), at('lift', 1.5)], 'lift'],
-    [[at('lift', 0.1), at('kick', 1.5)], 'kick'],
+    [[at('chain', 0.2), at('mate', 1.5)], 'mate'],
+    [[at('mate', 0.1), at('kick', 1.5)], 'kick'],
     [[at('chain', 0.1), at('fuse', 1.2)], 'fuse'],
     [[at('event', 0.1), at('chain', 1.4)], 'chain'],
-    [[at('event', 0.3), at('fuse', 1.0), at('lift', 1.2), at('kick', 1.5), at('chain', 0.5)], 'kick'],
+    [[at('event', 0.3), at('fuse', 1.0), at('mate', 1.2), at('kick', 1.5), at('chain', 0.5)], 'kick'],
     [[at('chain', 1.0, 'far'), at('chain', 0.4, 'near')], 'near'],
     [[at('chain', 0.4, 'first'), at('chain', -0.4, 'second')], 'first'],
-    [[at('lift', 1.7), at('chain', 1.0)], 'chain'],                       // a lift out of reach does not count
+    [[at('mate', 1.7), at('chain', 1.0)], 'chain'],                       // a lift out of reach does not count
     [[at('nonsense', 0.1), at('event', 1.0)], 'event'],                   // a kind the table does not have comes last
   ];
   for (const [things, expected] of rows) {
@@ -155,7 +167,7 @@ test('ring: a table of cases for how the ring begins, fills, breaks and is full'
     { name: 'a thing that stops refusing is worked from zero',
       things: [{ ...CHAIN, blocked: 'outside' }], moves: [[5, still], [3.1, { ...still, things: [CHAIN] }]], done: [['chain', 8, 'still']] },
     { name: 'a thing of an earlier kind coming into reach takes the ring, from zero',
-      moves: [[2, still], [3.2, { ...still, things: [CHAIN, { id: 'friend', kind: 'lift', x: 0, z: 1, time: R.liftTime, still: true }] }]], done: [['friend', 5, 'still']] },
+      moves: [[2, still], [3.2, { ...still, things: [CHAIN, { id: 'friend', kind: 'mate', x: 0, z: 1, time: R.liftTime, still: true }] }]], done: [['friend', 5, 'still']] },
     { name: 'after a pause the ring starts from zero, and so does the standing',
       moves: [[2, still], [3.3, { ...still, reset: true }], [0.2, still]], done: [['chain', 5.4, 'still']] },
     { name: 'a full ring is empty again: a thing that stays is worked a second time',
@@ -613,9 +625,9 @@ function atTheGate(options) {
   return s;
 }
 
-test('parts: the list of a run is checkpoint, use, doors, gate, road, items, survivor, touch, guide, omens, sound, coach, tidy', () => {
+test('parts: the list of a run is checkpoint, use, doors, gate, squad, road, items, survivor, touch, guide, omens, sound, coach, squadtalk, squadblip, tidy', () => {
   const s = stage();
-  assert.deepEqual(s.campaign.parts.map((p) => p.name), ['checkpoint', 'use', 'doors', 'gate', 'road', 'items', 'survivor', 'touch', 'guide', 'omens', 'sound', 'coach', 'tidy']);
+  assert.deepEqual(s.campaign.parts.map((p) => p.name), ['checkpoint', 'use', 'doors', 'gate', 'squad', 'road', 'items', 'survivor', 'touch', 'guide', 'omens', 'sound', 'coach', 'squadtalk', 'squadblip', 'tidy']);
   assert.deepEqual(s.snap().gate, { id: null, state: 'none' }, 'no chapter yet');
 });
 
@@ -735,7 +747,7 @@ test('doors: a run that begins beyond the first shutter has it open, the clock r
   assert.deepEqual([t.snap().doors.steps.shutterA, t.snap().doors.opened, t.snap().road.resting, t.snap().clock], [0, false, true, 0]);
 });
 
-test('doors: the last shutter refuses while the player is not inside ("step further inside"); pulled down from inside in 3 s it finishes the chapter', () => {
+test('doors: the last shutter refuses while the player is not inside ("step further inside"); pulled down from inside in 3 s it finishes the chapter', () => alone(() => {
   const s = onTheRoad();
   const p = places(s);
   const r = s.player.radius;
@@ -787,9 +799,9 @@ test('doors: the last shutter refuses while the player is not inside ("step furt
   t.player.pos.set(0, 0, -277);
   t.run(6);
   assert.deepEqual([t.snap().state, t.snap().zone, t.snap().use.id], ['playing', 'shelterB', null]);
-});
+}));
 
-test('doors: the last shutter says "not everyone is inside" only when another living survivor is still outside', () => {
+test('doors: the last shutter says "not everyone is inside" only when another living survivor is still outside', () => alone(() => {
   const s = onTheRoad();
   const p = places(s);
   const r = s.player.radius;
@@ -827,10 +839,10 @@ test('doors: the last shutter says "not everyone is inside" only when another li
   assert.deepEqual([zh['campaign.use.doorway'], en['campaign.use.doorway']], ['再往里走一步', 'Step further inside']);
   assert.ok(zh['campaign.use.outside'] && en['campaign.use.outside'] && zh['campaign.use.outside'] !== zh['campaign.use.doorway']);
   assert.ok(!/[\u3400-\u9fff]/.test(en['campaign.use.doorway']), 'no Chinese in the English line');
-});
+}));
 
 test('gate: the refills of its hold take their share of runners from the gate\'s own numbers, not from the tide\'s', () => {
-  assert.deepEqual([G.solo.runners, G.squad.runners], [0.35, 0.35]);
+  assert.deepEqual([G.solo.runners, G.squad.runners], [0.35, 0.5]);
   const level = compileLevel(LEVEL, { doors: 'open' });
   const road = level.zones.find((z) => z.id === 'checkpoint');
   /** The share of runners among the refills of 150 holds of 60 s, with the tide's share set to `tide`. */
@@ -860,7 +872,7 @@ test('gate: the refills of its hold take their share of runners from the gate\'s
     assert.ok(Math.abs(solo.share - 0.35) < 0.02, `tide ${tide}: ${solo.share} of ${solo.n} refills run`);
   }
   const squad = share(1, false, asIs);
-  assert.ok(Math.abs(squad.share - 0.35) < 0.02, `a squad: ${squad.share} of ${squad.n}`);
+  assert.ok(Math.abs(squad.share - 0.5) < 0.02, `a squad: ${squad.share} of ${squad.n}`);
   // The number is the one that is read: another value moves the share with it.
   const more = share(0, true, (h) => ({ ...h, runners: 0.8 }));
   assert.ok(Math.abs(more.share - 0.8) < 0.02, `0.8 asked: ${more.share}`);
@@ -869,7 +881,7 @@ test('gate: the refills of its hold take their share of runners from the gate\'s
   assert.equal(none.share, 1);
   // What the hold tells the director carries the number.
   assert.equal(gateHold(CONFIG.campaign, { solo: true, step: 0, elapsed: 0, seconds: 60, notices: 0 }).runners, 0.35);
-  assert.equal(gateHold(CONFIG.campaign, { solo: false, step: 0, elapsed: 0, seconds: 60, notices: 0 }).runners, 0.35);
+  assert.equal(gateHold(CONFIG.campaign, { solo: false, step: 0, elapsed: 0, seconds: 60, notices: 0 }).runners, 0.5);
 });
 
 test('gate: standing still never starts it; one second of the use control does, once, and the director holds', () => {
@@ -902,7 +914,7 @@ test('gate: standing still never starts it; one second of the use control does, 
   assert.equal(s.campaign.part('gate').start(), false);
 });
 
-test('gate: four steps of 15 s; the leaves slide for 1.5 s and then the opening is 2 m wider; a notice every 15 s; the time up ends the hold', () => {
+test('gate: four steps of 15 s; the leaves slide for 1.5 s and then the opening is 2 m wider; a notice every 15 s; the time up ends the hold', () => alone(() => {
   const s = atTheGate({ seed: 3 });
   const c = s.campaign.chapter;
   const mesh = c.world.group.getObjectByName('level:door:gate');
@@ -958,9 +970,9 @@ test('gate: four steps of 15 s; the leaves slide for 1.5 s and then the opening 
   // Notice runners came, never more than the notices called.
   const called = s.of('campaign:spawn').filter((e) => e.why === 'notice').length;
   assert.ok(called > 0 && called <= 6, `${called} runners came by the notices`);
-});
+}));
 
-test('gate: the hold does not end before step 2 for a player who slips through the first opening; from step 2 it ends at once', () => {
+test('gate: the hold does not end before step 2 for a player who slips through the first opening; from step 2 it ends at once', () => alone(() => {
   const s = atTheGate();
   const t0 = s.at('campaign:gate', (e) => e.state === 'start')[0];
   s.run(17);
@@ -990,7 +1002,7 @@ test('gate: the hold does not end before step 2 for a player who slips through t
   t.player.pos.set(0, 0, -232.8 - t.player.radius - 0.05);
   t.step();
   assert.equal(t.snap().gate.hold, false);
-});
+}));
 
 test('gate: a 5 s pause in step 2 changes the remaining time by nothing, and the ring, the slide and the notices wait with it', () => {
   const s = atTheGate();
@@ -1013,7 +1025,7 @@ test('gate: a 5 s pause in step 2 changes the remaining time by nothing, and the
   assert.ok(Math.abs(before.gate.remaining - (60 - 33)) < 3 * STEP);
 });
 
-test('gate: the loudspeaker is found by a shot the way a drum is; 60 health; out, it saves 15 s once and no runner is called after', () => {
+test('gate: the loudspeaker is found by a shot the way a drum is; 60 health; out, it saves 15 s once and no runner is called after', () => alone(() => {
   const s = atTheGate({ seed: 5 });
   const c = s.campaign.chapter;
   const gate = s.campaign.part('gate');
@@ -1092,7 +1104,7 @@ test('gate: the loudspeaker is found by a shot the way a drum is; 60 health; out
   assert.equal(s.ctx.barrels.name, 'arena barrels');
   assert.equal(c.barrels.raycast(eye, dir, 60), null, 'put away with the chapter');
   assert.deepEqual(s.snap().gate, { id: null, state: 'none' });
-});
+}));
 
 test('gate: failing and finishing work in every state of the doors: shut in, on the road, in the hold, with the gate half open', () => {
   const cases = [
@@ -1239,7 +1251,8 @@ test('bot: the idle bot works the first chain within seconds, starts the gate wi
   const doorAt = (id, step) => s.heard.find((h) => h.name === 'campaign:door' && h.e.id === id && h.e.step === step);
   const firstOpen = doorAt('shutterA', 1);
   assert.ok(firstOpen.time < 8 && !firstOpen.e.resumed, `the first shutter was up after ${firstOpen.time.toFixed(1)} s, by its chain`);
-  assert.deepEqual(s.of('campaign:ring').filter((e) => e.state === 'done').map((e) => [e.id, e.by]), [['shutterA', 'still'], ['gate', 'use'], ['shutterB', 'still']]);
+  // (Standing still beside a companion on the ground lifts them too: whoever fell in the hold is not of this test.)
+  assert.deepEqual(s.of('campaign:ring').filter((e) => e.state === 'done' && !e.id.startsWith('mate:')).map((e) => [e.id, e.by]), [['shutterA', 'still'], ['gate', 'use'], ['shutterB', 'still']]);
   // The use control was held at the control box and nowhere else.
   assert.ok(log.used.length >= 60 && log.used.length < 150, `${log.used.length} steps of the use control`);
   for (const [x, z] of log.used) assert.ok(Math.hypot(x - 5.5, z + 230.5) <= R.useRange + 0.1, `use held at ${x}, ${z}`);
@@ -1263,12 +1276,15 @@ test('bot: the shooter does the same, fighting; it leaves the loudspeaker alone 
   assert.equal(log.habits.has('speaker'), false);
   // Backing away from a crowd through the half-open gate it may brush the end of a leaf and slide along it, as
   // a person does; it is never held there (the walking habits alone never touch a door: the idle bot above).
-  assert.ok(log.walkedInto < 120, `${log.walkedInto} steps against a door`);
+  // How long it slides is the run's: over seeds 1 to 10 it was 0 steps in seven runs and 18, 36 and 162 in
+  // the others (0 in eight, 38 and 85 in the others, before the companions' waiting places were moved; this
+  // seed had 0 then).
+  assert.ok(log.walkedInto < 240, `${log.walkedInto} steps against a door`);
   const end = s.heard.find((h) => h.name === 'campaign:gate' && h.e.state === 'end');
   const t0 = s.at('campaign:gate', (e) => e.state === 'start')[0];
   assert.ok(end.time - t0 >= 30 - 2 * STEP, `the hold lasted ${(end.time - t0).toFixed(1)} s`);
 
-  // With the number at 2: two seconds into the hold it shoots the loudspeaker out, and the hold is shorter by its 15 s.
+  // With the number at 2: two seconds into the hold it shoots the loudspeaker out, and the gate may be passed 15 s sooner.
   const on = botRun('shooter', { seed: 2, set: { speaker: 2 } });
   assert.equal(on.s.snap().state, 'done');
   const out = on.s.heard.find((h) => h.name === 'campaign:speaker' && h.e.state === 'out');
@@ -1277,6 +1293,7 @@ test('bot: the shooter does the same, fighting; it leaves the loudspeaker alone 
   assert.equal(out.e.saved, 15);
   assert.ok(on.log.habits.has('speaker'));
   assert.equal(on.s.of('campaign:notice').length, 0, 'before the first notice: none was played');
-  const endOn = on.s.heard.find((h) => h.name === 'campaign:gate' && h.e.state === 'end');
-  assert.ok(endOn.time - start < end.time - t0, `the hold lasted ${(endOn.time - start).toFixed(1)} s against ${(end.time - t0).toFixed(1)} s`);
+  // (Read at the gate itself, not at the bot's walking through it: when it goes is a matter of its fight.)
+  const opened = (run, from) => run.heard.find((h) => h.name === 'campaign:door' && h.e.id === 'gate' && h.e.step === G.passFrom).time - from;
+  assert.ok(Math.abs(opened(s, t0) - opened(on.s, start) - out.e.saved) < 0.1, `the gate could be passed after ${opened(on.s, start).toFixed(1)} s against ${opened(s, t0).toFixed(1)} s`);
 });

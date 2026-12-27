@@ -5,7 +5,12 @@
 // walker that takes it in the head falls without waking the others. A round that misses, or one
 // that hits the body, wakes it, and then the fight habit has the step.
 //
-// It leaves alone what stands behind it, and what it has not seen.
+// It leaves alone what stands behind it, and what it has not seen. And it does not wait for ever:
+// when it has aimed at one of them for CONFIG.campaign.bot.sleeperPatience seconds and no round
+// has left for it (the mark is too small for its hands from where it stands: a head over a car's
+// roof, 24 m off, for a thumb), it gives that one up for the try and walks on, as a person would;
+// the seconds are counted from the last round at it. With 0 it never gives one up.
+import { CONFIG } from '../../config.js';
 import { angleDelta } from '../../mathutil.js';
 
 const SNIPE_RANGE = 24;        // metres: farther off the head is too small a mark at night
@@ -22,11 +27,21 @@ export function createCareful(ctx, me) {
   let waitFor = 0;
   let offX = 0;
   let offY = 0;
+  const aimed = new Map();       // a sleeper → seconds aimed at it since the last round at it
+  const given = new Set();       // the sleepers given up for this try
 
   function reset() {
     target = null;
     held = 0;
     waitFor = 0;
+    aimed.clear();
+    given.clear();
+  }
+
+  /** Seconds at one sleeper without a round before it is given up; 0: never. */
+  function patience() {
+    const B = CONFIG.campaign.bot;
+    return B && B.sleeperPatience > 0 ? B.sleeperPatience : 0;
   }
 
   function newError() {
@@ -46,7 +61,7 @@ export function createCareful(ctx, me) {
     const mine = fields.metresAt(pos.x, pos.z);
     let pick = null;
     for (const e of me.asleep) {
-      if (!e.seen || e.d > SNIPE_RANGE) continue;
+      if (!e.seen || e.d > SNIPE_RANGE || given.has(e.z)) continue;
       const at = fields.metresAt(e.z.pos.x, e.z.pos.z);
       if (mine !== null && at !== null && at < mine - AHEAD_SLACK) continue;
       pick = e;
@@ -71,6 +86,21 @@ export function createCareful(ctx, me) {
       waitFor = BETWEEN;
       held = 0;
       newError();
+      aimed.set(target, 0);
+      return true;
+    }
+    const limit = patience();
+    if (limit > 0) {
+      const t = (aimed.get(target) || 0) + dt;
+      aimed.set(target, t);
+      if (t >= limit - 1e-9) {
+        // No round in all that time: this one is left where it stands, and the way goes on.
+        given.add(target);
+        me.stats.gaveUp += 1;
+        target = null;
+        held = 0;
+        return false;
+      }
     }
     return true;
   }

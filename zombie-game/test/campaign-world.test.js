@@ -46,7 +46,9 @@ function horde() {
     list,
     get count() { return list.length; },
     spawn(type, x, z, mods, opts) {
-      const record = { type, def: CONFIG.zombies[type], alive: true, dormant: !!(opts && opts.dormant), state: 'chase', pos: { x, y: 0, z }, yaw: 0, fx: 0, fz: -1 };
+      const def = CONFIG.zombies[type];
+      // radius, height: what a survivor's own collision reads of a zombie (src/player.js).
+      const record = { type, def, alive: true, dormant: !!(opts && opts.dormant), state: 'chase', pos: { x, y: 0, z }, yaw: 0, fx: 0, fz: -1, radius: def.radius, height: def.height };
       list.push(record);
       return record;
     },
@@ -987,7 +989,12 @@ test('campaign: a visit swaps the world, the path field, the drums and the survi
     assert.equal(ctx.nav, c.fields.bySurvivor[0]);
     assert.equal(ctx.barrels, c.barrels);
     assert.notEqual(ctx.survivors, waveSurvivors);
-    assert.deepEqual(ctx.survivors, [s.player]);
+    // The run's list: the player's own object first, then the companions, and a path field for each.
+    assert.equal(ctx.survivors.length, CONFIG.campaign.squad.size);
+    assert.equal(ctx.survivors[0], s.player);
+    assert.deepEqual(ctx.survivors.slice(1).map((b) => b.id), ['zhou', 'hui', 'shitou']);
+    assert.equal(ctx.navs, c.fields.bySurvivor);
+    assert.equal(ctx.navs.length, ctx.survivors.length);
     assert.equal(c.world.group.visible, true);
     assert.equal(c.barrels.list.length, 5);
     assert.equal(c.world.colliders.length, c.level.colliders.length + 5, 'the drums block in the world\'s list, every visit the same five');
@@ -997,7 +1004,9 @@ test('campaign: a visit swaps the world, the path field, the drums and the survi
     assert.equal(ctx.nav.isWalkable(0, 7.25), false, 'and the path field of the visit knows it');
     assert.deepEqual([s.player.pos.x, s.player.pos.z], [0, 13]);
     assert.equal(ctx.scene.children.length, children, 'the scene has the children it had');
-    assert.equal(campaign.group.children.length, 1, 'the chapter is built once');
+    // Under the mode's group: the chapter, built once, and the companions' figures for the length of the run.
+    assert.deepEqual(campaign.group.children.map((o) => o.name).filter((n) => n !== 'squad:look').length, 1, 'the chapter is built once');
+    assert.equal(campaign.group.children.filter((o) => o.name === 'squad:look').length, 1, 'the figures of this run');
     const snap = campaign.snapshot();
     assert.deepEqual([snap.chapter, snap.state, snap.done, snap.failed, snap.zone, snap.time], ['c1', 'playing', false, false, 'shelterA', 0]);
     assert.ok(snap.metres < 0.05 && snap.progress < 0.001);
@@ -1005,9 +1014,12 @@ test('campaign: a visit swaps the world, the path field, the drums and the survi
     campaign.step(1 / 60);
     games.enter('wave');
     assert.deepEqual(held(), arena, 'the arena\'s world, path field, drums and survivors');
+    assert.deepEqual(ctx.survivors, [s.player], 'the wave game\'s list is the player alone');
+    assert.equal(ctx.navs, null, 'and no list of fields is left in the context');
     assert.equal(c.world.group.visible, false);
     assert.equal(campaign.snapshot().state, 'none');
     assert.equal(ctx.scene.children.length, children);
+    assert.equal(campaign.group.children.length, 1, 'left: the chapter stays, hidden, and nothing of a companion with it');
   }
   assert.deepEqual(s.calls.filter((line) => line.includes('false')).length, 6, 'the arena was hidden and its drums put away three times');
   assert.deepEqual(ended, []);
@@ -1150,4 +1162,41 @@ test('campaign: the run follows the player along the way, finishes when the last
   s.events.emit('player:died', {});
   campaign.step(1 / 60);
   assert.equal(ended.length, 3);
+});
+
+test('fields: as many fields as survivors were last placed, each on its survivor, in one list for good', () => {
+  const level = compileLevel(LEVEL);
+  const fields = createFields(level);
+  const list = fields.bySurvivor;
+  assert.equal(list.length, 1);
+  const start = level.start;
+  const four = [{ x: start.x, z: start.z }, { x: start.x - 1.5, z: start.z + 1 }, { pos: { x: start.x + 1.5, z: start.z + 1 } }, { x: start.x, z: start.z + 2 }];
+  fields.place(four);
+  assert.equal(fields.bySurvivor, list, 'the same list object: whoever was handed it holds the new fields too');
+  assert.equal(list.length, 4);
+  assert.equal(new Set(list).size, 4, 'four grids of their own');
+  four.forEach((s, i) => {
+    const p = s.pos || s;
+    assert.ok(list[i].distanceTo(p.x, p.z) < 0.6, `field ${i} leads to survivor ${i}`);
+    assert.equal(list[i].reach, CONFIG.campaign.fields.reach);
+  });
+  assert.ok(list[1].distanceTo(start.x, start.z) > 1, 'and not to the first survivor');
+  // Each has its turn: four turns of 0.05 s move all four.
+  const before = fields.stats.rebuilds;
+  for (let i = 0; i < 4; i++) fields.update(CONFIG.campaign.fields.turn, four);
+  assert.equal(fields.stats.rebuilds - before, 4);
+  // A door that moves makes all four again, in the same list, each on its survivor still.
+  const door = Object.keys(level.doors)[0];
+  level.setDoor(door, level.doors[door].steps);
+  const old = list.slice();
+  fields.onDoorChange();
+  assert.equal(fields.bySurvivor, list);
+  list.forEach((nav, i) => assert.notEqual(nav, old[i]));
+  assert.ok(list[3].distanceTo(four[3].x, four[3].z) < 0.6);
+  // A run of one again: one field, the first.
+  fields.place([four[0]]);
+  assert.equal(list.length, 1);
+  const alone = fields.stats.rebuilds;
+  for (let i = 0; i < 4; i++) fields.update(CONFIG.campaign.fields.turn, [four[0]]);
+  assert.equal(fields.stats.rebuilds - alone, 1, 'one turn in four is the only survivor\'s');
 });

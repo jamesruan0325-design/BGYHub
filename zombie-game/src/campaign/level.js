@@ -28,7 +28,8 @@
 //            there (src/campaign/doors.js)
 //   checkpoints [{id, at, yaw?, door?, zh?, en?, spawn [[x, z] x 4]}]   yaw: where a run that starts there looks;
 //            without one it is the start's own view
-//   events  [{id, kind, at, door?, seconds}]      kind: 'gate' | 'bus'
+//   events  [{id, kind, at, door?, seconds, posts?}]   kind: 'gate' | 'bus'; posts {left, right}: the
+//            places [x, z] the companions of those slots keep while the event's hold runs
 //   rounds  [[[x, z], ...]]                       loops a creature walks
 //   variants [{id, solids, props}]                added to the level; each must pass the lint too
 //   lint    {sightMax?, sight?, narrow?}          what the lint lets this chapter keep:
@@ -46,6 +47,7 @@ import { createNav } from '../nav.js';
 const SOLID_KINDS = ['out', 'wall', 'building', 'stall', 'rail', 'water'];
 const DOOR_KINDS = ['shutter', 'gate'];
 const MOODS = ['safe', 'open', 'tight', 'hold'];
+const POSTS = ['left', 'right'];    // the companions' slots an event may give a place of its own
 const ITEM_TIERS = ['sure', 'need', 'luck'];
 const ARMS = { n: [0, -1], e: [1, 0], s: [0, 1], w: [-1, 0] };
 
@@ -182,7 +184,7 @@ function withVariant(data, variantId) {
  *   props      [{...own fields, angle, sector, colliders}]: `angle` is what the builder takes, in radians
  *   dress, fuses, rounds: as given, with {x, z} positions
  *   checkpoints [{id, x, z, yaw (a number or null), door, zh, en, zone, metres, spawn [{x, z}]}]
- *   events     [{...own fields, x, z, zone, metres}]
+ *   events     [{...own fields, x, z, zone, metres, posts: {slot: {x, z}}}]
  *   sectors    [{index, minZ, maxZ}], counted from the start;  sectorAt(z): the index
  *
  * @param {object} data  a chapter (the format is at the top of this file)
@@ -418,7 +420,13 @@ export function compileLevel(data, options = {}) {
     if (!e.id) fail(src, `event ${i} has no id`);
     checkPoint(src, e.at, `event "${e.id}"`);
     if (e.door && !doors[e.door]) fail(src, `event "${e.id}" names the door "${e.door}", which does not exist`);
-    return { ...e, ...placed(e.at[0], e.at[1]) };
+    const posts = {};
+    for (const slot of Object.keys(e.posts || {})) {
+      if (!POSTS.includes(slot)) fail(src, `event "${e.id}" has a post "${slot}"; it must be one of ${POSTS.join(', ')}`);
+      checkPoint(src, e.posts[slot], `event "${e.id}" post "${slot}"`);
+      posts[slot] = { x: e.posts[slot][0], z: e.posts[slot][1] };
+    }
+    return { ...e, posts, ...placed(e.at[0], e.at[1]) };
   });
 
   const fuses = (src.fuses || []).map((f, i) => {
@@ -781,6 +789,7 @@ function lintOne(data, variant, errors) {
     stand(`checkpoint "${cp.id}"`, cp);
     for (const p of cp.spawn) stand(`a spawn of checkpoint "${cp.id}"`, p);
   }
+  for (const e of level.events) for (const slot of Object.keys(e.posts)) stand(`the ${slot} post of event "${e.id}"`, e.posts[slot]);
 
   // ---- rule 2: doors ----
   for (const door of Object.values(level.doors)) {

@@ -7,6 +7,9 @@
 //   bySurvivor[i]  one field for each survivor, whose goal is that survivor and which is built
 //                  only CONFIG.campaign.fields.reach metres of path out (src/nav.js). It knows the
 //                  doors as they stand: what hunts a survivor cannot path through a shut door.
+//                  The list is as long as the list of survivors last handed to place(): a run of
+//                  one keeps one field, a squad of four keeps four, and the list object is the
+//                  same for good (the campaign hands it to the horde as ctx.navs).
 //
 // A field is a path grid of src/nav.js, and a grid reads the colliders once, when it is made. So
 // when a door moves, onDoorChange() makes the survivors' grids again; they are new objects in the
@@ -22,7 +25,7 @@ import { createLevelNav } from './level.js';
 /**
  * @param {object} level  a compiled level (compileLevel)
  * @param {{survivors?: number, cfg?: object}} [options]  survivors: how many fields to keep
- *   (1 in the prologue); cfg: CONFIG.campaign.fields
+ *   until place() is handed a list of another length (1 unless said); cfg: CONFIG.campaign.fields
  * @returns {{
  *   route: object, bySurvivor: object[], end: {x: number, z: number},
  *   update: (dt: number, survivors: object[]) => void,
@@ -35,7 +38,8 @@ import { createLevelNav } from './level.js';
  * }}
  *   update      one step: the survivor whose turn it is gets its field moved to where it stands.
  *               A survivor is anything with {x, z} or {pos: {x, z}}; a missing one loses its turn
- *   place       move every field to its survivor now (a run begins, a checkpoint is restored)
+ *   place       move every field to its survivor now (a run begins, a checkpoint is restored);
+ *               the fields are as many as these survivors from now on
  *   onDoorChange  the doors of the level have moved: the survivors' grids are made again
  *   onGrids     null, or a function the owner puts here: called with the fields after
  *               onDoorChange has made the grids again, so that no reader keeps a grid with the
@@ -50,7 +54,7 @@ import { createLevelNav } from './level.js';
  */
 export function createFields(level, options = {}) {
   const cfg = options.cfg || CONFIG.campaign.fields;
-  const count = Math.max(1, options.survivors || 1);
+  let count = Math.max(1, options.survivors || 1);
   const required = level.route.filter((p) => !p.optional);
   const end = { x: required[required.length - 1].x, z: required[required.length - 1].z };
 
@@ -115,7 +119,22 @@ export function createFields(level, options = {}) {
     }
   }
 
+  /** As many fields as survivors: new ones are made with the doors as they stand, spare ones are dropped. */
+  function keep(n) {
+    const want = Math.max(1, Math.floor(n) || 1);
+    for (let i = count; i < want; i++) {
+      goals[i] = { x: level.start.x, z: level.start.z };
+      const nav = createLevelNav(level, { reach: cfg.reach });
+      nav.updateTarget(goals[i].x, goals[i].z);
+      api.bySurvivor[i] = nav;
+    }
+    count = want;
+    goals.length = count;
+    api.bySurvivor.length = count;
+  }
+
   function place(survivors) {
+    if (survivors && survivors.length !== count) keep(survivors.length);
     for (let i = 0; i < count; i++) if (survivors && survivors[i]) follow(i, survivors[i]);
     turn = 0;
     timer = cfg.turn;

@@ -1,5 +1,6 @@
 // The coach lines of a campaign run (src/campaign/coach.js; owner's decision B-21): the rule of
-// each of the seven occasions, the turn-taking of the lines (among themselves, and with what else
+// each of the seven occasions of a run of one (the three of a run with companions are in
+// test/campaign-coach-squad.test.js), the turn-taking of the lines (among themselves, and with what else
 // the screen tells), and, with the real player, guns, horde and parts in Node against a stand-in
 // for window.localStorage, a scripted first run that is told each line exactly once, a second run
 // on the same storage that is told none, a save without the list that is told them again, and a
@@ -24,11 +25,23 @@ if (typeof globalThis.document === 'undefined') {
 const { createWeapons } = await import('../src/weapons.js');
 const { createCampaign } = await import('../src/campaign/index.js');
 const {
-  COACH_LINES, COACH_WAS, taughtAs, inView, thingNear, checkpointSaved, boxTaken, capSeconds, sleeperShown, roadCalm, gateBoxInView, noticeHeard,
+  COACH_LINES, SQUAD_LINES, COACH_WAS, taughtAs, inView, thingNear, checkpointSaved, boxTaken, capSeconds, sleeperShown, roadCalm, gateBoxInView, noticeHeard,
   speakerPointed, fightNear, createCoachTurns,
 } = await import('../src/campaign/coach.js');
 
 const STEP = 1 / 60;
+/**
+ * A scene of one survivor: runs `scene` with the squad's size at 1 (it is read when a run is
+ * entered), whatever the game ships, and puts the number back. The rules of a squad of four
+ * that walks are in test/campaign-squad.test.js.
+ */
+function alone(scene) {
+  const S = CONFIG.campaign.squad;
+  const size = S.size;
+  S.size = 1;
+  try { return scene(); } finally { S.size = size; }
+}
+
 const C = CONFIG.campaign.coach;
 const KEY = 'zombie-night:campaign';
 const BEST = '{"score":4936,"wave":7}';
@@ -54,7 +67,7 @@ function storageStandIn(initial = {}) {
 }
 const stored = (storage) => (storage.data.has(KEY) ? JSON.parse(storage.data.get(KEY)) : null);
 /** A storage whose save was taught every line but `open`: a test of those is not told the others on its way. */
-const taughtBut = (...open) => storageStandIn({ [KEY]: JSON.stringify({ v: 1, chapters: {}, checkpoint: null, taught: ALL.filter((id) => !open.includes(id)) }) });
+const taughtBut = (...open) => storageStandIn({ [KEY]: JSON.stringify({ v: 1, chapters: {}, checkpoint: null, taught: COACH_LINES.filter((id) => !open.includes(id)) }) });
 
 /** A page without a page, as test/campaign-rules.test.js makes one: the real player, guns, horde and parts. */
 function stage(options = {}) {
@@ -399,7 +412,9 @@ test('coach: a line the save has as taught is never said, whatever happens', () 
   const all = Object.fromEntries(COACH_LINES.map((id) => [id, true]));
   assert.deepEqual(run(40, all), []);
   assert.deepEqual([turns.waiting, turns.told], [[], []]);
-  assert.deepEqual(COACH_LINES, ALL);
+  // The seven of a run of one in their order, and before them the three of a run with companions.
+  assert.deepEqual(COACH_LINES.filter((id) => !SQUAD_LINES.includes(id)), ALL);
+  assert.deepEqual(COACH_LINES, [...SQUAD_LINES, ...ALL]);
 });
 
 // ---- a scripted run ------------------------------------------------------------------------------------
@@ -450,11 +465,11 @@ function sevenOccasions(s) {
   s.ctx.zombies.reset();
 }
 
-test('coach: a scripted first run is told each of the seven lines exactly once, in the order of its occasions; the save keeps the list', () => {
+test('coach: a scripted first run is told each of the seven lines exactly once, in the order of its occasions; the save keeps the list', () => alone(() => {
   const storage = storageStandIn({ 'zombie-night:best': BEST });
   const s = stage({ storage });
   s.start();
-  assert.deepEqual(s.coach(), { line: null, args: null, left: 0, waiting: [], told: [], dropped: [], taught: [] });
+  assert.deepEqual(s.coach(), { line: null, args: null, left: 0, lane: false, waiting: [], told: [], dropped: [], taught: [] });
   // Each line is up when its occasion has come, and names what its sentence is filled with.
   const level = s.campaign.chapter.level;
   const box = s.part('items').lying.find((t) => t.kind === 'box' && t.zone === 'shelterA');
@@ -473,7 +488,7 @@ test('coach: a scripted first run is told each of the seven lines exactly once, 
   assert.equal(hold, 60, 'the sentence says 60 s: the gate\'s own seconds');
   assert.equal(CONFIG.campaign.events.gate.speaker.saves, 15, 'and 15 s less: what shooting the loudspeaker out saves');
   assert.deepEqual(stored(storage).taught, ALL);
-  assert.deepEqual(s.coach().taught, COACH_LINES);
+  assert.deepEqual(s.coach().taught, ALL, 'a run of one is told the seven, and none of a squad\'s');
   assert.deepEqual(s.coach().dropped, []);
   assert.deepEqual([...storage.touched].sort(), [KEY], 'the campaign\'s key and no other');
   assert.equal(storage.data.get('zombie-night:best'), BEST);
@@ -484,7 +499,7 @@ test('coach: a scripted first run is told each of the seven lines exactly once, 
   assert.deepEqual(s.told().length, 7, 'the same page again: no line twice');
   const t = stage({ storage });
   t.start();
-  assert.deepEqual(t.coach().taught, COACH_LINES);
+  assert.deepEqual(t.coach().taught, ALL);
   sevenOccasions(t);
   assert.deepEqual(t.told(), []);
 
@@ -500,7 +515,7 @@ test('coach: a scripted first run is told each of the seven lines exactly once, 
   fresh.start();
   sevenOccasions(fresh);
   assert.deepEqual(fresh.told(), ALL);
-});
+}));
 
 test('coach: a save the preview wrote, with its five lines taught, is told the two new ones and not the gate\'s again', () => {
   const preview = { v: 1, chapters: {}, checkpoint: null, taught: ['box', 'cap', 'sleeper', 'box-at-gate', 'speaker'] };
@@ -537,7 +552,7 @@ test('coach: a line waits for a toast, the new-weapon plate or the first-run hin
   assert.equal(s.coach().line, null);
 });
 
-test('coach: a line that is up when the player goes down stands covered, with what it had left', () => {
+test('coach: a line that is up when the player goes down stands covered, with what it had left', () => alone(() => {
   const s = stage();
   s.start();
   s.run(1);
@@ -550,7 +565,7 @@ test('coach: a line that is up when the player goes down stands covered, with wh
   // Longer on the ground than the line had left: it is still the run's line, and none of its seconds went.
   s.run(left + 2);
   assert.deepEqual([s.coach().line, Math.abs(s.coach().left - left) < 0.05], ['take', true]);
-});
+}));
 
 test('coach, saved: the line gives the least health of a retry as the checkpoint part says it, and is not said where nothing is stored', () => {
   const emit = (s) => s.events.emit('campaign:checkpoint', { id: 'market', zh: '农贸市场北门', en: 'Market, north gate', time: 80, how: 'passed', stored: true });
@@ -703,7 +718,7 @@ test('coach, sleeper: in a run the line is said only while the screen shows a sl
   assert.deepEqual(said, [{ id: 'sleeper', args: {}, metres: 11 }], 'the event says how far the sleeper stood');
 });
 
-test('coach: a medicine box taken in a fight and used up in it is not spoken of afterwards', () => {
+test('coach: a medicine box taken in a fight and used up in it is not spoken of afterwards', () => alone(() => {
   const s = stage();
   s.start();
   const box = s.part('items').lying.find((t) => t.kind === 'box' && t.zone === 'shelterA');
@@ -722,7 +737,7 @@ test('coach: a medicine box taken in a fight and used up in it is not spoken of 
   s.run(2);
   assert.deepEqual([s.coach().line, s.told()], [null, []], '"you carry one medicine box" would be false now');
   assert.deepEqual(s.coach().waiting, ['box'], 'it waits for a box in the bag, as long as its occasion is not 20 s old');
-});
+}));
 
 test('coach: where storage will not keep the list, the page remembers: a retry in a private window is not told again', () => {
   const storage = storageStandIn();
@@ -747,7 +762,7 @@ test('coach: every line has its words in both languages, and the touch page its 
   assert.match(STRINGS.zh['campaign.coach.touchBox'], /「药」/);
   assert.match(STRINGS.en['campaign.coach.touchBox'], /MED/);
   for (const key of ['campaign.coach.cap', 'campaign.coach.saved', 'campaign.coach.gate', 'campaign.coach.speaker']) for (const lang of ['zh', 'en']) assert.match(STRINGS[lang][key], /\{n\}/, `${lang} ${key} takes its number from the game`);
-  // The owner's words (brief of the workflow, section 5), in both languages.
+  // The owner's words, in both languages.
   assert.equal(STRINGS.zh['campaign.coach.take'], '发光的东西 · 走过去就拿到');
   assert.equal(STRINGS.en['campaign.coach.take'], 'Anything that glows: walk into it to take it');
   assert.equal(STRINGS.zh['campaign.coach.gate'], '启动后停不下来 · 要守 {n} 秒');

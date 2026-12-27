@@ -346,8 +346,19 @@ export function createSpawns(level, fields, cfg, rng, options = {}) {
     return false;
   }
 
-  /** What is left of the way for the leading survivor and for the rearmost, and who they are. */
+  /**
+   * What is left of the way for the leading survivor and for the rearmost, and who they are.
+   * Ahead and behind are told by the first survivor, the player, as long as they live: the
+   * companions keep to the player, and one of them standing where the route's field has no way
+   * must not move what counts as ahead or behind. Only without the player is it the living
+   * survivor nearest the end and the one farthest from it.
+   */
   function ends(survivors) {
+    const human = survivors[0];
+    if (human && human.alive !== false) {
+      const d = fields.route.distanceTo(human.x, human.z);
+      return { lead: d, rear: d, leader: human, last: human };
+    }
     let lead = Infinity;
     let rear = -Infinity;
     let leader = null;

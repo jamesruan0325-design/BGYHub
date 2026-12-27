@@ -5,7 +5,8 @@
 //   medicine  one box is carried. The heal control (input.state.heal: F, and the touch button a
 //             later stage draws) held for box.time seconds gives box.heal health. Letting go
 //             starts it again from nothing. It needs health below the most, and it never starts
-//             by itself
+//             by itself. Whom it began for (the player, or the hurt companion under the aim) has
+//             it to the end
 //   down      a blow that would kill stops at 1 health and the player goes down: alive, crawling
 //             (rules.crawlSpeed), the pistol only (src/weapons.js), the eye low (rules.downEye).
 //             A bar runs out: rules.downBars, the first time, the second, every later time. A
@@ -52,7 +53,16 @@ const TRACE_STEP = 0.5;        // metres between two points of the way from a bo
  *     downs        times the player went down in this run (the result's count)
  *     store()      what a checkpoint keeps of the survivors: [{id, health, downs, boxes, dead}]
  *     held         down: the id of the gun that was in the hand on going down; null on the feet
- *     records      the records the rules work on (src/campaign/survivors.js), the human's first
+ *     records      the records the rules work on (src/campaign/survivors.js), the human's first;
+ *                  beside a squad that can be harmed, the companions' after it (the squad's part
+ *                  keeps them: src/campaign/squadlife.js), so that a box finds whom it is for,
+ *                  giving up is offered only with nobody on their feet, and a squad that is on
+ *                  the ground to the last one has lost the try
+ *     boxFor       null, or the id of the companion the player's box would be used on now (while it
+ *                  is being held: the one it is held for)
+ *     boxWaits     the player is down with a box while a companion is on their feet: the rules
+ *                  refuse the box then (their hand is the way up), and no control offers it
+ *     lost         null, or why the try was lost: 'bar' (the bar ran out), 'giveup', 'allDown'
  *     lifted()     somebody else's hand puts the player on their feet, with rules.liftHealth
  *                  and what standing up brings (the space, the grace): true when it did. The own
  *                  box does the same by itself
@@ -73,7 +83,8 @@ export function createSurvivor(ctx, host) {
   const events = ctx.events;
   const player = ctx.player;
   const me = rules.makeSurvivor({ id: 'human', human: true });
-  const list = [me];
+  const list = [me];            // everybody the rules know: the player, then the companions that can be harmed
+  const own = [me];             // the player alone: what a checkpoint keeps, and whose bar this part runs
 
   let on = false;               // a run is on: the player's fields are the mode's
   let downs = 0;                // times down in this run
@@ -92,6 +103,10 @@ export function createSurvivor(ctx, host) {
   let lookedWith = 0;           // boxes carried at the last look
   let offered = false;          // down: giving up is offered
   let giving = 0;               // seconds the use control has been held for it
+  let boxFor = null;            // the id of the companion the player's box would go to now
+  let boxWaits = false;         // down with a box that is nobody's to use now: somebody on their feet is the way up
+  let healFor = null;           // the id of the companion the box in work is for; null: the player
+  let lostWhy = null;           // why the try was lost
   const probe = { x: 0, z: 0 };
   const dir = { x: 0, z: 0 };
 
@@ -160,7 +175,15 @@ export function createSurvivor(ctx, host) {
     lookIn = 0;
     offered = false;
     giving = 0;
+    boxFor = null;
+    boxWaits = false;
+    healFor = null;
+    lostWhy = null;
     Object.assign(me, rules.makeSurvivor({ id: 'human', human: true }));
+    // The companions' records stand beside the player's while they can be harmed.
+    list.length = 1;
+    const squad = host.part('squad');
+    if (squad && typeof squad.records === 'function') for (const r of squad.records()) list.push(r);
     // A start at a checkpoint: what was carried there, on the feet (also when it was written
     // from the ground, D-3), with at least resumeHealth beyond the chapter's start (D-2) and
     // with full health at the start itself. The bar's step is the stored one. The guns are the
@@ -168,7 +191,7 @@ export function createSurvivor(ctx, host) {
     const checkpoint = host.part('checkpoint');
     const resume = checkpoint ? checkpoint.resume : null;
     if (resume) {
-      rules.restore(list, resume.survivors, checkpoint.beyond ? R.resumeHealth : Infinity);
+      rules.restore(own, resume.survivors, checkpoint.beyond ? R.resumeHealth : Infinity);
       player.health = me.health;
       if (ctx.weapons && typeof ctx.weapons.restore === 'function') ctx.weapons.restore(checkpoint.armed || resume.weapons);
       downs = resume.tally ? resume.tally.downs : 0;
@@ -193,6 +216,10 @@ export function createSurvivor(ctx, host) {
     box = null;
     offered = false;
     giving = 0;
+    boxFor = null;
+    boxWaits = false;
+    healFor = null;
+    list.length = 1;
     const P = ctx.config.player;
     player.regenCap = P.regenCap;
     player.floor = null;
@@ -377,7 +404,7 @@ export function createSurvivor(ctx, host) {
     if (!offered) { giving = 0; return false; }
     giving = R.giveUpTime;
     events.emit('campaign:giveup', {});
-    die();
+    die('giveup');
     return true;
   }
 
@@ -394,6 +421,15 @@ export function createSurvivor(ctx, host) {
     healing = false;
     progress = 0;
     refused = true;             // the control is still held: that asks for nothing more until it is let go
+    if (result.target !== me) {
+      // The box was for a companion under the aim: the squad's part gives their body what the
+      // record has, and says who gave whom.
+      healFor = null;
+      const squad = host.part('squad');
+      if (squad && squad.life) squad.life.given(result.target, result);
+      events.emit('campaign:heal', { phase: 'done', healed: result.healed, health: player.health, stood: false, boxes: me.boxes, bar: rules.barFor(me.downs), whom: result.target.id });
+      return;
+    }
     const before = player.health;
     if (result.stood) player.downed = false;
     // Through the player's own heal(), so that whoever shows or sounds a heal hears of it.
@@ -412,23 +448,35 @@ export function createSurvivor(ctx, host) {
       cancel();
       if (!refused) {
         refused = true;
-        events.emit('campaign:heal', { phase: 'refused', why: me.boxes <= 0 ? 'none' : 'full' });
+        // ('wait': on the ground with somebody on their feet, the box is not the way up: they are.)
+        events.emit('campaign:heal', { phase: 'refused', why: me.boxes <= 0 ? 'none' : me.down && list.length > 1 ? 'wait' : 'full' });
       }
       return;
     }
+    const whom = hold.target === me ? null : hold.target.id;
+    // The one it was held for cannot take it any more: the hold has begun again, for another.
+    if (healing && whom !== healFor) { healing = false; events.emit('campaign:heal', { phase: 'cancel' }); }
     if (!healing) {
       healing = true;
-      events.emit('campaign:heal', { phase: 'start', seconds: R.box.time, down: me.down });
+      healFor = whom;
+      events.emit('campaign:heal', whom ? { phase: 'start', seconds: R.box.time, down: me.down, whom } : { phase: 'start', seconds: R.box.time, down: me.down });
     }
     progress = hold.progress;
     if (hold.done && hold.result) used(hold.result);
   }
 
-  /** The bar is empty. The body dies as any body does, and the chapter has failed. */
-  function die() {
+  /**
+   * The bar is empty, or the player gave up, or the whole squad is on the ground: the body dies
+   * as any body does, and the chapter has failed. `why`: 'bar', 'giveup' or 'allDown'.
+   */
+  function die(why) {
     dead = true;
     ending = true;
-    events.emit('campaign:dead', { time: host.run.time, downs, zone: host.run.zone, metres: host.run.metres, state: lastDown ? lastDown.state : null });
+    lostWhy = why;
+    const said = { time: host.run.time, downs, zone: host.run.zone, metres: host.run.metres, state: lastDown ? lastDown.state : null };
+    // (Said beside a squad only: a run of one tells its death as it always did.)
+    if (list.length > 1) said.why = why;
+    events.emit('campaign:dead', said);
     player.floor = null;
     grace = 0;
     player.damage(player.health + 1, null, 'bar');
@@ -444,10 +492,22 @@ export function createSurvivor(ctx, host) {
     if (pushed.length) glide(dt);
     // The medicine before the bar: a hold that ends in this step stands the player up.
     medicine(dt);
+    // Whom the box goes to now, for the prompt that names them (src/campaign/use.js): the one it is
+    // being held for, else the one under the aim.
+    if (list.length > 1) {
+      const t = me.boxes > 0 && !me.down ? rules.heldFor(me) || rules.boxTarget(me, list) : null;
+      boxFor = t && t !== me ? t.id : null;
+      // On the ground the box is the way up only for one whom nobody can come to: until then the heal
+      // control is refused ('wait' above), and whoever shows the control is told so.
+      boxWaits = me.down && me.boxes > 0 && rules.boxTarget(me, list) === null;
+    }
     if (!me.down) return;
-    // The bars run. The chapter fails by the human's own bar, not by another record's.
-    rules.update(dt, list);
-    if (me.dead) { die(); return; }
+    // The player's bar runs (the companions' run in the squad's part). The chapter fails by the
+    // human's own bar, not by another record's; and when everybody is on the ground at once,
+    // because nobody is left to lift anybody (H-4).
+    rules.update(dt, own);
+    if (me.dead) { die('bar'); return; }
+    if (list.length > 1 && rules.failed(list) === 'allDown') { die('allDown'); return; }
     // The way to a box is asked once a beat (and when a box was taken or used: the answer has
     // changed); who carries one and who stands is known at every step.
     lookIn -= dt;
@@ -468,6 +528,8 @@ export function createSurvivor(ctx, host) {
 
   function end(result) {
     result.downs = downs;
+    // Beside a squad the result says why a try was lost.
+    if (result.failed && list.length > 1) result.lost = lostWhy || 'other';
   }
 
   function snapshot() {
@@ -485,9 +547,17 @@ export function createSurvivor(ctx, host) {
     name: 'survivor',
     enter, leave, step, end, snapshot,
     takeBox: () => rules.takeBox(me),
-    store: () => { mirror(); return rules.store(list); },
+    /** The player as a checkpoint keeps them. (The companions are the squad's part's: its store().) */
+    store: () => { mirror(); return rules.store(own); },
     /**
-     * Somebody lifts the player (the squad of milestone 2 will): on the feet with at least
+     * A checkpoint is passed, and beside companions a checkpoint is a shelter: the next fall of
+     * everybody, the player among them, has the first and longest bar. `downs`, what the result
+     * counts, is as it was. A player who walks alone has no such rule: their falls go on counting
+     * past a checkpoint, as they did before there were companions.
+     */
+    shelter() { if (on && list.length > 1) rules.shelter(list); },
+    /**
+     * Somebody lifts the player (a companion: src/campaign/squadlife.js): on the feet with at least
      * rules.liftHealth, and with what standing up brings. False when the player is not down.
      */
     lifted() {
@@ -507,8 +577,12 @@ export function createSurvivor(ctx, host) {
     get carry() { return me.carry; },
     get down() { return me.down; },
     get downs() { return downs; },
-    /** The records the rules work on: the human's alone in the prologue; the squad of milestone 2 joins this list. */
+    /** The records the rules work on: the human's first, then the companions' while they can be harmed. */
     get records() { return list; },
+    get boxFor() { return boxFor; },
+    /** Down, a box in the pack, and somebody on their feet: the box is not used now (the heal control is refused). */
+    get boxWaits() { return boxWaits; },
+    get lost() { return lostWhy; },
     /** Down: the id of the gun that was in the hand when the player went down; else null. */
     get held() { return me.down ? held : null; },
   };
