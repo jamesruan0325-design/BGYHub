@@ -11,7 +11,9 @@
 //
 //   in reach        within useRange (1.6 m) of the thing. Looking at it is not needed
 //   which thing     when several are in reach, the order of the design's table (USE_ORDER), then
-//                   the nearest
+//                   the nearest. While its ring runs, the one it runs for comes before a nearer one
+//                   of its kind: two companions who lie side by side crawl, and push each other,
+//                   and the lift must not change hands (and begin again) every time they do
 //   by the control  the ring fills while the use control is held
 //   by standing     the ring begins when the ground speed has been under still.speed (0.5 m/s) for
 //                   still.delay (0.4 s), and fills until the player has moved still.leave (1.0 m)
@@ -58,17 +60,21 @@ export function resetRing(ring) {
 
 /**
  * The thing in reach of a body at (x, z): of those within `rules.useRange`, the first by
- * USE_ORDER, then the nearest, then the earlier in the list. Null when none is.
+ * USE_ORDER, then the one whose ring runs, then the nearest, then the earlier in the list. Null
+ * when none is.
  * @param {{useRange: number}} rules
  * @param {Array<{id: string, kind: string, x: number, z: number}>} things
+ * @param {{id: string|null, by: string|null}} [ring]  the ring, when one may be running
  */
-export function inReach(rules, things, x, z) {
+export function inReach(rules, things, x, z, ring) {
+  const held = ring && ring.by ? ring.id : null;
   let best = null;
   let bestRank = Infinity;
   let bestD = Infinity;
   for (const thing of things) {
-    const d = Math.hypot(thing.x - x, thing.z - z);
+    let d = Math.hypot(thing.x - x, thing.z - z);
     if (d > rules.useRange) continue;
+    if (held !== null && thing.id === held) d = -1;
     let rank = USE_ORDER.indexOf(thing.kind);
     if (rank < 0) rank = USE_ORDER.length;
     if (rank < bestRank || (rank === bestRank && d < bestD)) { best = thing; bestRank = rank; bestD = d; }
@@ -105,7 +111,7 @@ export function stepRing(rules, ring, things, me, dt) {
   // a thing came into reach need not stand a second time.
   ring.stillFor = me.speed < S.speed ? ring.stillFor + dt : 0;
 
-  const thing = inReach(rules, things, me.x, me.z);
+  const thing = inReach(rules, things, me.x, me.z, ring);
   out.thing = thing;
   const id = thing ? thing.id : null;
   if (id !== ring.id) { ring.id = id; ring.by = null; ring.seconds = 0; }
@@ -290,7 +296,7 @@ export function createUse(ctx, host) {
       if (idle.length > 0 && !inReach(rules, now, x, z)) for (const record of idle) now.push(record);
     }
     // Only the thing in reach is asked why it might refuse.
-    const near = inReach(rules, now, x, z);
+    const near = inReach(rules, now, x, z, ring);
     if (near && near.thing.blocked) near.blocked = near.thing.blocked() || null;
 
     const r = stepRing(rules, ring, now, me, dt);

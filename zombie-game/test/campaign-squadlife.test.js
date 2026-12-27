@@ -889,6 +889,28 @@ test('use: a downed companion within 1.6 m is the player\'s to lift: the use fac
   assert.equal(s.facts('campaign:squad:setback').length, 0, 'nothing steps back: a blow takes it all');
 }))));
 
+test('use: two companions on the ground within the player\'s reach, crawling and pressing each other: the lift stays with the one it began for until they stand, then takes the other', () => noLead(() => noLifts(() => {
+  // The checker's staging: one falls 1.4 m ahead, the other 2.2 m ahead and crawls up; nobody else is left to lift.
+  for (const [first, second] of [['zhou', 'hui'], ['hui', 'zhou'], ['zhou', 'shitou']]) {
+    const s = street();
+    const other = ['zhou', 'hui', 'shitou'].find((id) => id !== first && id !== second);
+    for (let i = 0; i < 41; i++) s.fell(s.mate(other));
+    const P0 = s.player.pos;
+    const a = s.mate(first); const b = s.mate(second);
+    a.pos.set(P0.x - 0.7, 0, P0.z - 1.2); a.vel.set(0, 0, 0);
+    b.pos.set(P0.x + 0.9, 0, P0.z - 2.0); b.vel.set(0, 0, 0);
+    s.fell(a); s.fell(b);
+    s.st.use = true;
+    let nearer = 0;
+    const up = s.until(() => { if (a.downed && b.downed && s.dist(s.player, b) < s.dist(s.player, a)) nearer += 1; return !a.downed && !b.downed; }, 12);
+    s.st.use = false;
+    const lifts = s.facts('campaign:squad:lift', (e) => e.by === 'you').map((w) => [w.e.phase, w.e.whom]);
+    assert.deepEqual(lifts, [['start', first], ['done', first], ['start', second], ['done', second]], `${first} and ${second}: ${JSON.stringify(lifts)}`);
+    assert.ok(up < 6.5, `${first} and ${second}: both stand after ${up.toFixed(2)} s`);
+    if (first === 'zhou' && second === 'hui') assert.ok(nearer > 0, 'the other was the nearer one for a while: the scene shows the fault');
+  }
+})));
+
 test('medicine: the player\'s box goes to a companion under 60 health within 1.6 m and 30 degrees of the aim, and gives their bar a step back; else it is the player\'s own', () => noLead(() => noLifts(() => {
   assert.deepEqual([R.box.friendBelow, R.box.friendCone, R.useRange], [60, 30, 1.6]);
   const s = street();

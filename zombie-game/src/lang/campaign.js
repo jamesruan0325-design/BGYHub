@@ -189,8 +189,8 @@ export const STRINGS = {
     'campaign.squad.line.inside': '{who}：都进来了，拉门。',
     // ---- squad: first-time lines (src/campaign/coach.js; owner's decision I-5) ----
     // The medicine box in a run with companions: it can be given, and it is not what gets the player up.
-    'campaign.coach.squadBox': '药箱只能带一个 · 按住 F 回血 · 对着受伤的队友按住，就给对方用',
-    'campaign.coach.squadTouchBox': '药箱只能带一个 · 按住「药」回血 · 对着受伤的队友按住，就给对方用',
+    'campaign.coach.squadBox': '药箱只能带一个 · 按住 F 回血 · 对着比你伤得重的队友按住，就给对方用',
+    'campaign.coach.squadTouchBox': '药箱只能带一个 · 按住「药」回血 · 对着比你伤得重的队友按住，就给对方用',
     // A companion lies on the ground within a walk; the player's own first fall beside companions (read on the
     // ground: it stands in the notice lane, src/hud.js); a companion's death, with their name.
     'campaign.coach.lift': '队友倒了 · 站到身边别动，或按住 E',
@@ -349,8 +349,8 @@ export const STRINGS = {
     'campaign.squad.line.lull': '{who}: Breathe.',
     'campaign.squad.line.inside': '{who}: All in. Pull it down.',
     // ---- squad: first-time lines ----
-    'campaign.coach.squadBox': 'One medicine box at a time. Hold F to heal. Aim at a hurt companion and hold to treat them',
-    'campaign.coach.squadTouchBox': 'One medicine box at a time. Hold MED to heal. Aim at a hurt companion and hold to treat them',
+    'campaign.coach.squadBox': 'One box at a time. Hold F to heal. Aim at a companion worse hurt than you to heal them',
+    'campaign.coach.squadTouchBox': 'One box at a time. Hold MED to heal. Aim at a companion worse hurt than you to heal them',
     'campaign.coach.lift': 'A companion is down. Stand still beside them, or hold E',
     'campaign.coach.touchLift': 'A companion is down. Stand still beside them, or hold USE',
     'campaign.coach.down': 'You are down. The pistol still fires. A companion will come',

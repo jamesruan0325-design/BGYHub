@@ -322,10 +322,10 @@ test('the medicine box\'s first-time line reads by the run: among four it can be
   // Among four: the line that names the companion.
   assert.equal(coachKey('box', false, true), 'campaign.coach.squadBox');
   assert.equal(coachKey('box', true, true), 'campaign.coach.squadTouchBox');
-  assert.equal(tables.zh['campaign.coach.squadBox'], '药箱只能带一个 · 按住 F 回血 · 对着受伤的队友按住，就给对方用');
-  assert.equal(tables.en['campaign.coach.squadBox'], 'One medicine box at a time. Hold F to heal. Aim at a hurt companion and hold to treat them');
-  assert.equal(tables.zh['campaign.coach.squadTouchBox'], '药箱只能带一个 · 按住「药」回血 · 对着受伤的队友按住，就给对方用');
-  assert.equal(tables.en['campaign.coach.squadTouchBox'], 'One medicine box at a time. Hold MED to heal. Aim at a hurt companion and hold to treat them');
+  assert.equal(tables.zh['campaign.coach.squadBox'], '药箱只能带一个 · 按住 F 回血 · 对着比你伤得重的队友按住，就给对方用');
+  assert.equal(tables.en['campaign.coach.squadBox'], 'One box at a time. Hold F to heal. Aim at a companion worse hurt than you to heal them');
+  assert.equal(tables.zh['campaign.coach.squadTouchBox'], '药箱只能带一个 · 按住「药」回血 · 对着比你伤得重的队友按住，就给对方用');
+  assert.equal(tables.en['campaign.coach.squadTouchBox'], 'One box at a time. Hold MED to heal. Aim at a companion worse hurt than you to heal them');
   for (const lang of ['zh', 'en']) {
     for (const key of ['campaign.coach.squadBox', 'campaign.coach.squadTouchBox']) assert.ok(!/站起来|gets you up/.test(tables[lang][key]), `${lang} ${key}: among four the box is not what gets the player up`);
     for (const key of ['campaign.coach.box', 'campaign.coach.touchBox']) assert.ok(/站起来|gets you up/.test(tables[lang][key]), `${lang} ${key}: alone it is`);

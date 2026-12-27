@@ -133,6 +133,36 @@ test('ring: when several things are in reach the first is the table\'s, then the
   }
 });
 
+test('ring: while it runs, the one it runs for stays the one in reach though another of its kind comes nearer; one of an earlier kind still takes it; let go, the nearest is', () => {
+  const at = (id, x, kind = 'mate') => ({ id, kind, x, z: 0, time: R.liftTime, still: true });
+  const held = { x: 0, z: 0, use: true };
+  // Two who lie side by side and change places every step, as two who crawl and push each other do.
+  const ring = createRing();
+  const me = { x: 0, z: 0, speed: 0, use: true };
+  const names = new Set();
+  let done = null;
+  for (let i = 0; i < 200 && !done; i++) {
+    const r = stepRing(R, ring, i % 2 ? [at('a', 1.1), at('b', 1.0)] : [at('a', 1.0), at('b', 1.1)], me, STEP);
+    names.add(r.thing.id);
+    if (r.done) done = [r.done.id, i + 1];
+  }
+  assert.deepEqual([...names], ['a'], 'one name from the first step to the last');
+  assert.deepEqual(done, ['a', 180], 'and the ring is full after its 3 s');
+  const rows = [
+    ['the other comes nearer: it goes on', [[1, { ...held, things: [at('a', 1.0), at('b', 1.2)] }], [2.1, { ...held, things: [at('a', 1.0), at('b', 0.2)] }]], [['a', 3, 'use']]],
+    ['by standing too', [[1.4, { x: 0, z: 0, things: [at('a', 1.0), at('b', 1.2)] }], [2.1, { things: [at('a', 1.0), at('b', 0.2)] }]], [['a', 3.4, 'still']]],
+    ['out of reach it is let go: the other from nothing', [[1, { ...held, things: [at('a', 1.0), at('b', 1.2)] }], [3.1, { ...held, things: [at('a', 1.7), at('b', 0.2)] }]], [['b', 4, 'use']]],
+    ['one who has to be kicked free comes before it', [[1, { ...held, things: [at('a', 0.4)] }], [3.1, { ...held, things: [at('a', 0.4), at('k', 1.5, 'kick')] }]], [['k', 4, 'use']]],
+    ['let go for a moment: the nearest', [[1, { x: 0, z: 0, use: true, vx: 0, things: [at('a', 1.0), at('b', 1.2)] }], [STEP, { x: 0, vx: 1, things: [at('a', 1.0), at('b', 0.2)] }], [3.1, { ...held, vx: 0 }]], [['b', 4.017, 'use']]],
+  ];
+  for (const [name, moves, expected] of rows) {
+    const r = play([], moves);
+    assert.equal(r.done.length, expected.length, `${name}: ${JSON.stringify(r.done)}`);
+    expected.forEach(([id, t, by], i) => assert.ok(r.done[i][0] === id && r.done[i][2] === by && near(r.done[i][1], t, 2 * STEP), `${name}: ${JSON.stringify(r.done)}`));
+  }
+  assert.equal(inReach(R, [at('a', 1.0), at('b', 0.2)], 0, 0, { id: 'a', by: null }).id, 'b', 'an empty ring holds nobody');
+});
+
 test('ring: a table of cases for how the ring begins, fills, breaks and is full', () => {
   const still = { x: 1, z: 0 };
   const rows = [
