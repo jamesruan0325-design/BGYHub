@@ -9,11 +9,16 @@
 //                      player (it hunts them and strikes, or is within `guard` metres) from
 //                      outside the `backArc` degrees the player looks into
 //                   2  an infected on a survivor who is down (within `onDowned` metres of them)
-//                   3  a spitter
+//                   3  a spitter, or the Lamp-Snuffer (src/campaign/special/snuffer.js)
 //                   4  the nearest within `threat` metres of the companion itself
 //                   5  the nearest awake infected it sees
 //                 among equals the nearest (rule 1: the nearest to the player); the one it has
 //                 is kept against another of the same rule that is only a little nearer.
+//                 Before all of these two of the special infected, wherever the player aims
+//                 (they are nobody's own): first the Mole that has a survivor by the legs,
+//                 whoever it is; then the Gong-Beater once it has rung, for what it calls comes
+//                 as long as it lives, and the touch page's auto-fire never fires at it. Until
+//                 then it is left alone (isShy() in src/minds.js).
 //                 Never: one that sleeps (a Stander that has not woken: so nobody fires while
 //                 everything in sight sleeps); one within `leaveAim` degrees of the player's aim
 //                 (that one is the player's), unless it is within `close` metres of the player
@@ -51,6 +56,7 @@
 // when a burst begins (its length) and one when it ends (the rest). Which side a round that
 // misses passes on is not drawn: it follows the count of the gun's rounds.
 import { CONFIG } from '../config.js';
+import { isShy, sparesTrigger } from '../minds.js';
 
 /** Which gun each companion carries (the ids of CONFIG.campaign.squad.guns). */
 export const GUNS = { zhou: 'rifle', hui: 'shotgun', shitou: 'smg' };
@@ -58,6 +64,7 @@ export const GUNS = { zhou: 'rifle', hui: 'shotgun', shitou: 'smg' };
 const DEG = Math.PI / 180;
 const GUN_HEIGHT = 1.38;        // metres above the ground a round's ray starts: the shoulder
 const CHEST = 0.62;             // of a body's height: where a round is aimed
+const CHEST_SUNK = 0.55;         // of what shows of a body that stands in the ground (src/minds.js): where a round at it is aimed
 const KEEP = 0.75;              // the target it has counts as this much nearer than it is (and KEEP_BY metres more)
 const KEEP_BY = 0.5;
 const MISS = [0.45, 1.0];       // metres beside the body's edge a round that misses passes
@@ -159,14 +166,18 @@ export function lineClear(clear, ax, az, bx, bz, others, skip) {
  * @param {object} S      CONFIG.campaign.squad
  * @param {{x: number, z: number, reach: number}} me
  * @param {{x: number, z: number, yaw: number, alive: boolean, down: boolean, reloading: boolean}} human
- * @param {{x: number, z: number, asleep: boolean, hunts: boolean, strikes: boolean, onDowned: boolean, spits: boolean, onMate?: boolean}} it
+ * @param {{x: number, z: number, asleep: boolean, hunts: boolean, strikes: boolean, onDowned: boolean, spits: boolean, snuffs?: boolean, onMate?: boolean, grips?: boolean, rang?: boolean}} it
  *   hunts: its prey is the player; strikes: it is in a blow or a special attack; onMate: it is at
- *   a companion (atMate), and so is not the player's own wherever they aim
+ *   a companion (atMate), and so is not the player's own wherever they aim; grips: it has a survivor
+ *   by the legs (the Mole, src/campaign/special/mole.js); rang: it has called the others and goes on
+ *   calling them (the Gong-Beater after its alarm). Both are the first of all for everybody, and nobody's own
  */
 export function ruleOf(S, me, human, it) {
   if (it.asleep) return 0;
   const mine = Math.hypot(it.x - me.x, it.z - me.z);
   if (mine > me.reach) return 0;
+  if (it.grips) return 1;
+  if (it.rang) return 1;
   if (!it.onMate && leftToHuman(S, human, it.x, it.z)) return 0;
   if (human.alive) {
     const theirs = Math.hypot(it.x - human.x, it.z - human.z);
@@ -175,6 +186,7 @@ export function ruleOf(S, me, human, it) {
   }
   if (it.onDowned) return 2;
   if (it.spits) return 3;
+  if (it.snuffs) return 3;
   if (mine <= S.fight.threat) return 4;
   return 5;
 }
@@ -206,14 +218,14 @@ export function createSquadGuns(ctx, host) {
   const guns = [];
   const human = { x: 0, z: 0, yaw: 0, alive: true, down: false, reloading: false };
   const me = { x: 0, z: 0, reach: 0 };
-  const it = { x: 0, z: 0, asleep: false, hunts: false, strikes: false, onDowned: false, spits: false, onMate: false };
+  const it = { x: 0, z: 0, asleep: false, hunts: false, strikes: false, onDowned: false, spits: false, onMate: false, grips: false, rang: false };
   const seen = [];                 // one look's candidates: {z, rule, key, tried}, the records kept from look to look
   const origin = { x: 0, y: 0, z: 0 };
   const dir = { x: 0, y: 0, z: 0 };
   const point = { x: 0, y: 0, z: 0 };
   const from = { x: 0, y: 0, z: 0 };
   const normal = { x: 0, y: 1, z: 0 };
-  const info = { source: 'squad', headshot: false, dir, point, weaponId: '' };
+  const info = { source: 'squad', headshot: false, dir, point, weaponId: '', who: '' };
   const trace = { from, to: point, kind: 'none', normal: null, headshot: false, weaponId: '', source: 'squad', who: '', index: 0 };
   const rng = () => (ctx.rng ? ctx.rng() : Math.random());
 
@@ -265,13 +277,24 @@ export function createSquadGuns(ctx, host) {
     return human;
   }
 
+  /** Metres above the ground at which a round is aimed: the chest, or the middle of what shows of one that stands in the ground. */
+  const chestOf = (z) => (z.mind && z.mind.depth > 0 ? z.bodyTop * CHEST_SUNK : z.height * CHEST);
+
+  /** Has this one a survivor by the legs (src/campaign/special/mole.js). */
+  function grips(z) {
+    if (!z.mind) return false;
+    const brains = ctx.zombieBrains;
+    const g = brains && brains.mole ? brains.mole.grip : null;
+    return g !== null && g !== undefined && g.z === z;
+  }
+
   /** The ray from a body's shoulder to an infected's chest: origin, dir; returns its metres. */
   function lineTo(b, z, sideways, up) {
     origin.x = b.pos.x;
     origin.y = b.pos.y + GUN_HEIGHT;
     origin.z = b.pos.z;
     let tx = z.pos.x - origin.x;
-    const ty = z.pos.y + z.height * CHEST + up - origin.y;
+    const ty = z.pos.y + chestOf(z) + up - origin.y;
     let tz = z.pos.z - origin.z;
     if (sideways !== 0) {
       const flat = Math.hypot(tx, tz) || 1;
@@ -287,6 +310,25 @@ export function createSquadGuns(ctx, host) {
     return d;
   }
 
+  /**
+   * The side on which a round at z that misses passes it, `by` metres from its middle: `side`, but at one of the
+   * journey's own the other one when somebody stands there. Whom the Mole has, or had a moment ago, is a metre
+   * from it, and the round would go through them.
+   */
+  function sideOf(b, z, side, by) {
+    if (!z.mind) return side;
+    const tx = z.pos.x - b.pos.x;
+    const tz = z.pos.z - b.pos.z;
+    const flat = Math.hypot(tx, tz) || 1;
+    const free = (s) => {
+      const x = z.pos.x - (tz / flat) * s * by;
+      const zz = z.pos.z + (tx / flat) * s * by;
+      const on = MISS_REACH / flat;
+      return lineClear(F.clear, b.pos.x, b.pos.z, b.pos.x + (x - b.pos.x) * on, b.pos.z + (zz - b.pos.z) * on, host.squad, b);
+    };
+    return free(side) || !free(-side) ? side : -side;
+  }
+
   /** Nothing of the world stands between the gun and the chest. */
   function sees(b, z) {
     const d = lineTo(b, z, 0, 0);
@@ -298,8 +340,8 @@ export function createSquadGuns(ctx, host) {
 
   /**
    * The first infected on the line from a body's gun to its target's chest, when it is one no
-   * round may strike: one that sleeps (nobody wakes it with a round), or one that is the
-   * player's own. null when the line is free of such a one. (The target itself is neither by
+   * round may strike: one that sleeps (nobody wakes it with a round), one that is to be left
+   * alone (isShy() in src/minds.js: the journey's own infected), or one that is the player's own. null when the line is free of such a one. (The target itself is neither by
    * the time this is asked.) `human` is read anew.
    */
   function barred(b, z) {
@@ -307,12 +349,18 @@ export function createSquadGuns(ctx, host) {
     const first = ctx.zombies.raycast(origin, dir, d + PAST);
     if (!first) return null;
     const o = first.zombie;
-    return o.dormant || owned(readHuman(), o) ? o : null;
+    return o.dormant || isShy(o) || owned(readHuman(), o) ? o : null;
   }
 
-  /** An infected at a companion is nobody's own, wherever the player aims. */
+  /** The Gong-Beater has rung: it is not to be left alone any more, and the player's auto-fire will not fire at it. */
+  const rang = (z) => sparesTrigger(z) && !isShy(z);
+
+  /**
+   * An infected at a companion is nobody's own, wherever the player aims; nor is one that has a survivor by the
+   * legs, nor the one that has rung.
+   */
   function nobodys(z) {
-    return atMate(S, host.squad, z.prey, z.pos.x, z.pos.z);
+    return grips(z) || rang(z) || atMate(S, host.squad, z.prey, z.pos.x, z.pos.z);
   }
 
   /** Is an infected the player's own now: in their aim, and not at a companion. */
@@ -327,8 +375,11 @@ export function createSquadGuns(ctx, host) {
     it.hunts = z.prey === 0 || z.prey === undefined;
     it.strikes = z.state === 'attack' || z.state === 'special';
     it.spits = !!(z.def && z.def.spit);
+    it.snuffs = z.type === 'snuffer';
     it.onDowned = false;
     it.onMate = atMate(S, squad, z.prey, z.pos.x, z.pos.z);
+    it.grips = grips(z);
+    it.rang = rang(z);
     const prey = z.prey > 0 ? squad[z.prey] : squad[0];
     if (prey && prey.downed && prey.alive !== false) {
       it.onDowned = Math.hypot(z.pos.x - prey.pos.x, z.pos.z - prey.pos.z) <= F.onDowned;
@@ -350,15 +401,16 @@ export function createSquadGuns(ctx, host) {
     let n = 0;
     for (let i = 0; i < list.length; i++) {
       const z = list[i];
-      if (!z.alive || z.dormant) continue;
+      if (!z.alive || z.dormant || isShy(z)) continue;
       const rule = ruleOf(S, me, human, describe(z, squad));
       if (rule === 0) continue;
       if (n === seen.length) seen.push({ z: null, rule: 0, key: 0, tried: false });
       const c = seen[n++];
       c.z = z;
       c.rule = rule;
-      c.key = rule === 1 ? Math.hypot(z.pos.x - human.x, z.pos.z - human.z) : Math.hypot(z.pos.x - me.x, z.pos.z - me.z);
+      c.key = it.rang ? -1 : rule === 1 ? Math.hypot(z.pos.x - human.x, z.pos.z - human.z) : Math.hypot(z.pos.x - me.x, z.pos.z - me.z);
       if (z.id === g.targetId) c.key = c.key * KEEP - KEEP_BY;
+      if (it.grips) c.key = -Infinity;
       c.tried = false;
     }
     let rays = 0;
@@ -398,7 +450,7 @@ export function createSquadGuns(ctx, host) {
     if (list) {
       for (let k = 0; k < list.length && !pressed; k++) {
         const z = list[k];
-        pressed = z.alive && !z.dormant && Math.hypot(z.pos.x - b.pos.x, z.pos.z - b.pos.z) <= F.threat;
+        pressed = z.alive && !z.dormant && !isShy(z) && Math.hypot(z.pos.x - b.pos.x, z.pos.z - b.pos.z) <= F.threat;
       }
     }
     events.emit('campaign:squad:reload', {
@@ -426,7 +478,7 @@ export function createSquadGuns(ctx, host) {
     }
     // The horde hands a record out again: the id tells whether it is still the one that was chosen.
     const t = g.target;
-    if (t && (!t.alive || t.dormant || t.id !== g.targetId)) drop(g);
+    if (t && (!t.alive || t.dormant || isShy(t) || t.id !== g.targetId)) drop(g);
     g.scanIn -= dt;
     if (g.scanIn <= 0) {
       g.scanIn = F.scan;
@@ -438,7 +490,7 @@ export function createSquadGuns(ctx, host) {
     if (g.target) {
       g.idle = 0;
       const z = g.target;
-      g.pitch = Math.atan2(z.pos.y + z.height * CHEST - (b.pos.y + GUN_HEIGHT), Math.hypot(z.pos.x - b.pos.x, z.pos.z - b.pos.z) || 1);
+      g.pitch = Math.atan2(z.pos.y + chestOf(z) - (b.pos.y + GUN_HEIGHT), Math.hypot(z.pos.x - b.pos.x, z.pos.z - b.pos.z) || 1);
     } else {
       // A burst that lost its target is over; and with nobody to shoot a magazine under half is changed.
       if (g.burst > 0) { g.burst = 0; if (g.wait < g.def.rest[0]) g.wait = g.def.rest[0]; }
@@ -455,7 +507,7 @@ export function createSquadGuns(ctx, host) {
     if (!z || g.reloading > 0 || g.react > SOON || g.wait > SOON || !steady || !up) return false;
     if (g.mag <= 0) { startReload(g, host.squad[i + 1], i); return false; }
     const b = host.squad[i + 1];
-    if (!z.alive || z.dormant || z.id !== g.targetId) { drop(g); return false; }
+    if (!z.alive || z.dormant || isShy(z) || z.id !== g.targetId) { drop(g); return false; }
     // Everything is looked at again at the round's own moment: the player may have turned to it ...
     readHuman();
     if (owned(human, z)) { drop(g); return false; }
@@ -525,6 +577,7 @@ export function createSquadGuns(ctx, host) {
         const amount = roundDamage(def, far) * S.damageMul;
         const had = body.health;
         info.weaponId = g.gun;
+        info.who = g.who;
         const killed = ctx.zombies.damage(body, amount, info).killed;
         t.hits += 1;
         t.damage += Math.min(amount, had > 0 ? had : 0);
@@ -534,8 +587,8 @@ export function createSquadGuns(ctx, host) {
       }
     } else {
       // Beside the body, to one side and then the other, and into whatever stands behind.
-      const by = MISS[0] + (MISS[1] - MISS[0]) * ((t.shots * 0.37) % 1);
-      lineTo(b, z, (t.shots % 2 === 0 ? 1 : -1) * (z.radius + by), 0.1);
+      const by = z.radius + MISS[0] + (MISS[1] - MISS[0]) * ((t.shots * 0.37) % 1);
+      lineTo(b, z, sideOf(b, z, t.shots % 2 === 0 ? 1 : -1, by) * by, 0.1);
       const wh = world && world.raycast ? world.raycast(origin, dir, MISS_REACH) : null;
       if (wh) {
         point.x = wh.point.x; point.y = wh.point.y; point.z = wh.point.z;

@@ -1407,6 +1407,48 @@ function buildShutterStop(ac, dest, t0) {
   return 0.4;
 }
 
+const GONG_HZ = 180;
+// [times GONG_HZ, level, seconds it rings]: a hammered plate's partials, none a multiple of another. The first
+// is there twice, a hertz and a bit apart: the slow beat of a gong that hangs free. The highest are what a
+// phone's speaker has of it.
+const GONG_PARTIALS = [1, 0.4, 2.5, 1.007, 0.26, 2.3, 1.48, 0.34, 1.9, 2.02, 0.3, 1.5, 2.71, 0.25, 1.1, 3.43, 0.2, 0.8, 5.2, 0.12, 0.5, 7.3, 0.08, 0.3];
+
+/**
+ * A stroke of the Gong-Beater's gong (src/campaign/special/gong.js): the padded stick, then the plate, which
+ * gives a little under the blow and rings for two and a half seconds. p.hard: a stroke of the alarm, with all
+ * the arm behind it: brighter, and shorter, since the next one is on its way.
+ */
+function buildGong(ac, dest, t0, p) {
+  const hard = p.hard === true;
+  const last = hard ? 0.62 : 1;
+  noiseHit(ac, dest, t0, hard ? 0.55 : 0.3, 0.001, hard ? 0.05 : 0.07, 'bandpass', hard ? 1300 : 620, hard ? 700 : 340, 0.9, 'white');
+  for (let i = 0; i < GONG_PARTIALS.length; i += 3) {
+    const f = GONG_HZ * GONG_PARTIALS[i];
+    const up = hard ? 0.7 + 0.25 * GONG_PARTIALS[i] : 1;
+    toneHit(ac, dest, t0, GONG_PARTIALS[i + 1] * up, hard ? 0.004 : 0.009, GONG_PARTIALS[i + 2] * last, 'sine', f * 1.025, f, 0.12);
+  }
+  return 2.6 * last;
+}
+
+/** A round on the gong: the same plate struck by something small and hard, and the round going off it. */
+function buildGongBrass(ac, dest, t0) {
+  click(ac, dest, t0, 0.6, 2600, 0.02);
+  toneHit(ac, dest, t0, 0.34, 0.001, 0.55, 'sine', GONG_HZ * 2.71, 0, 0);
+  toneHit(ac, dest, t0, 0.3, 0.001, 0.4, 'sine', GONG_HZ * 5.4, 0, 0);
+  toneHit(ac, dest, t0, 0.22, 0.001, 0.28, 'sine', GONG_HZ * 8.9, 0, 0);
+  toneHit(ac, dest, t0 + 0.01, 0.1, 0.004, 0.22, 'triangle', 3100, 1500, 0.2);
+  return 0.6;
+}
+
+/** It has seen somebody: the pole stops with a rattle of the lantern's chain, and the stick is drawn up the rim. */
+function buildGongLook(ac, dest, t0) {
+  rattle(ac, dest, t0, 0.5, 0.2, 2900, 4, 0.5);
+  toneHit(ac, dest, t0, 0.2, 0.002, 0.3, 'sine', GONG_HZ * 3.43, 0, 0);
+  noiseHit(ac, dest, t0 + 0.12, 0.5, 0.34, 0.12, 'bandpass', 700, 2300, 5, 'white');
+  toneHit(ac, dest, t0 + 0.12, 0.16, 0.34, 0.14, 'sawtooth', 240, 410, 0.4);
+  return 0.62;
+}
+
 /** The last shutter comes down on the floor: the heaviest thing the mode has, and nothing after it. */
 function buildShutterClose(ac, dest, t0) {
   toneHit(ac, dest, t0, 0.8, 0.004, 0.85, 'sine', 66, 30, 0.4);
@@ -1712,6 +1754,110 @@ function buildCheckpoint(ac, dest, t0) {
   return 1.15;
 }
 
+/** A lamp's buzz: mains hum through its glass, `peak` high, let through by [seconds, level] steps up to `end`. */
+function buzz(ac, dest, t0, peak, end, steps) {
+  const env = mkGain(ac, 0);
+  env.gain.setValueAtTime(0, t0);
+  for (const [at, level] of steps) env.gain.setTargetAtTime(level * peak, t0 + at, 0.006);
+  env.connect(dest);
+  for (const [f, level] of [[100, 0.5], [200, 0.35], [600, 0.16]]) {
+    const osc = mkOsc(ac, 'sawtooth', f, t0, t0 + end);
+    const part = mkGain(ac, level);
+    osc.connect(part);
+    part.connect(env);
+  }
+}
+
+// The Lamp-Snuffer's hook jolts the lamp at these shares of its strike: where the lamp goes dark
+// (stutter() in src/campaign/special/snuffer.js).
+const JOLTS = [0.1, 0.36, 0.62, 0.92];
+
+/**
+ * A hook works at a lamp overhead for p.seconds: iron drags over iron, and at every jolt it catches,
+ * the arm rings and the lamp's buzz breaks off. p.from above 0: taken up again after a pause.
+ */
+function buildLampHook(ac, dest, t0, p) {
+  const dur = clamp(p.seconds || 1.5, 0.2, 4);
+  const whole = p.from > 0 ? dur / (1 - Math.min(0.9, p.from)) : dur;
+  const past = whole - dur;
+  const env = mkGain(ac, 1);
+  env.connect(dest);
+  links(ac, env, t0, dur, 0.55, 2100, 6, 16, 26);
+  links(ac, env, t0, dur, 0.4, 3300, 9, 10, 20);
+  const steps = [[0, 1]];
+  for (const share of JOLTS) {
+    const at = share * whole - past;
+    if (at < 0) continue;
+    click(ac, env, t0 + at, 0.55, 1150, 0.05);
+    toneHit(ac, env, t0 + at, 0.34, 0.001, 0.22, 'triangle', 640, 610, 0.2);
+    toneHit(ac, env, t0 + at, 0.18, 0.001, 0.3, 'sine', 1730, 0, 0);
+    steps.push([at, 0.05], [at + 0.13, 1]);
+  }
+  buzz(ac, env, t0, 0.3, dur, steps);
+  return dur + 0.35;
+}
+
+/** A lamp is struck out: the glass goes, its buzz sinks and is gone, the splinters land below it. */
+function buildLampOut(ac, dest, t0) {
+  noiseHit(ac, dest, t0, 0.8, 0.001, 0.09, 'bandpass', 2600, 1400, 0.9, 'white');
+  toneHit(ac, dest, t0, 0.5, 0.001, 0.12, 'triangle', 520, 190, 0.08);
+  const hum = mkOsc(ac, 'sawtooth', 200, t0, t0 + 0.75);
+  glide(hum.frequency, t0, 200, 46, 0.6);
+  const tone = mkFilter(ac, 'lowpass', 900, 0.8);
+  const env = mkGain(ac, 0);
+  perc(env.gain, t0, 0.42, 0.004, 0.65);
+  hum.connect(tone);
+  tone.connect(env);
+  env.connect(dest);
+  for (const [at, f, peak] of [[0.24, 4100, 0.3], [0.31, 5200, 0.24], [0.4, 3600, 0.26], [0.52, 4700, 0.14]]) toneHit(ac, dest, t0 + at, peak, 0.001, 0.07, 'sine', f * spreadBy(0.06), 0, 0);
+  return 0.85;
+}
+
+/** A fuse box is worked for p.seconds: one switch after another is thrown, and the current comes up behind them. */
+function buildFuseWork(ac, dest, t0, p) {
+  const dur = clamp(p.seconds || 4, 0.2, 8);
+  const end = t0 + dur + 0.08;
+  const from = clamp01(p.from || 0);
+  const env = mkGain(ac, 0);
+  env.gain.setValueAtTime(0, t0);
+  env.gain.linearRampToValueAtTime(1, t0 + 0.08);
+  env.gain.setValueAtTime(1, t0 + dur);
+  env.gain.linearRampToValueAtTime(0, t0 + dur + 0.06);
+  env.connect(dest);
+  const hum = mkOsc(ac, 'sawtooth', 100, t0, end);
+  const tone = mkFilter(ac, 'lowpass', 260, 1);
+  glide(tone.frequency, t0, 260 + 700 * from, 960, dur);
+  const level = mkGain(ac, 0);
+  level.gain.setValueAtTime(0.05 + 0.3 * from, t0);
+  level.gain.linearRampToValueAtTime(0.35, t0 + dur);
+  hum.connect(tone);
+  tone.connect(level);
+  level.connect(env);
+  for (let at = 0.3; at < dur - 0.1; at += 0.52) {
+    click(ac, env, t0 + at, 0.6, 1700 + 500 * (at / dur), 0.03);
+    toneHit(ac, env, t0 + at, 0.4, 0.001, 0.06, 'triangle', 230, 130, 0.04);
+  }
+  return dur + 0.08;
+}
+
+/** The main switch of the fuse box goes home: a heavy contact, and the current takes hold. */
+function buildFuseOn(ac, dest, t0) {
+  click(ac, dest, t0, 0.7, 1200, 0.04);
+  toneHit(ac, dest, t0, 0.8, 0.001, 0.14, 'triangle', 150, 62, 0.08);
+  noiseHit(ac, dest, t0 + 0.01, 0.4, 0.002, 0.12, 'bandpass', 3400, 0, 1.2, 'white');
+  buzz(ac, dest, t0, 0.34, 0.75, [[0.03, 1], [0.24, 0.5], [0.55, 0]]);
+  return 0.8;
+}
+
+/** A lamp comes on again: its starter ticks, the buzz catches at the second try and settles. */
+function buildLampLit(ac, dest, t0) {
+  click(ac, dest, t0, 0.45, 3100, 0.02);
+  click(ac, dest, t0 + 0.2, 0.35, 3400, 0.02);
+  toneHit(ac, dest, t0 + 0.2, 0.3, 0.004, 0.34, 'sine', 880, 0, 0);
+  buzz(ac, dest, t0, 0.42, 0.85, [[0, 0.7], [0.09, 0.1], [0.2, 1], [0.45, 0.45], [0.65, 0]]);
+  return 0.9;
+}
+
 /** Something taken from the road, by what it is. p.kind: 'box' | 'ammo' | 'grenade'. */
 function buildTake(ac, dest, t0, p) {
   if (p.kind === 'box') {                                    // a plastic case, pills inside
@@ -1758,6 +1904,126 @@ function buildWakeStart(ac, dest, t0, p) {
   band.connect(env);
   env.connect(dest);
   return 0.2 + vocal(ac, dest, t0 + 0.2, wakeVoice(p.type), p.pitch || 1, 1);
+}
+
+// The Mole's voice (src/campaign/special/mole.js): a small beast's snarl, wet and close to the ground; let go it squeals.
+const MOLE_SNARL = {
+  f0: 118, dur: 0.62, bend: [0.8, 1.3, 0.95], jitter: 0.11,
+  osc: [['sawtooth', -12, 0.55], ['square', 14, 0.35]], vib: [9, 30],
+  from: [420, 1150, 2500], to: [640, 1500, 2700], q: 5,
+  chest: [0.2, 300], growl: [31, 0.85, 0, 'sawtooth'], breath: [0.35, 2600, 1], sub: 0,
+  attack: 0.03, release: 0.22, level: 2.4,
+};
+const MOLE_SQUEAL = {
+  ...MOLE_SNARL, f0: 330, dur: 0.4, bend: [1.0, 1.35, 0.6], growl: [38, 0.5, 0, 'sawtooth'], chest: null,
+  from: [700, 1900, 3000], to: [520, 1300, 2700], attack: 0.015, release: 0.18, level: 1.7,
+};
+
+/** A gain that a slow triangle opens and shuts `rate` times a second, from nothing to `level`. */
+function strokes(ac, dest, t0, end, rate, level) {
+  const gate = mkGain(ac, level / 2);
+  const beat = mkOsc(ac, 'triangle', rate, t0, end);
+  const depth = mkGain(ac, level / 2);
+  beat.connect(depth);
+  depth.connect(gate.gain);
+  gate.connect(dest);
+  return gate;
+}
+
+/**
+ * Something digs along under the road, for p.seconds: the ground rumbles, and through it go its paws, seven
+ * strokes a second, each one a shovel of gravel. It has no start and no end of its own: it comes nearer.
+ */
+function buildMoleDig(ac, dest, t0, p) {
+  const dur = clamp(p.seconds || 3, 0.3, 24);
+  const end = t0 + dur + 0.15;
+  const env = mkGain(ac, 0);
+  env.gain.setValueAtTime(0, t0);
+  env.gain.linearRampToValueAtTime(1, t0 + 0.25);
+  env.gain.setTargetAtTime(0, t0 + dur, 0.04);
+  env.connect(dest);
+  const rumble = mkNoise(ac, 'brown', t0, end);
+  const low = mkFilter(ac, 'lowpass', 210, 0.8);
+  const body = mkGain(ac, 1.1);
+  rumble.connect(low);
+  low.connect(body);
+  body.connect(env);
+  const paws = strokes(ac, env, t0, end, 7.3, 1.5);
+  const gravel = mkNoise(ac, 'pink', t0, end);
+  const band = mkFilter(ac, 'bandpass', 640, 0.9);
+  gravel.connect(band);
+  band.connect(paws);
+  const claws = strokes(ac, env, t0, end, 14.6, 0.34);
+  const grit = mkNoise(ac, 'white', t0, end);
+  const high = mkFilter(ac, 'bandpass', 2300, 1.4);
+  grit.connect(high);
+  high.connect(claws);
+  return dur + 0.15;
+}
+
+/** The ground cracks in a ring, for p.seconds: snap after snap, ever closer together, over a groan that climbs. */
+function buildMoleCrack(ac, dest, t0, p) {
+  const dur = clamp(p.seconds || 1, 0.2, 4);
+  const end = t0 + dur + 0.05;
+  noiseHit(ac, dest, t0, 0.8, 0.002, 0.12, 'bandpass', 1500, 500, 0.8, 'white');      // the first one, at once
+  toneHit(ac, dest, t0, 0.7, 0.002, 0.16, 'sine', 150, 60, 0.08);
+  links(ac, dest, t0 + 0.05, dur - 0.05, 1.5, 1750, 1.6, 14, 70);
+  links(ac, dest, t0 + 0.05, dur - 0.05, 1.2, 560, 1.2, 10, 40);
+  const osc = mkOsc(ac, 'sawtooth', 58, t0, end);
+  glide(osc.frequency, t0, 58, 150, dur);
+  const mouth = mkFilter(ac, 'lowpass', 300, 1);
+  glide(mouth.frequency, t0, 300, 1100, dur);
+  const env = mkGain(ac, 0);
+  env.gain.setValueAtTime(0, t0);
+  env.gain.linearRampToValueAtTime(0.55, t0 + dur);
+  env.gain.linearRampToValueAtTime(0, end);
+  osc.connect(mouth);
+  mouth.connect(env);
+  env.connect(dest);
+  return dur + 0.05;
+}
+
+/** Earth thrown up from below: a blow, and what falls back. */
+function earth(ac, dest, t0, peak) {
+  toneHit(ac, dest, t0, peak, 0.003, 0.24, 'sine', 125, 42, 0.12);
+  noiseHit(ac, dest, t0, peak, 0.003, 0.26, 'lowpass', 1500, 260, 0.7, 'pink');
+  rattle(ac, dest, t0 + 0.05, peak * 0.6, 0.45, 1500, 1.2, 0.5);
+}
+
+/** It is up and has somebody by the legs: the earth, the claws shut, a snarl. */
+function buildMoleGrab(ac, dest, t0) {
+  earth(ac, dest, t0, 0.9);
+  click(ac, dest, t0 + 0.07, 0.7, 1300, 0.05);
+  click(ac, dest, t0 + 0.11, 0.6, 980, 0.05);
+  return 0.08 + vocal(ac, dest, t0 + 0.08, MOLE_SNARL, 1, 1);
+}
+
+/** It is up with nothing in its hands: the earth, and air blown through its teeth. */
+function buildMoleUp(ac, dest, t0) {
+  earth(ac, dest, t0, 0.7);
+  noiseHit(ac, dest, t0 + 0.12, 0.4, 0.12, 0.4, 'bandpass', 2900, 1700, 1.6, 'white');
+  return 0.68;
+}
+
+/** It holds on, for p.seconds: snarl after snarl, chewed. */
+function buildMoleHold(ac, dest, t0, p) {
+  const dur = clamp(p.seconds || 3, 0.3, 10);
+  let t = t0 + 0.02;
+  while (t < t0 + dur - 0.3) {
+    vocal(ac, dest, t, MOLE_SNARL, 0.78 * spreadBy(0.08), 0.62);
+    rattle(ac, dest, t + 0.12, 0.35, 0.2, 1100, 1.4, 0.5);
+    t += 0.5;
+  }
+  return dur;
+}
+
+/** It lets go. p.kick: a boot did it. */
+function buildMoleOff(ac, dest, t0, p) {
+  if (p.kick) {
+    toneHit(ac, dest, t0, 0.9, 0.002, 0.13, 'sine', 170, 58, 0.06);
+    noiseHit(ac, dest, t0, 0.7, 0.001, 0.08, 'lowpass', 1900, 500, 0.7, 'pink');
+  }
+  return 0.04 + vocal(ac, dest, t0 + 0.04, MOLE_SQUEAL, spreadBy(0.06), 1);
 }
 
 // =========================================================================================
@@ -1890,6 +2156,26 @@ export const SOUNDS = {
   checkpoint:    sound(buildCheckpoint, 'road', 0.4, 5),
   take:          sound(buildTake, 'road', 0.8, 5, { gap: 0.05, demos: [{ kind: 'box' }, { kind: 'ammo' }, { kind: 'grenade' }] }),
   wakeStart:     sound(buildWakeStart, 'voices', 0.6, 5, { gap: 0.25, reverb: 0.1, near: 3, far: 50, floor: 0.2, demos: [{ type: 'walker' }, { type: 'runner' }] }),
+  // The Mole's (src/campaign/sound.js): its heap is heard coming from where it is, and the ground under somebody's
+  // feet over all but a gun: whoever does not look down hears it.
+  moleDig:       sound(buildMoleDig, 'sfx', 0.36, 4, { near: 4, far: 40, floor: 0.12, follow: true, demos: [{ seconds: 3 }] }),
+  moleCrack:     sound(buildMoleCrack, 'sfx', 0.62, 8, { near: 5, far: 55, floor: 0.3, demos: [{ seconds: 1 }] }),
+  moleGrab:      sound(buildMoleGrab, 'sfx', 0.7, 8, { reverb: 0.15, near: 5, far: 60, floor: 0.3 }),
+  moleUp:        sound(buildMoleUp, 'sfx', 0.7, 6, { reverb: 0.15, near: 5, far: 60, floor: 0.25 }),
+  moleHold:      sound(buildMoleHold, 'voices', 0.5, 4, { near: 4, far: 50, floor: 0.2, demos: [{ seconds: 3 }] }),
+  moleOff:       sound(buildMoleOff, 'voices', 0.6, 6, { near: 4, far: 50, floor: 0.2, demos: [{ kick: true }, { kick: false }] }),
+  // The Gong-Beater's: a stroke is as loud 60 m off as it needs to be to be heard, and no quieter anywhere.
+  // Each stroke takes the place of the one before it (src/campaign/sound.js), so it never holds two voices.
+  gong:          sound(buildGong, 'sfx', 0.42, 5, { reverb: 0.5, near: 14, far: 200, floor: 0.5, demos: [{ hard: false }] }),
+  gongAlarm:     sound(buildGong, 'sfx', 0.52, 7, { reverb: 0.5, near: 16, far: 200, floor: 0.5, demos: [{ hard: true }] }),
+  gongBrass:     sound(buildGongBrass, 'sfx', 0.6, 5, { gap: 0.05, reverb: 0.3, near: 8, far: 90, floor: 0.3 }),
+  gongLook:      sound(buildGongLook, 'sfx', 1.1, 6, { reverb: 0.2, near: 8, far: 60, floor: 0.4 }),
+  // The Lamp-Snuffer at a lamp, and the fuse box that lights them again: each from where it is.
+  lampHook:      sound(buildLampHook, 'sfx', 0.6, 5, { reverb: 0.3, near: 6, far: 60, floor: 0, follow: true, demos: [{ seconds: 1.5 }] }),
+  lampOut:       sound(buildLampOut, 'sfx', 0.75, 6, { reverb: 0.35, near: 8, far: 70, floor: 0.1 }),
+  fuseWork:      sound(buildFuseWork, 'sfx', 0.6, 6, { near: 3, far: 35, floor: 0.3, demos: [{ seconds: 4 }] }),
+  fuseOn:        sound(buildFuseOn, 'sfx', 0.75, 6, { reverb: 0.3, near: 4, far: 60, floor: 0.3 }),
+  lampLit:       sound(buildLampLit, 'sfx', 0.6, 4, { gap: 0.1, reverb: 0.25, near: 8, far: 70, floor: 0.1 }),
   // The companions' guns, played only through audio.road.gun (below): the player's own three
   // sounds, heard from where the companion stands and at CONFIG.campaign.squad.sound.gain of
   // their level, so the gun in the player's hands is always the loudest. A companion holds at

@@ -110,6 +110,7 @@ const DEC_CRACKS = 0;
 const DEC_SPLAT = 1;
 const DEC_SCORCH = 3;
 const DEC_RING = 4;
+const DEC_RING_AT = 0.92;         // where the ring's crest lies, as a share of half its cell (drawRing)
 
 // Decal simulation record.
 const D_X = 0, D_Y = 1, D_Z = 2, D_SIZE0 = 3, D_SIZE1 = 4, D_GROW = 5;
@@ -303,6 +304,12 @@ const DECALS = {
   blastRing: decalLook({ cell: DEC_RING, color: [1.0, 0.5, 0.16], alpha: 0.42, life: 0.4, grow: 0.4, fadeOut: 0.3, additive: true }),
   cracks: decalLook({ cell: DEC_CRACKS, color: [0.008, 0.007, 0.006], alpha: 0.85, life: 36, fadeIn: 0.05, fadeOut: 9 }),
   slamRing: decalLook({ cell: DEC_RING, color: [0.85, 0.78, 0.66], alpha: 0.55, life: 0.45, grow: 0.45, fadeOut: 0.32, additive: true }),
+  // The journey's Mole (ground:crack): the ground it breaks, and the ring round it that is to be left. The
+  // ring is there at once and stays until it closes (onGroundCrack gives each its seconds).
+  breaking: decalLook({ cell: DEC_CRACKS, color: [0.008, 0.006, 0.005], alpha: 0.95, life: 9, grow: 0.7, fadeIn: 0.02, fadeOut: 4 }),
+  warnRing: decalLook({ cell: DEC_RING, color: [1.0, 0.03, 0.025], alpha: 0.95, life: 1, grow: 0.1, fadeIn: 0.03, fadeOut: 0.12, additive: true }),
+  warnClose: decalLook({ cell: DEC_RING, color: [1.0, 0.06, 0.04], alpha: 0.7, life: 1, grow: 1, fadeIn: 0.03, fadeOut: 0.1, additive: true }),
+  warnGlow: decalLook({ cell: DEC_SCORCH, color: [0.75, 0.03, 0.02], alpha: 0.4, life: 1, grow: 0.1, fadeIn: 0.05, fadeOut: 0.12, additive: true }),
   soil: decalLook({ cell: DEC_SCORCH, color: [0.03, 0.02, 0.01], alpha: 0.8, life: 9, grow: 0.5, fadeIn: 0.15, fadeOut: 4 }),
   dustRing: decalLook({ cell: DEC_RING, color: [0.7, 0.65, 0.55], alpha: 0.5, life: 0.35, grow: 0.35, fadeOut: 0.25, additive: true }),
   pickupRing: decalLook({ cell: DEC_RING, color: [1, 1, 1], alpha: 0.6, life: 0.35, grow: 0.35, fadeOut: 0.25, additive: true }),
@@ -1085,8 +1092,10 @@ function createDecalPool(capacity, map, renderOrder) {
    * Lay a decal (a DECALS entry) centred on (x, z), spreading from size0 to size1 metres across.
    * A free slot is used if there is one, otherwise the oldest decal makes room.
    * @param {number[]|null} tint  optional colour multiplier
+   * @param {() => number} [random]  where its numbers come from, when not from the page's stream
+   * @param {number} [seconds]  how long it lies, when not as long as its entry says
    */
-  function spawn(kind, x, z, size0, size1, tint) {
+  function spawn(kind, x, z, size0, size1, tint, random = Math.random, seconds = 0) {
     let slot = 0;
     let oldest = Infinity;
     for (let i = 0, o = 0; i < limit; i++, o += D_STRIDE) {
@@ -1104,7 +1113,7 @@ function createDecalPool(capacity, map, renderOrder) {
     sim[o + D_B] = tint ? c[2] * tint[2] : c[2];
     sim[o + D_ALPHA] = kind.alpha;
     sim[o + D_AGE] = 0;
-    sim[o + D_LIFE] = kind.life + kind.lifeVar * Math.random();
+    sim[o + D_LIFE] = (seconds > 0 ? seconds : kind.life) + kind.lifeVar * random();
     sim[o + D_FADE_IN] = kind.fadeIn; sim[o + D_FADE_OUT] = kind.fadeOut;
     sim[o + D_HISS] = kind.hiss ? 0.05 : 0;
     sim[o + D_SEQ] = sequence++;
@@ -1113,10 +1122,10 @@ function createDecalPool(capacity, map, renderOrder) {
     const w = slot * R_STRIDE;
     out[w + 3] = 0;
     out[w + 7] = 0;
-    const rect =(kind.cell + (kind.variants > 1 ? Math.floor(Math.random() * kind.variants) : 0)) * 4;
+    const rect =(kind.cell + (kind.variants > 1 ? Math.floor(random() * kind.variants) : 0)) * 4;
     out[w + 8] = DECAL_RECTS[rect]; out[w + 9] = DECAL_RECTS[rect + 1];
     out[w + 10] = DECAL_RECTS[rect + 2]; out[w + 11] = DECAL_RECTS[rect + 3];
-    out[w + 12] = Math.random() * TAU;
+    out[w + 12] = random() * TAU;
     out[w + 13] = kind.additive ? 1 : 0;
   }
 
@@ -1773,6 +1782,63 @@ export function createEffects(ctx) {
     if (trailSmoke === 0) matte.spawn(LOOKS.shellSmoke, p.x, p.y, p.z, vx * 0.5, vy * 0.5 + 0.2, vz * 0.5, 1, 0.05, null, trailRandom);
   }
 
+  // Dry earth puffed up where something moves under the ground (the journey's Mole). Like the shell's
+  // trail it draws from a stream of its own: whether it digs moves no other draw of the run.
+  const dustRandom = mulberry32(0xd057);
+  let dustCarry = 0;
+
+  function onGroundDust(e) {
+    if (!e || !e.position) return;
+    dustCarry += budget * detailAt(e.position.x, e.position.z);
+    if (dustCarry < 1) return;
+    dustCarry -= 1;
+    const p = e.position;
+    const size = e.size > 0 ? e.size : 1;
+    const side = dustRandom() * 6.283;
+    matte.spawn(LOOKS.dirtDust, p.x + Math.cos(side) * 0.3 * size, 0.15, p.z + Math.sin(side) * 0.3 * size, Math.cos(side) * 0.7, 0.9, Math.sin(side) * 0.7, size, 0.1, null, dustRandom);
+  }
+
+  /**
+   * The ground breaks under somebody (the journey's Mole): cracks `across` metres wide, a red ring at `reach`
+   * metres from the middle, where whoever is out of it is safe, and a second one that closes in on the middle
+   * as the seconds run. All of it lies in the one mesh of the stains.
+   */
+  function onGroundCrack(e) {
+    if (!e || !e.position || !(e.seconds > 0)) return;
+    const { x, z } = e.position;
+    const ring = 2 * e.reach / DEC_RING_AT;
+    decals.spawn(DECALS.breaking, x, z, e.across * 0.5, e.across * 1.25, null, dustRandom);
+    decals.spawn(DECALS.warnGlow, x, z, ring, ring, null, dustRandom, e.seconds);
+    decals.spawn(DECALS.warnRing, x, z, ring, ring, null, dustRandom, e.seconds);
+    decals.spawn(DECALS.warnClose, x, z, ring, e.across / DEC_RING_AT, null, dustRandom, e.seconds);
+  }
+
+  /** Earth thrown up where something breaks out of the ground: clods all round, and the dust they leave. */
+  function onGroundBurst(e) {
+    if (!e || !e.position) return;
+    const p = e.position;
+    const size = e.size > 0 ? e.size : 1;
+    const lod = budget * detailAt(p.x, p.z);
+    for (let i = 0, n = Math.round(14 * size * lod); i < n; i++) {
+      const side = dustRandom() * TAU;
+      const out = 0.6 + 1.7 * dustRandom();
+      matte.spawn(LOOKS.clod, p.x + Math.cos(side) * 0.35 * size, 0.12, p.z + Math.sin(side) * 0.35 * size, Math.cos(side) * out, 2.2 + 2.4 * dustRandom(), Math.sin(side) * out, 1.2 * size, 0.08 * dustRandom(), null, dustRandom);
+    }
+    for (let i = 0, n = Math.round(5 * size * lod); i < n; i++) {
+      const side = dustRandom() * TAU;
+      matte.spawn(LOOKS.dirtDust, p.x + Math.cos(side) * 0.4 * size, 0.2, p.z + Math.sin(side) * 0.4 * size, Math.cos(side) * 1.1, 0.8, Math.sin(side) * 1.1, 1.3 * size, 0.1 * dustRandom(), null, dustRandom);
+    }
+    decals.spawn(DECALS.soil, p.x, p.z, 0.9 * size, 1.9 * size, null, dustRandom);
+  }
+
+  // A round that rings on metal somebody carries (the journey's Gong-Beater): sparks, and no blood.
+  function onMetalRing(e) {
+    if (!e || !e.position || !e.dir) return;
+    const p = e.position;
+    const d = e.dir;
+    impact(p.x, p.y, p.z, d.x, d.y, d.z, -d.x, -d.y, -d.z, true);
+  }
+
   function onGrenadeBounce(e) {
     if (!e || !e.position) return;
     const p = e.position;
@@ -1794,6 +1860,10 @@ export function createEffects(ctx) {
   events.on('pickup:spawn', onPickupSpawn);
   events.on('grenade:bounce', onGrenadeBounce);
   events.on('shell:trail', onShellTrail);
+  events.on('ground:dust', onGroundDust);
+  events.on('ground:crack', onGroundCrack);
+  events.on('ground:burst', onGroundBurst);
+  events.on('metal:ring', onMetalRing);
   events.on('quality:change', applyQuality);
   applyQuality();
 

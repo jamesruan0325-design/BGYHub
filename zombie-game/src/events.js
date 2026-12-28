@@ -49,7 +49,7 @@
 //                                                      first pulse comes from `side` in `seconds`
 //  campaign:spawn    { type, x, z, side, why, via:'cell'|'entry' }   an ordered zombie was created on a hidden place
 //  campaign:stander  { index, type, x, z, zone, lamp }  a Stander was created, asleep, on Stander spot number `index`
-//  campaign:wake     { why:'near'|'view'|'hurt'|'shot'|'chain', index, type, x, z }   a Stander woke
+//  campaign:wake     { why:'near'|'view'|'hurt'|'shot'|'chain'|'alarm', index, type, x, z }   a Stander woke
 //  campaign:cull     { why:'behind'|'lost'|'stuck', type, x, z, asleep }   a zombie was taken out without a trace
 //  campaign:item     { spot, item:'box'|'ammo' }        the director wants this laid on item spot number `spot`
 //  campaign:lay      { id, kind:'box'|'ammo'|'grenade'|'gun', gun, spot, x, z, tier, why:'start'|'need' }   a thing lies
@@ -136,6 +136,30 @@
 //                                                      filled with ('rejoin': who, the companion's id); 'sleeper'
 //                                                      also has metres: how far the sleeper it was said of stood.
 //                                                      Once for a save
+//  campaign:special:mole  { phase, x, z, whom, by }     the Mole (src/campaign/special/mole.js): phase 'dig' (it sets
+//                                                      out toward whom), 'crack' (the ground opens under whom), 'hold'
+//                                                      (it has whom), 'miss' (whom got away from it), 'free' (it lets
+//                                                      whom go; by: 'kick'|'shot'|'blast'|'time'|'down'|'away'|'hold', and
+//                                                      who: 'you' or the companion who did it, where somebody did) or
+//                                                      'dead' (by: what killed it, see below). whom: 'you' or a
+//                                                      companion's id; x, z: where it is, with 'crack' the middle of the
+//                                                      ring. 'crack' also has seconds, ring and escape (its measures),
+//                                                      and sees: whether a companion under whom it opens notices in time;
+//                                                      'hold' has seconds: how long it holds at the most
+//  campaign:special:gong  { phase, x, z, by, alarm, n, of, woke }   the Gong-Beater (src/campaign/special/gong.js): phase
+//                                                      'stroke' (a beat of the gong; alarm: one of the alarm's, or of
+//                                                      those after it), 'look' (the player stands in its light and it has
+//                                                      seen them), 'calm' (they are out of it: it goes on), 'brass' (a round
+//                                                      rang on it: n of the `of` that are an alarm), 'alarm' (the last of
+//                                                      the alarm's strokes has fallen; by: what set it off, 'seen' or
+//                                                      'brass'; woke: how many Standers it woke) or 'dead'
+//  campaign:special:lamp  { phase, x, z, zone, lamp, by }  the Lamp-Snuffer and the lamps (src/campaign/special/snuffer.js):
+//                                                      phase 'strike' (it raises its hook to a lamp), 'out' (the lamp is
+//                                                      out), 'lit' (a lamp burns again; x, z: that lamp's; by: who worked
+//                                                      the fuse box) or
+//                                                      'dead'. zone: the zone's id; lamp: its index in the level's lamps
+//                                                      With 'dead', by is {source: 'bullet'|'squad'|'explosion', weapon:
+//                                                      an id or null, headshot}, for all three
 //  game:pause        {}        game:resume {}
 //  resize            { width, height }                   viewport size in CSS pixels
 //  quality:change    { quality }                         ctx.quality was replaced/mutated
@@ -173,6 +197,12 @@
 //  explosion         { position:Vec3, radius, source:'grenade'|'barrel'|'exploder'|'launcher' }
 //  shell:trail       { position:Vec3, vel:Vec3 }         a launcher shell in flight passed this point (one per few
 //                                                        tens of cm of its path): where its trail of sparks goes
+//  ground:dust       { position:Vec3, size }             dry earth is puffed up where something moves under the ground
+//                                                        (an infected with a brain of its own: src/minds.js)
+//  ground:crack      { position:Vec3, across, reach, seconds }  the ground breaks under somebody: cracks `across` metres
+//                                                        wide and a red ring at `reach` metres, for so many seconds
+//  ground:burst      { position:Vec3, size }             something breaks out of the ground there: earth is thrown up
+//  metal:ring        { position:Vec3, dir:Vec3 }         a round struck metal that somebody carries: sparks, no blood
 //
 //  zombie:spawn      { zombie }
 //  zombie:hit        { zombie, damage, point:Vec3, dir:Vec3, headshot, killed, source }   source: 'bullet'|'explosion',
@@ -187,7 +217,7 @@
 //  boss:telegraph    { zombie, kind:'charge'|'slam', duration }
 //  boss:slam         { position:Vec3, radius }
 //
-//  player:hurt       { amount, health, sourcePos:Vec3|null, kind:'melee'|'acid'|'explosion'|'slam'|'charge' }
+//  player:hurt       { amount, health, sourcePos:Vec3|null, kind:'melee'|'acid'|'explosion'|'slam'|'charge'|'mole' }
 //  player:heal       { amount, health }
 //  player:died       {}
 //  player:step       { sprinting }                       footstep

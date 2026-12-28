@@ -18,6 +18,9 @@ export const STRINGS = {
     'common.zombie.exploder': '爆裂者',
     'common.zombie.brute': '屠夫',
     'common.zombie.boss': '尸王',
+    'common.zombie.mole': '地鼠',
+    'common.zombie.gong': '敲锣人',
+    'common.zombie.snuffer': '灭灯人',
     'common.grenade': '手雷',
   },
   en: {
@@ -35,6 +38,9 @@ export const STRINGS = {
     'common.zombie.exploder': 'Burster',
     'common.zombie.brute': 'Butcher',
     'common.zombie.boss': 'Horde King',
+    'common.zombie.mole': 'The Mole',
+    'common.zombie.gong': 'Gong-Beater',
+    'common.zombie.snuffer': 'Lamp-Snuffer',
     'common.grenade': 'Grenade',
   },
 };

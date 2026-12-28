@@ -29,7 +29,8 @@ const GIVE_UP = 'campaign.down.touchGiveUp';      // what a screen reader is tol
 // 'lift' or 'give'): the button's name for a screen reader, which the prompt on the screen says with their name.
 // The two verbs are two buttons': a companion on the ground is lifted with USE; the medicine box goes to a
 // companion under the aim with MED (USE does not work a gift, so it is not put up for one).
-const MATE = { lift: 'campaign.squad.touch.lift', give: 'campaign.squad.touch.give' };
+// The Mole that has a companion by the legs is kicked off with USE (kind 'kick').
+const MATE = { lift: 'campaign.squad.touch.lift', give: 'campaign.squad.touch.give', kick: 'campaign.squad.touch.kick' };
 
 /**
  * What the USE button is named for the thing in reach, from the event that says it ('campaign:use'):
@@ -38,6 +39,7 @@ const MATE = { lift: 'campaign.squad.touch.lift', give: 'campaign.squad.touch.gi
 export function useName(e) {
   if (!e || !e.id) return null;
   if (e.kind === 'mate') return e.verb === 'lift' ? MATE.lift : null;
+  if (e.kind === 'kick') return MATE.kick;
   return e.verb || true;
 }
 

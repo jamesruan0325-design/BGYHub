@@ -8,9 +8,16 @@
 // nothing, so each has a test of its own (test/campaign-squadlife.test.js). The last rule
 // always answers.
 //
-// The order is the design's (4.3; its first rule, to free somebody an infected holds, comes with
-// the infected that hold). The numbers are CONFIG.campaign.squad's:
+// The order is the design's (4.3). The numbers are CONFIG.campaign.squad's, and for the Mole's three
+// rules (src/campaign/special/mole.js) CONFIG.campaign.specials.mole.mates:
 //
+//   'dodge'     the ground cracks under its own feet and it has seen it in time: it runs out of the ring
+//   'held'      the Mole has it by the legs: it cannot go anywhere; it uses a box of its own when it is
+//               badly hurt, and fires at what its gun has chosen, which is the Mole (squadguns.js)
+//   'free'      the Mole has somebody, and of those who can this one is the nearest and near enough: it
+//               runs there and kicks it off. For the player before anything else; for a companion after
+//               the player's lift. Who is too far for a kick shoots (its gun takes the Mole first of
+//               all); when that has not freed them after `late` seconds, the nearest comes all the same
 //   'liftYou'   the player is on the ground and this companion, of those on their feet, has the
 //               shortest way to them: it sets out at once and sprints, whatever is near, kneels
 //               beside them and lifts them
@@ -53,11 +60,30 @@ const N = CONFIG.campaign.squad;
  * @property {number} mateDownFor seconds that companion has been on the ground
  * @property {boolean} giver      of those who carry a box, this one gives first
  * @property {boolean} boxNear    a medicine box lies within reach of its place
+ * @property {boolean} [cracks]   the ground cracks under it, and it has seen that and had its time to react
+ * @property {boolean} [held]     the Mole has it by the legs
+ * @property {boolean} [frees]    the Mole has somebody else, and this one is the one to kick it off
  */
 
 /** Nobody who is dead, down or lost decides anything: the body does what its state says. */
 export function unable(facts) {
   return facts.alive === false || facts.down || facts.lost ? 'slot' : null;
+}
+
+/** The ground cracks under its feet: out of the ring, whatever it had in hand. */
+export function dodge(facts) {
+  return facts.cracks ? 'dodge' : null;
+}
+
+/** Held by the legs: what can be done without a step. */
+export function held(facts) {
+  if (!facts.held) return null;
+  return healSelf(facts) || fight(facts) || 'slot';
+}
+
+/** Somebody is held and this one is to kick it off: before everything, but for the player's lift. */
+export function free(facts) {
+  return facts.frees && !(facts.youDown && facts.nearestToYou) ? 'free' : null;
 }
 
 /** The player is on the ground: the nearest companion on their feet goes, at once, whatever is near. */
@@ -98,6 +124,9 @@ export function keepSlot() {
 /** The rules in the order they are asked. */
 export const RULES = [
   { name: 'unable', decide: unable },
+  { name: 'held', decide: held },
+  { name: 'dodge', decide: dodge },
+  { name: 'free', decide: free },
   { name: 'liftYou', decide: liftYou },
   { name: 'liftMate', decide: liftMate },
   { name: 'give', decide: give },
@@ -111,7 +140,7 @@ export const RULES = [
  * The one thing a companion does in this step.
  * @param {Facts} facts
  * @param {{name: string, decide: (facts: Facts) => string|null}[]} [rules]
- * @returns {string} 'liftYou', 'liftMate', 'give', 'heal', 'fight', 'fetch' or 'slot'
+ * @returns {string} 'dodge', 'free', 'liftYou', 'liftMate', 'give', 'heal', 'fight', 'fetch' or 'slot'
  */
 export function decide(facts, rules = RULES) {
   for (let i = 0; i < rules.length; i++) {

@@ -38,7 +38,7 @@
 // 'campaign:notice', 'campaign:speaker', 'campaign:door' for the gate's own steps; and
 // snapshot(), which campaign.snapshot() carries as `gate`.
 import { CONFIG } from '../config.js';
-import { gateHold } from './pacing.js';
+import { gateHold, gateSize } from './pacing.js';
 import { withTargets, squareOn, rayThroughSquare } from './targets.js';
 
 /** Seconds of slack on a boundary of the clock, so that 900 steps of a sixtieth are fifteen seconds. */
@@ -416,8 +416,7 @@ export function createGateEvent(ctx, host) {
     if (t.step) events.emit('campaign:gate', payload('step'));
     if (t.notice) {
       sinceNotice = 0;
-      const size = alone() ? G.solo : G.squad;
-      events.emit('campaign:notice', { id: now.event.id, n: t.notice, runners: size.notice, elapsed: clock.elapsed });
+      events.emit('campaign:notice', { id: now.event.id, n: t.notice, runners: gateSize(CONFIG.campaign, alone()).notice, elapsed: clock.elapsed });
     }
     if (t.ended) events.emit('campaign:gate', payload('end', { why: t.ended }));
     api.hold = clock.hold

@@ -1,8 +1,9 @@
 // A part of a campaign run (src/campaign/index.js): what the companions say (design 4.5, owner's
-// decision H-7). Twenty occasions with a line each, as text in the notice lane with a two-note
+// decision H-7). Twenty-seven occasions with a line each, as text in the notice lane with a two-note
 // blip before it; no voice is recorded or made. One occasion has two wordings (owner's decision
 // I-5): a medicine box handed to the player is 'give' while the giver has another and 'giveLast'
-// when it was their last, so nobody says "there's more in the box" over an empty one.
+// when it was their last, so nobody says "there's more in the box" over an empty one. One has
+// four: a lamp that went out is said with where its fuse box is, ahead, behind, left or right.
 //
 // The part listens to the run's facts and looks at the road, and each thing worth a line is an
 // OCCASION: its line, who would say it, who it is about. The choosing is a small thing of its
@@ -33,6 +34,7 @@
 // In a run of one there is nobody to speak: the part hears nothing and does nothing. It makes
 // no object of the scene and draws no number from the page's random stream.
 import { CONFIG } from '../config.js';
+import { isShy } from '../minds.js';
 import { createBodySight } from './sight.js';
 
 /** The companions, in the order another speaker is looked for. */
@@ -69,7 +71,34 @@ export const LINES = {
   gate:     { by: 'zhou',   rank: 'tide' },
   lull:     { by: 'zhou',   rank: 'talk' },
   inside:   { by: 'hui',    rank: 'talk' },
+  // The Mole (src/campaign/special/mole.js): its heap comes; it has the player, and the speaker is the one
+  // who aims at it; it has one of the three.
+  mole:     { by: 'shitou', rank: 'special' },
+  moleYou:  { by: 'zhou',   rank: 'rescue', own: true },
+  moleMate: { by: 'hui',    rank: 'rescue' },
+  // The Gong-Beater (src/campaign/special/gong.js): its gong is heard, it stands in sight, it has rung.
+  gong:      { by: 'hui',    rank: 'special' },
+  gongSeen:  { by: 'shitou', rank: 'special' },
+  gongAlarm: { by: 'zhou',   rank: 'special' },
+  // A lamp went out, and where its fuse box is from where the player looks: one occasion, four wordings.
+  lampAhead:  { by: 'hui',  rank: 'special' },
+  lampBehind: { by: 'hui',  rank: 'special' },
+  lampLeft:   { by: 'hui',  rank: 'special' },
+  lampRight:  { by: 'hui',  rank: 'special' },
 };
+
+/**
+ * Which of the four a place at (x, z) asks for, seen by `eye` {x, z, yaw}: a quarter of the round
+ * each. It is asked in the moment the line is said: whoever has turned meanwhile is told what is so now.
+ */
+export function lampLine(eye, x, z) {
+  // The player looks along (-sin yaw, -cos yaw) (src/player.js); a positive angle is to the left.
+  const off = Math.atan2(-(x - eye.x), -(z - eye.z)) - eye.yaw;
+  const a = Math.atan2(Math.sin(off), Math.cos(off));
+  if (Math.abs(a) <= Math.PI / 4) return 'lampAhead';
+  if (Math.abs(a) >= (Math.PI * 3) / 4) return 'lampBehind';
+  return a > 0 ? 'lampLeft' : 'lampRight';
+}
 
 /**
  * The line for a medicine box that was handed over: `left` is what the giver carries after it.
@@ -198,7 +227,7 @@ export function createSquadTalk(ctx, host) {
   let liftBy = null;              // the companion whose hand is on the player now ('campaign:squad:lift')
   // What was called already and is not called again while it lasts: the player low, the player
   // far away, Standers in sight and near, each special in reach, everybody inside.
-  const flags = { low: false, far: false, standers: false, hush: false, burster: false, butcher: false, spitter: false, inside: false };
+  const flags = { low: false, far: false, standers: false, hush: false, burster: false, butcher: false, spitter: false, inside: false, mole: false, moleYou: false, moleMate: false, gongSeen: false };
   let farFor = 0;
   let diedAt = -Infinity;         // when a companion died last
   const called = new Set();       // rounds on the road that were called, by the thing's id
@@ -232,7 +261,36 @@ export function createSquadTalk(ctx, host) {
     for (let i = 0; i < SPEAKERS.length; i++) { const g = guns.of(i); if (g && g.who === id) return g.reloading > 0; }
     return false;
   };
+  /** The Mole's own answers, where a run has one: what it does now, and whom it has. */
+  const moleDoes = () => (ctx.zombieBrains && ctx.zombieBrains.mole ? ctx.zombieBrains.mole.row() : null);
+  const moleHas = () => (ctx.zombieBrains && ctx.zombieBrains.mole ? ctx.zombieBrains.mole.grip : null);
+  /** The companion `id` aims at the Mole that has somebody, and does not go to kick it. */
+  const aimsAtMole = (id) => {
+    const grip = moleHas();
+    const squad = host.part('squad');
+    if (!grip || !squad || !squad.guns || squad.life.kicker === id || !able(id)) return false;
+    const g = squad.guns.of(SPEAKERS.indexOf(id));
+    return !!g && g.target === grip.z;
+  };
+  /** The Gong-Beater while it walks its round, and has not rung; else null. */
+  const gongWalks = () => {
+    const part = host.part('specials');
+    const z = part && typeof part.alive === 'function' ? part.alive('gong') : null;
+    return z && isShy(z) ? z : null;
+  };
+  /** The fuse box that is wanted (src/campaign/special/snuffer.js), or null. */
+  const fuseBox = () => {
+    const three = host.part('specials');
+    const row = three ? three.snapshot().snuffer : null;
+    return row ? row.box : null;
+  };
   const STILL = {
+    mole: () => flags.mole && moleDoes().phase === 'dig',
+    moleYou: (w) => moleHas() !== null && moleHas().k === 0 && aimsAtMole(w.who),
+    moleMate: (w) => moleHas() !== null && moleHas().who === w.about,
+    gong: () => gongWalks() !== null,
+    gongSeen: () => flags.gongSeen && gongWalks() !== null,
+    lamp: () => fuseBox() !== null,
     mateDown: (w) => lies(w.about),
     // "I'm coming" is for the way there: once a hand is on the player the other line is the one.
     hang: () => youDown() && liftBy === null,
@@ -261,6 +319,10 @@ export function createSquadTalk(ctx, host) {
       if (lull) raise('lull', null, null, STILL.lull);
     });
     hear('campaign:gate', (e) => { if (e.state === 'start') raise('gate'); });
+    hear('campaign:special:gong', (e) => {
+      if (e.phase === 'alarm') raise('gongAlarm');
+      else if (e.phase === 'stroke' && !e.alarm && Math.hypot(e.x - player.pos.x, e.z - player.pos.z) <= CONFIG.campaign.specials.gong.heard) raise('gong', null, null, STILL.gong);
+    });
     hear('campaign:down', () => { comingSaid = false; liftBy = null; });
     hear('campaign:stand', () => { liftBy = null; });
     // The rules' facts (brief 9.3). A line needs the companion the fact names.
@@ -277,6 +339,13 @@ export function createSquadTalk(ctx, host) {
       if (e.whom === 'you') liftBy = e.phase === 'start' && mate(e.by) ? e.by : null;
       if (e.phase === 'start' && e.whom === 'you' && mate(e.by)) raise('lifting', e.by, null, STILL.lifting);
       else if (e.phase === 'done' && e.by === 'you' && mate(e.whom)) raise('thanks', e.whom);
+    });
+    // The first lamp of a zone to go out is called, near enough to be the player's trouble; those that follow it are not.
+    hear('campaign:special:lamp', (e) => {
+      if (e.phase !== 'out') return;
+      const box = fuseBox();
+      const lamp = host.chapter.level.lamps[e.lamp];
+      if (box && box.zone === e.zone && box.out === 1 && Math.hypot(lamp.x - player.pos.x, lamp.z - player.pos.z) <= CONFIG.campaign.specials.snuffer.tell) raise('lampAhead', null, null, STILL.lamp);
     });
     // The fact comes when the box has left the giver's pack: what they carry now is what is left.
     hear('campaign:squad:give', (e) => { if (e.whom === 'you' && mate(e.by)) raise(giveLine(boxesOf(e.by)), e.by); });
@@ -350,6 +419,16 @@ export function createSquadTalk(ctx, host) {
     lasting('burster', burster, 'burster');
     lasting('butcher', butcher, 'butcher');
     lasting('spitter', spitter, 'spitter');
+    // The Mole: called while its heap comes. "I'll shoot it" is for who has it in their sights; whom it has is named.
+    const digs = moleDoes();
+    lasting('mole', !!digs && digs.phase === 'dig' && Math.hypot(digs.x - px, digs.z - pz) <= T.mole, 'mole');
+    const grip = moleHas();
+    const gun = grip && grip.k === 0 ? SPEAKERS.find(aimsAtMole) : null;
+    lasting('moleYou', !!gun, 'moleYou', gun);
+    if (grip && grip.k > 0 && !flags.moleMate) raise('moleMate', null, grip.who, STILL.moleMate);
+    flags.moleMate = !!grip && grip.k > 0;
+    const gong = gongWalks();
+    lasting('gongSeen', !!gong && Math.hypot(gong.pos.x - px, gong.pos.z - pz) <= T.gong && (!sees || sees(gong.pos.x, gong.pos.z, px, pz)), 'gongSeen');
 
     // Rounds that lie on the road, called by the companion who stands at them. What lies on the
     // tables of the first room is the objective's (E-5), and nobody calls it.
@@ -438,8 +517,10 @@ export function createSquadTalk(ctx, host) {
       if (clock - stats.last > stats.silence) stats.silence = clock - stats.last;
       stats.last = clock;
       stats.lines += 1;
-      stats.said[line.name] = (stats.said[line.name] || 0) + 1;
-      events.emit('campaign:squad:say', { who: line.who, key: LINE_KEY + line.name, about: line.about });
+      const box = line.name === 'lampAhead' ? fuseBox() : null;
+      const name = box ? lampLine({ x: player.pos.x, z: player.pos.z, yaw: player.yaw }, box.x, box.z) : line.name;
+      stats.said[name] = (stats.said[name] || 0) + 1;
+      events.emit('campaign:squad:say', { who: line.who, key: LINE_KEY + name, about: line.about });
     },
 
     /** The try is over, either way: nobody says anything more. */

@@ -9,7 +9,7 @@ import { explosionFalloff } from '../src/mathutil.js';
 import { stage, withSquad, alone, noLead, STEP, NORTH, SOUTH } from '../tools/lib/squad-stage.js';
 import { careAmong, LIMITS } from '../tools/campaign-band.mjs';
 
-const { RULES, decide, unable, liftYou, liftMate, give, healSelf, fight, fetch, keepSlot } = await import('../src/campaign/squadmind.js');
+const { RULES, decide, unable, held, dodge, free, liftYou, liftMate, give, healSelf, fight, fetch, keepSlot } = await import('../src/campaign/squadmind.js');
 const { stepRing, createRing, USE_ORDER } = await import('../src/campaign/use.js');
 const { HABITS } = await import('../src/campaign/bot.js');
 const { createLie, createLift } = await import('../src/campaign/bot/mates.js');
@@ -73,9 +73,9 @@ const facts = (over) => ({
   youDown: false, youHealth: 100, nearestToYou: false, mateDown: false, mateDownFor: 0, giver: false, boxNear: false, ...over,
 });
 
-test('mind: the order is the design\'s: lift the player, lift a companion, give the player medicine, heal itself, fight, fetch a box, keep the slot', () => {
-  assert.deepEqual(RULES.map((r) => r.name), ['unable', 'liftYou', 'liftMate', 'give', 'heal', 'fight', 'fetch', 'slot']);
-  assert.deepEqual(RULES.map((r) => r.decide), [unable, liftYou, liftMate, give, healSelf, fight, fetch, keepSlot]);
+test('mind: the order is the design\'s: off a ring that opens under them, free who is held, lift the player, lift a companion, give the player medicine, heal itself, fight, fetch a box, keep the slot', () => {
+  assert.deepEqual(RULES.map((r) => r.name), ['unable', 'held', 'dodge', 'free', 'liftYou', 'liftMate', 'give', 'heal', 'fight', 'fetch', 'slot']);
+  assert.deepEqual(RULES.map((r) => r.decide), [unable, held, dodge, free, liftYou, liftMate, give, healSelf, fight, fetch, keepSlot]);
   assert.deepEqual([S.liftClear, S.liftFriendDelay, S.giveBelow, S.giveClear, S.selfBelow, S.fetchWithin, S.fetchAbove], [6, 2, 40, 8, 30, 6, 60]);
   const target = { id: 7 };
   const all = { target, youDown: true, nearestToYou: true, mateDown: true, mateDownFor: 5, youHealth: 20, boxes: 1, giver: true, health: 10, boxNear: true };

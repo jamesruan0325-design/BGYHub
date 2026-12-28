@@ -208,6 +208,26 @@ test('squad look: who stands or walks is upright with the feet on the ground, wh
   look.dispose();
 });
 
+test('squad look: a kick is a knee that comes up and a heel that goes down, twice, the second as the work is done; the other foot stays', () => {
+  const scene = new THREE.Scene();
+  const look = createSquadLook(scene);
+  for (let i = 0; i < 3; i++) {
+    const f = look.figures[i];
+    const foot = (bone) => throughBone(f.bones, bone, 0, -0.43, 0);
+    const heights = [];
+    for (let k = 0; k < 50; k++) {
+      look.set(i, stateOf('kick', { work: k / 50 }));
+      heights.push(foot(BONE.shinR).y);
+      assert.ok(Math.abs(foot(BONE.shinL).y) < 0.12 * f.scale, `${f.id}: the other foot is ${foot(BONE.shinL).y.toFixed(2)} m up`);
+    }
+    const downs = heights.filter((h, k) => k > 0 && h < 0.35 && heights[k - 1] >= 0.35).length;
+    assert.equal(downs, 2, `${f.id}: ${heights.map((h) => h.toFixed(2)).join(' ')}`);
+    assert.ok(Math.max(...heights) > 0.42 && heights[49] < 0.3, `${f.id}: up to ${Math.max(...heights).toFixed(2)} m, and ${heights[49].toFixed(2)} at the end`);
+    assert.ok(foot(BONE.shinR).z < -0.45, `${f.id}: the heel goes down before them, ${(-foot(BONE.shinR).z).toFixed(2)} m`);
+  }
+  look.dispose();
+});
+
 test('squad look: the gun is in the hands, its muzzle ahead, and the aim and the turn move it', () => {
   const scene = new THREE.Scene();
   const look = createSquadLook(scene);

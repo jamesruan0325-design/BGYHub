@@ -47,7 +47,7 @@ import path from 'node:path';
 import { openGame, realErrors, screenshot, watchPage } from './lib/browser.mjs';
 import { HTML_LANG, LANGUAGES, LANGUAGE_NAMES, stringTables } from '../src/i18n.js';
 import { CONFIG } from '../src/config.js';
-import { SQUAD_MARK_KEY, SQUAD_ORDER, coachKey } from '../src/hud.js';
+import { SQUAD_MARK_KEY, SQUAD_ORDER, coachKey, gongMarkup, moleMarkup } from '../src/hud.js';
 
 const EVERY_LANGUAGE = 'both';
 const USAGE = `usage: node tools/smoke.mjs [--lang ${[...LANGUAGES, EVERY_LANGUAGE].join('|')}] [--waves n] [--timeout seconds] [--scale n] [--shots dir] [--no-fallback] [--no-mobile]`;
@@ -1996,20 +1996,31 @@ async function roadStage(page, pass) {
     const up = (await road(page)).focus;
     check('road: the arrow keys walk its buttons', down === 'btn-quit' && up === 'btn-retry', `Down went to ${down || 'nothing'}, Up to ${up || 'nothing'}`);
   }
-  // The tide's arc and the loudspeaker's bracket are the run's own marks on the full-screen layer. One that was up
-  // when the run ended is not drawn over the screen that ends it (each is put up as the HUD puts it up, and read).
-  const marks = await page.evaluate(() => {
+  // The run's own marks lie on the full-screen layer, which stays: the tide's arc, the loudspeaker's bracket, the
+  // companions' arcs, the ring at the player's feet. One that was up when the run ended is not drawn over the
+  // screen that ends it. Whatever lies there is put up as the HUD puts it up, and read; the Mole's and the
+  // Gong-Beater's, which are in the page only once one has come, are lent to it for that moment.
+  const marks = await page.evaluate((lent) => {
+    const layer = document.querySelector('#hud-root .fx');
+    const own = new Set(layer.children);
+    const sheet = document.createElement('template');
+    sheet.innerHTML = lent;
+    for (const el of [...sheet.content.children]) if (!document.getElementById(el.id)) layer.append(el);
     const drawn = {};
-    for (const id of ['cg-tide', 'cg-mark']) {
-      const el = document.getElementById(id);
-      const was = el.classList.contains('is-on');
+    for (const el of [...layer.children].filter((node) => /^cg-/.test(node.id))) {
+      const was = { on: el.classList.contains('is-on'), state: el.dataset.state };
       el.classList.add('is-on');
-      drawn[id] = getComputedStyle(el).display;
-      if (!was) el.classList.remove('is-on');
+      if (was.state !== undefined) el.dataset.state = 'hold';
+      drawn[el.id] = getComputedStyle(el).display;
+      if (!was.on) el.classList.remove('is-on');
+      if (was.state !== undefined) el.dataset.state = was.state;
+      if (!own.has(el)) el.remove();
     }
     return drawn;
-  });
-  check('road: a mark of the run that was up when it ended is not drawn over the failed screen', marks['cg-tide'] === 'none' && marks['cg-mark'] === 'none', `arc ${marks['cg-tide']}, bracket ${marks['cg-mark']}`);
+  }, moleMarkup().fx + gongMarkup(CONFIG.campaign.specials.gong.brass.rings).fx);
+  const stay = Object.keys(marks).filter((id) => marks[id] !== 'none');
+  check('road: a mark of the run that was up when it ended is not drawn over the failed screen', ['cg-tide', 'cg-mark', 'cg-feet', 'cg-toll'].every((id) => id in marks) && stay.length === 0,
+    `${Object.keys(marks).length} marks put up: ${stay.length ? `drawn ${stay.join(', ')}` : 'none drawn'}`);
   check('road: a lost chapter keeps its checkpoint and counts a retry', !!r.kept && r.kept.id === ROAD_CHECKPOINT && r.kept.tally.retries === 1, r.kept ? `retries ${r.kept.tally.retries}` : 'nothing stored');
   await checkWording(page, pass, 'road: failed');
   await shot(page, pass.touch ? 'mobile-road-failed' : 'desktop-road-failed');
@@ -2383,10 +2394,11 @@ async function squadHud(page, pass) {
   const lang = session.lang;
   const size = CONFIG.campaign.squad.size;
   const ids = SQUAD_ORDER.slice(0, size - 1);
+  // (toll: the arc of the Gong-Beater's strokes lies in the same square, and is nobody's trouble.)
   const plates = () => page.evaluate(() => {
     const G = window.__game;
     const up = [...document.querySelectorAll('#cg-mates .cg-mate')].filter((el) => { const b = el.getBoundingClientRect(); return b.width > 0 && b.height > 0 && getComputedStyle(el).visibility !== 'hidden'; });
-    return { up: up.map((el) => el.id), all: document.querySelectorAll('.cg-mate').length, arcs: document.querySelectorAll('.cg-arc').length, line: !!document.querySelector('#cg-down-mate'),
+    return { up: up.map((el) => el.id), all: document.querySelectorAll('.cg-mate').length, arcs: document.querySelectorAll('.cg-arc:not(.cg-toll)').length, toll: document.querySelectorAll('.cg-toll').length, line: !!document.querySelector('#cg-down-mate'),
       squad: G.campaign.snapshot().squad.length, glyphs: up.map((el) => el.querySelector('.cg-glyph').textContent).join(''), marked: up.filter((el) => el.querySelector('[lang]')).length };
   });
   await page.evaluate(() => { const d = window.__game.debug; d.timeScale = 1; d.god = true; d.noSpawn = true; });
@@ -2455,7 +2467,7 @@ async function squadHud(page, pass) {
   await until(page, () => window.__game.ctx.state.mode === 'playing' && window.__game.ctx.game === 'campaign', null, 30000);
   await frames(page, 3);
   const one = await plates();
-  check('squad: a run of one shows no plate, no arc and no line about a companion', one.squad === 1 && one.all === 0 && one.arcs === 0 && !one.line
+  check('squad: a run of one shows no plate, no arc and no line about a companion', one.squad === 1 && one.all === 0 && one.arcs === 0 && one.toll === 0 && !one.line
     && await page.evaluate(() => !document.querySelector('#hud-root').hasAttribute('data-squad')), `${one.squad} survivors, ${one.all} plates, ${one.arcs} arcs`);
 }
 

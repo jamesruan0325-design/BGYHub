@@ -7,8 +7,10 @@
 // with gunfire, three sleepers waking, ammunition, a medicine box, a checkpoint, the gate started,
 // a hold with two notices (the second with three sleepers woken by it and a grenade picked up
 // while the gate moves) and the loudspeaker shot out in the middle of that one, going down,
-// a blow on the ground, standing up. Gunfire runs through most of it: single pistol shots, the
-// rifle and the submachine gun at their own rates of fire, with hits, kills and groans.
+// a blow on the ground, standing up; and from Dread into the tide all three of the journey's own infected at
+// once: the Gong-Beater's alarm, a Mole that has somebody by the legs, a lamp under the Lamp-Snuffer's hook.
+// Gunfire runs through most of it: single pistol shots, the rifle and the submachine gun at their own
+// rates of fire, with hits, kills and groans.
 //
 // With `squad` asked for, the three companions fire through all of it as well, each as fast as
 // its gun fires, magazine after magazine (the submachine gun without the rests between its
@@ -32,6 +34,7 @@ export const MINUTE_LEVEL = {
     shutterA: { id: 'shutterA', kind: 'shutter', r: [-2, 7.1, 2, 7.4], steps: 1, chain: { x: 2.5, z: 7.5 } },
     gate: { id: 'gate', kind: 'gate', r: [-4, -12.8, 4, -12.2], steps: 4, chain: null },
   },
+  lamps: [{ x: -6, z: -14 }],
   events: [{ id: 'gate', kind: 'gate', x: 5.5, z: -10.5, door: 'gate', speaker: { at: [9, -9], height: 5.5 } }],
 };
 
@@ -137,6 +140,26 @@ export function minuteScript(CONFIG) {
   at(59, 'campaign:stand', { health: 25, by: 'box', boxes: 0 });
   at(59, 'player:heal', { amount: 24, health: 25 });
   at(59, 'campaign:heal', { phase: 'done', healed: 24, health: 25, stood: true, boxes: 0 });
+
+  // The Gong-Beater, from Dread into the tide: it comes nearer, sees somebody, wakes the street and beats on,
+  // two rounds on its brass, and it is dead.
+  const gong = (t, phase, more) => at(t, 'campaign:special:gong', { phase, x: -4, z: -26, ...more });
+  for (const t of [9.2, 11.6]) gong(t, 'stroke', { alarm: false });
+  gong(12.2, 'look');
+  for (const t of [13.4, 14, 14.6, 15.8, 17, 18.2, 19.4]) gong(t, 'stroke', { alarm: true });
+  gong(14.6, 'alarm', { by: 'seen', woke: 2 });
+  gong(16.2, 'brass', { n: 1, of: 3 });
+  gong(16.9, 'brass', { n: 2, of: 3 });
+  gong(20, 'dead', { by: 'squad' });
+  // The Mole, whose ring was open when the alarm began: it has somebody, and is kicked off.
+  const mole = (t, phase, more) => at(t, 'campaign:special:mole', { phase, whom: 'you', x: 0, z: 0, ...more });
+  mole(14.3, 'crack', { seconds: CONFIG.campaign.specials.mole.crack });
+  mole(14.3 + CONFIG.campaign.specials.mole.crack, 'hold', { seconds: CONFIG.campaign.specials.mole.hold });
+  mole(17.6, 'free', { by: 'kick', who: 'zhou' });
+  // And the Lamp-Snuffer at the lamp over it.
+  const lamp = (t, phase) => at(t, 'campaign:special:lamp', { phase, lamp: 0, zone: 'road', x: -6, z: -14 });
+  lamp(16.4, 'strike');
+  lamp(16.4 + CONFIG.campaign.specials.snuffer.strike, 'out');
 
   list.sort((a, b) => a[0] - b[0]);
   return list;

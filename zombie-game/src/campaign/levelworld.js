@@ -83,6 +83,18 @@ function without(rect, cut) {
 const trianglesOf = (geometry) => (geometry.index ? geometry.index.count : geometry.attributes.position.count) / 3;
 
 /**
+ * Builds something without moving the page's random stream. three.js names every object it makes with
+ * four numbers of Math.random, and the measuring tools put one seeded stream there for a whole run:
+ * a few boxes more on a wall would make another run of every seed. What a chapter has had added to
+ * it since the runs it is held against is built aside: for so long Math.random is another stream.
+ */
+export function aside(build) {
+  const page = Math.random;
+  Math.random = mulberry32(1);
+  try { return build(); } finally { Math.random = page; }
+}
+
+/**
  * @param {object} ctx  the shared context: scene, camera, config, and `arena.world.shared`, the
  *   arena's materials, moon and six point lights (src/world.js)
  * @param {object} level  a compiled level (compileLevel). The world moves the level's own door
@@ -106,10 +118,12 @@ const trianglesOf = (geometry) => (geometry.index ? geometry.index.count : geome
  *                     or does not have
  *   setLampLevel(i, level)  how bright that light burns for the moment, 0 to 1 (a dip before
  *                     a tide): glass, halo and pooled light follow; a lamp that is out stays out
+ *   setLampFlicker(i, flicker)  the same, a second number of one lamp's own (a hook is on it),
+ *                     multiplied with the level: a dip and a flicker leave each other alone
  *   setSignal(id, on) light or put out a named glow that is no lamp: 'gateButton', 'beacon'
  *   dispose()         take the chapter out of the scene and free its geometry, its sign atlas
  *                     and the halos' material (never the arena's materials)
- *   level, lampHeads [{x, y, z, lit, level, kind: 'lamp' | 'tube', color, reach, power, glow}],
+ *   level, lampHeads [{x, y, z, lit, level, flicker, kind: 'lamp' | 'tube', color, reach, power, glow}],
  *   glows [{id, x, y, z, color, gain, halo, lit}], sectorGroups, materials (the arena's and
  *   `town`), stats {buildMs, meshes, triangles, buckets, doorTriangles, glows, halos},
  *   builderColliders {props: [[collider]], lamps: [collider]}: what the arena's builders
@@ -185,7 +199,7 @@ export function createLevelWorld(ctx, level, options = {}) {
     light(l) {
       const glow = env.glow(l);
       heads.push({
-        x: l.x, y: l.y, z: l.z, lit: true, level: 1, kind: l.kind || 'tube', color: l.color,
+        x: l.x, y: l.y, z: l.z, lit: true, level: 1, flicker: 1, kind: l.kind || 'tube', color: l.color,
         reach: l.reach || cfg.tubeReach, power: l.power || cfg.tubePower, glow,
       });
       return heads.length - 1;
@@ -304,12 +318,15 @@ export function createLevelWorld(ctx, level, options = {}) {
       x: head.x, y: head.y + 0.08, z: head.z, sx: 0.56, sy: 0.04, sz: 0.24, ry: Math.atan2(-lamp.dirZ, lamp.dirX),
       color: SODIUM, gain: 5, halo: true,
     });
-    heads.push({ x: head.x, y: head.y, z: head.z, lit: !lamp.dead, level: 1, kind: 'lamp', color: SODIUM, reach: cfg.lampReach, power: cfg.lampPower, glow });
+    heads.push({ x: head.x, y: head.y, z: head.z, lit: !lamp.dead, level: 1, flicker: 1, kind: 'lamp', color: SODIUM, reach: cfg.lampReach, power: cfg.lampPower, glow });
   }
   const lampHeads = heads;
 
   // ---- the dressing: everything of the level that has no collider ----
   for (const d of level.dress) drawDress(env, d);
+  // The fuse boxes last, and aside: what is drawn before them stands as it did, piece for piece, and
+  // so does the page's random stream (see aside() below).
+  aside(() => { for (const f of level.fuses) drawDress(env, { use: 'fuseBox', ...f }); });
 
   // ---- the bucket rule: one mesh for each sector, or one for the chapter ----
   // A kit files what casts a shadow apart from what does not. Here the two are one bucket (a
@@ -642,7 +659,7 @@ export function createLevelWorld(ctx, level, options = {}) {
     for (let k = 0; k < poolSize; k++) {
       const slot = pool[k];
       const L = slot.lamp >= 0 ? lampHeads[slot.lamp] : null;
-      if (L) shared.setLamp(k, L.x, L.y, L.z, L.color, L.reach, L.power * slot.level * L.level);
+      if (L) shared.setLamp(k, L.x, L.y, L.z, L.color, L.reach, L.power * slot.level * L.level * L.flicker);
       else shared.setLamp(k, 0, LAMP_OUT_Y, 0, SODIUM, cfg.lampReach, 0);
     }
   }
@@ -675,7 +692,7 @@ export function createLevelWorld(ctx, level, options = {}) {
     if (!head || head.glow < 0) return false;    // no such lamp, or one the level lists as dead
     head.lit = !!on;
     glows[head.glow].lit = head.lit;
-    paintGlow(head.glow, head.level);
+    paintGlow(head.glow, head.level * head.flicker);
     relightIn = 0;                               // the pool is chosen again at the next update
     return true;
   }
@@ -692,7 +709,21 @@ export function createLevelWorld(ctx, level, options = {}) {
     const head = lampHeads[i];
     if (!head || head.glow < 0) return false;
     head.level = Math.min(1, Math.max(0, Number(level) || 0));
-    paintGlow(head.glow, head.level);
+    paintGlow(head.glow, head.level * head.flicker);
+    return true;
+  }
+
+  /**
+   * The same for a single lamp that somebody has their hands on: 1 as it is built, 0 dark (the hook
+   * of the Lamp-Snuffer, src/campaign/special/snuffer.js, and a lamp that is just coming on again).
+   * It is a number of its own beside the level, and the two are multiplied: the dips before a tide,
+   * which are written over every lamp around, neither wipe out a flicker nor are wiped out by one.
+   */
+  function setLampFlicker(i, flicker) {
+    const head = lampHeads[i];
+    if (!head || head.glow < 0) return false;
+    head.flicker = Math.min(1, Math.max(0, Number(flicker) || 0));
+    paintGlow(head.glow, head.level * head.flicker);
     return true;
   }
 
@@ -863,6 +894,7 @@ export function createLevelWorld(ctx, level, options = {}) {
     setDoorTravel,
     setLamp,
     setLampLevel,
+    setLampFlicker,
     setSignal,
     targetBoxes,
     dispose,

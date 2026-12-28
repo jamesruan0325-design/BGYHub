@@ -57,7 +57,7 @@
 // row for each drawn frame: time, x, z, draw calls, triangles, infected alive, companions drawn:
 // those whose figure is shown and inside the camera's view, which is when the renderer draws
 // it), `worst` (the dearest frame by draw calls and by triangles, and where), `budget` (the
-// frames by how many companions were drawn in them, each held against the limit for that many:
+// frames by how many companions were drawn in them, each held against the limit of the run:
 // see BUDGET below), `warmUp` (the first frame drawn, the
 // game's shader warm-up, which draws every hidden thing once and is kept out of `frames` and
 // `worst`), `frameCost` (see below; only when frames are drawn), `lines` (the state every 5 game
@@ -129,8 +129,8 @@
 //              the band's row 10); tool.past (a living survivor nearer than the target stood
 //              within squad.fight.clear metres of the round's line: must be 0); tool.asleep (the
 //              target slept: must be 0); tool.mate (the round's target, or the body it struck,
-//              stood in the player's aim and was at a companion, squad.fight.onMate: nobody's
-//              own, allowed, and in none of tool.own and tool.cone; the game's count of them is
+//              stood in the player's aim and was at a companion, squad.fight.onMate, or was the
+//              Mole with somebody by the legs: nobody's own, allowed, and in none of tool.own and tool.cone; the game's count of them is
 //              guns.mate). `struckOwn` lists every hit counted in tool.own:
 //              [time, who, metres from the player, degrees off their aim, killed (1/0), type]
 //   care       beside a squad, over all tries: {mates: {id: {downs, deaths, back, liftsGiven,
@@ -190,6 +190,15 @@
 //              called free and the picture showed, called free and not shown (another figure, an
 //              infected, the gun in the hand or a prop without a collider was before it), called
 //              hidden and shown all the same
+//   specials   the journey's own three, over all tries (null in a run that has none: one walks, or
+//              campaign.specials.on is 0): `made` one row for each that was made ({try, id, made, met,
+//              end, how, by, x, z, asked, away, inView, edgeInView}: when it was made, first in some
+//              survivor's free sight and gone, how it went and what killed it, the metres of path to
+//              the nearest survivor when it was made, null when that was farther than the survivors'
+//              path fields reach, or no way led there), `met` the kinds that were met, `mole`
+//              {cracks, missed, holds}, `gong` {strokes, brass, alarms}, `lamp` {strikes, out, lit,
+//              relit}, `near` the infected made nearer than the spawn band's near edge, each with
+//              whether its zone was dark, `tries`. tools/lib/specials-count.mjs has the arithmetic
 //   shots      {fired, hit}: rounds the guns fired ('weapon:fire'), and those that hit a zombie
 //   touches    the phone player only: every touch event as it arrived at the page's touch layer,
 //              [seconds on the tool's clock, type, the control's role, identifier, x, y], and
@@ -236,12 +245,13 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { openGame, realErrors } from './lib/browser.mjs';
 import { checkTouches, checkNotes } from './lib/thumbs-check.mjs';
+import { specialsOf } from './lib/specials-count.mjs';
 
 export const HZ = 60;
 /**
  * What a drawn frame may cost on the low preset at pixel ratio 1.5 (the milestone's budget):
- * 48 draw calls and 78 000 triangles with no companion drawn, 54 and 87 000 with three; with one
- * or two, a third of the difference for each.
+ * 48 draw calls and 78 000 triangles in a run of one, and 2 and 3 000 more for each companion of
+ * the run, in the picture or not: 54 and 87 000 in any frame of a run of four.
  */
 export const BUDGET = { calls: 48, triangles: 78000, callsEach: 2, trianglesEach: 3000 };
 /** What the tools say when the phone player is asked for on a page without touch controls. */
@@ -586,7 +596,12 @@ const START = ([seed, chapter, bot, render, god, sets, retries, pixels]) => {
   // An infected at a companion is nobody's own (squad.fight.onMate): its prey is a companion who
   // lives and it stands within that many metres of them. Asked of the body, with geometry of the
   // tool's own; a round at such a one inside the player's aim is counted apart, as tool.mate.
+  // So is the Mole while it has somebody by the legs, whoever they are (the round that ends it has freed them already).
+  let freedAt = -1;
+  ctx.events.on('campaign:special:mole', (e) => { if (e.phase === 'free') freedAt = now(); });
+  const grips = (z) => !!z && z.type === 'mole' && ((!!z.mind && z.mind.own.phase === 'hold') || freedAt === now());
   const atMate = (z) => {
+    if (grips(z)) return true;
     const within = ctx.config.campaign.squad.fight.onMate;
     const mate = z && z.prey > 0 ? (ctx.survivors || [])[z.prey] : null;
     return !!mate && within > 0 && mate.alive !== false && Math.hypot(z.pos.x - mate.pos.x, z.pos.z - mate.pos.z) <= within;
@@ -619,7 +634,7 @@ const START = ([seed, chapter, bot, render, god, sets, retries, pixels]) => {
     const z = gun && gun.target ? gun.target : null;
     const at = z ? z.pos : e.kind === 'zombie' ? e.to : null;
     const aimed = !!at && !!offAim(at);
-    const free = aimed && !!z && atMate(z);
+    const free = aimed && (z ? atMate(z) : !!(hit && hit.mate));
     if ((hit && hit.own) || (aimed && !free)) tool.cone += 1;
     else if ((hit && hit.mate) || free) tool.mate += 1;
     if (!at) return;
@@ -834,6 +849,53 @@ const START = ([seed, chapter, bot, render, god, sets, retries, pixels]) => {
   hear('campaign:dead', () => { if (waitFrom !== null) care.human.unlifted += 1; waitFrom = null; downFrom = null; });
   hear('campaign:end', (e) => { if (e.failed) care.lost.push(e.lost || 'bar'); });
 
+  // The journey's own three (src/campaign/specials.js): their events, their log, and what was lost
+  // and made meanwhile, over all tries. What it comes to is worked out in tools/lib/specials-count.mjs.
+  const three = T.special = { made: [], events: [], hurts: [], downs: [], near: [], left: [], ends: [] };
+  const known = new Set();        // entries of the part's log that were taken over already
+  const threes = () => { const p = C.part('specials'); return p && p.on ? p : null; };
+  for (const kind of ['mole', 'gong', 'lamp']) hear(`campaign:special:${kind}`, (e) => three.events.push([T.tries, now(), kind, { ...e }]));
+  hear('player:hurt', (e) => { if (threes()) three.hurts.push([T.tries, now(), 'you', e.amount, e.kind || '']); });
+  hear('campaign:squad:hurt', (e) => { if (threes()) three.hurts.push([T.tries, now(), e.who, e.amount, '']); });
+  hear('campaign:down', () => { if (threes()) three.downs.push([T.tries, now(), 'you']); });
+  hear('campaign:squad:down', (e) => { if (threes()) three.downs.push([T.tries, now(), e.who]); });
+  // Nobody but a dark zone lets a hidden place be used nearer than the band's near edge.
+  hear('campaign:spawn', (e) => {
+    if (!threes() || e.via !== 'cell') return;
+    const road = C.part('road'); const away = road.spawns.nearest(e.x, e.z, road.survivors);
+    if (!(away < ctx.config.campaign.director.spawn.band[0])) return;
+    const level = C.chapter.level; const zone = zoneAt(e.x, e.z);
+    const out = level.lamps.filter((l, i) => l.zone === zone && !l.dead && !C.chapter.world.lampHeads[i].lit).length;
+    three.near.push({ try: T.tries, time: now(), type: e.type, x: e.x, z: e.z, away, zone, dark: out >= ctx.config.campaign.specials.snuffer.dark });
+  });
+  /** One that was made since the last frame: from whose eye a free line leads to where it stands. */
+  T.watchThree = () => {
+    const part = threes();
+    if (!part) return;
+    // The player has left the Gong-Beater behind that rang: from here on it calls nobody.
+    const gong = part.alive('gong'); const me = ctx.player.pos;
+    if (gong && Math.hypot(me.x - gong.pos.x, me.z - gong.pos.z) > ctx.config.campaign.specials.gong.alarm.far && !three.left.some((l) => l[0] === T.tries)
+      && three.events.some((e) => e[0] === T.tries && e[2] === 'gong' && e[3].phase === 'alarm')) three.left.push([T.tries, now()]);
+    for (const entry of part.log) {
+      if (known.has(entry)) continue;
+      known.add(entry);
+      const r = ctx.config.campaign.zombies[entry.id].radius; const road = C.part('road');
+      let inView = false; let edge = false;
+      for (const b of ctx.survivors) {
+        if (b.alive === false) continue;
+        eye.set(b.pos.x, b.pos.y + ctx.config.player.eyeHeight, b.pos.z);
+        const dx = entry.x - eye.x; const dz = entry.z - eye.z; const d = Math.hypot(dx, dz) || 1;
+        const mid = clear(entry.x, entry.z);
+        inView = inView || mid;
+        edge = edge || mid || clear(entry.x - (dz / d) * r, entry.z + (dx / d) * r) || clear(entry.x + (dz / d) * r, entry.z - (dx / d) * r);
+      }
+      three.made.push({ try: T.tries, entry, away: road.spawns.nearest(entry.x, entry.z, road.survivors), inView: !entry.asked && inView, edgeInView: !entry.asked && edge });
+    }
+  };
+  T.endThree = () => { three.ends.push({ try: T.tries, time: now(), failed: C.snapshot().state === 'failed' }); };
+  /** The records as plain data (the run is over: what the part's log says of each is its last word). */
+  T.threeRecords = () => (C.part('specials') && (threes() || three.made.length) ? { ...three, made: three.made.map(({ entry, ...m }) => ({ ...m, ...entry })) } : null);
+
   // A try has failed and the next begins (--retries): what is counted for one try starts again;
   // what must hold always (created, the wave game's events, the touches) runs on.
   T.again = () => {
@@ -848,6 +910,7 @@ const START = ([seed, chapter, bot, render, god, sets, retries, pixels]) => {
   // How a try that failed ended, in short; then its records are put away.
   T.attempt = () => {
     const c = C.snapshot();
+    T.endThree();
     const out = {
       state: c.state, clock: c.clock, time: c.time, metres: c.metres, zone: c.zone, death: T.death,
       checkpoint: c.checkpoint ? c.checkpoint.reached : null, retries: c.checkpoint ? c.checkpoint.retries : null,
@@ -978,6 +1041,7 @@ const START = ([seed, chapter, bot, render, god, sets, retries, pixels]) => {
           if (pic) { pic.frames += 1; if (seen) pic.seen += 1; if (free) pic.ray += 1; if (lit) pic.lit += 1; }
         }
       }
+      T.watchThree();
       // Every frame: who has come within 10 m and within 3 m of the player for the first time.
       const P = ctx.player; let t = null;
       for (const z of ctx.zombies.list) {
@@ -1047,11 +1111,14 @@ const START = ([seed, chapter, bot, render, god, sets, retries, pixels]) => {
   // such number): a table of runs says them in its head, so that two tables are not mixed up.
   const CC = ctx.config.campaign;
   const num = (v) => (typeof v === 'number' ? v : null);
+  // (The hold's as a run with the three has them: gateSize of src/campaign/pacing.js.)
+  const squadGate = CC.events && CC.events.gate ? CC.events.gate.squad : null;
+  const gate = squadGate && CC.specials && CC.specials.on && CC.specials.gate ? { ...squadGate, ...CC.specials.gate } : squadGate;
   const tuning = {
     size: num(CC.squad && CC.squad.size),
     damageMul: num(CC.squad && CC.squad.damageMul),
     tide: D.tide.squad ? { base: num(D.tide.squad.base), perProgress: num(D.tide.squad.perProgress), pulse: num(D.tide.squad.pulse), runners: num(D.tide.squad.runners), mercy: num(D.tide.squad.mercy) } : null,
-    gate: CC.events && CC.events.gate && CC.events.gate.squad ? { awake: CC.events.gate.squad.awake.slice(), refill: num(CC.events.gate.squad.refill), notice: num(CC.events.gate.squad.notice), runners: num(CC.events.gate.squad.runners) } : null,
+    gate: gate ? { awake: gate.awake.slice(), refill: num(gate.refill), notice: num(gate.notice), runners: num(gate.runners) } : null,
     teammateDamageMul: num(CC.rules.teammateDamageMul),
     blowBack: num(CC.rules.lift && CC.rules.lift.blowBack),
     guard: num(CC.rules.lift && CC.rules.lift.guard),
@@ -1096,17 +1163,18 @@ const RESULT_PARTS = ([waveEvents, BUDGET]) => {
     if (!worstTriangles || f[4] > worstTriangles[4]) worstTriangles = f;
   }
   const where = (f) => (f ? { time: f[0], x: f[1], z: f[2], zone: (C.chapter.level.zoneAt(f[1], f[2]) || {}).id || null, calls: f[3], triangles: f[4], alive: f[5], mates: f[6] || 0 } : null);
-  // The frames by how many companions were drawn in them, each against the limit for that many.
+  // The frames by how many companions were drawn in them, each against the limit of the run.
+  const mates = Math.max(0, (C.snapshot().squad || []).length - 1);
   const budget = { limits: BUDGET, by: {}, over: { calls: 0, triangles: 0 }, nearest: { calls: null, triangles: null } };
   for (const f of T.frames) {
     const n = f[6] || 0;
-    const row = budget.by[n] || (budget.by[n] = { frames: 0, calls: null, triangles: null, limit: { calls: BUDGET.calls + BUDGET.callsEach * n, triangles: BUDGET.triangles + BUDGET.trianglesEach * n } });
+    const row = budget.by[n] || (budget.by[n] = { frames: 0, calls: null, triangles: null, limit: { calls: BUDGET.calls + BUDGET.callsEach * mates, triangles: BUDGET.triangles + BUDGET.trianglesEach * mates } });
     row.frames += 1;
     if (!row.calls || f[3] > row.calls[3]) row.calls = f;
     if (!row.triangles || f[4] > row.triangles[4]) row.triangles = f;
     if (f[3] > row.limit.calls) budget.over.calls += 1;
     if (f[4] > row.limit.triangles) budget.over.triangles += 1;
-    // The frame that came nearest its own limit (or went farthest over it).
+    // The frame that came nearest the limit (or went farthest over it).
     const spareCalls = row.limit.calls - f[3]; const spareTriangles = row.limit.triangles - f[4];
     if (!budget.nearest.calls || spareCalls < budget.nearest.calls.spare) budget.nearest.calls = { spare: spareCalls, frame: f };
     if (!budget.nearest.triangles || spareTriangles < budget.nearest.triangles.spare) budget.nearest.triangles = { spare: spareTriangles, frame: f };
@@ -1116,6 +1184,7 @@ const RESULT_PARTS = ([waveEvents, BUDGET]) => {
   const sent = {};
   for (const name of waveEvents) if (T.names[name]) sent[name] = T.names[name];
   const s = G.snapshot();
+  T.endThree();
   return {
     end: { ...C.snapshot(), mode: s.mode, screen: document.querySelector('#hud-root').dataset.screen, health: G.ctx.player.health },
     fields: { followings: stats.rebuilds, grids: stats.grids, meanMs: stats.rebuilds ? stats.ms / stats.rebuilds : 0, p95Ms: at(0.95), maxMs: stats.max, ms: stats.ms },
@@ -1128,6 +1197,7 @@ const RESULT_PARTS = ([waveEvents, BUDGET]) => {
     created: T.created,
     inView: T.created.filter((c) => c[6]).length, edgeInView: T.created.filter((c) => c[7]).length,
     inViewBy: T.seenBy,
+    specials: T.threeRecords(),
     hunted: Object.fromEntries((C.snapshot().squad || []).map((m) => [m.id, +m.hunted.toFixed(2)])),
     care: (G.ctx.survivors || []).length > 1 || Object.keys(T.care.mates).length > 0 ? T.care : null,
     doors: (G.ctx.survivors || []).length > 1 ? T.doors : null,
@@ -1351,6 +1421,9 @@ export async function runChapter({ root, seed = 1, page = 'desktop', preset = 'l
     }
     const attempts = await sim.page.evaluate(() => window.__sim.attempts);
     const parts = await sim.page.evaluate(RESULT_PARTS, [WAVE_EVENTS, BUDGET]);
+    // The records of the three become their block; one of them made in view counts as any other does.
+    parts.specials = specialsOf(parts.specials);
+    if (parts.specials) { parts.inView += parts.specials.inView; parts.edgeInView += parts.specials.made.filter((m) => m.edgeInView).length; }
     const res = {
       seed, page, preset, bot, chapter, ratio, cpu, render, god, set, pixels: !!pixels && render > 0,
       retries, tries: attempts.length + 1, attempts,
@@ -1387,6 +1460,11 @@ export function describe(res) {
     `progress ${e.progress.toFixed(3)}, ${e.metres.toFixed(1)} m of ${res.start.length} m, zone ${e.zone}, screen ${e.screen}, health ${Math.round(e.health)}, bot stuck ${res.botStats.stuck} times, errors ${res.errors.length}`);
   out.push(`  created ${res.created.length} (${road.spawned} ordered, ${road.standing} Standers; ${road.skipped} Standers skipped), IN VIEW ${res.inView} (an edge of the body: ${res.edgeInView}); ` +
     `most alive ${road.mostAlive}; kills ${res.kills.length} (${res.kills.filter((k) => k[4]).length} in their sleep); woke ${JSON.stringify(road.woke)}; removed ${JSON.stringify(road.removed)}; hurt ${res.hurts.length} times, ${res.hurts.reduce((a, h) => a + h[1], 0).toFixed(0)} health`);
+  if (res.specials) {
+    const p = res.specials; const when = (v) => (v === null || v === undefined ? '-' : v.toFixed(0));
+    out.push(`  the three: ${p.made.length ? p.made.map((m) => `${m.id} made ${when(m.made)} s at (${m.x}, ${m.z}), met ${when(m.met)}, ${m.how === null ? 'there at the end' : `${m.how} ${when(m.end)}`}`).join('; ') : 'none made'}; ` +
+      `Mole: ${p.mole.cracks} cracks, ${p.mole.holds.length} holds; gong: ${p.gong.strokes} strokes, ${p.gong.alarms.length} alarms; lamps out ${p.lamp.out.length}, zones lit again ${p.lamp.relit.length}`);
+  }
   out.push(`  director: quiet ${pct(d.shares.quiet)}, dread ${pct(d.shares.dread)}, tide ${pct(d.shares.tide)}, lull ${pct(d.shares.lull)} of ${d.outside.toFixed(0)} s outside the shelter; ` +
     `${d.tides.length} tides${d.tides.map((t) => ` [${t.at} s, ${t.metres} m, ${t.out}/${t.total}, strain ${t.strainBefore} to ${t.strainPeak}, ${t.end}]`).join('')}`);
   if (d.held !== null && d.held !== undefined) {

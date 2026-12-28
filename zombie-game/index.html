@@ -49,6 +49,7 @@
   --ash: #93a0a7;     /* cold grey: secondary text, rules */
   --blood: #a9241b;   /* dried blood: the one accent */
   --sodium: #f1a43a;  /* sodium-lamp amber: warnings, ammunition */
+  --gong: #ffec6e;    /* a lantern's flame: the Gong-Beater's marks, and nobody else's */
 
   --font-display: "Ma Shan Zheng", "Xingkai SC", "STXingkai", "华文行楷", "Noto Sans SC", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
   --font-body: "Noto Sans SC", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "WenQuanYi Micro Hei", "WenQuanYi Zen Hei", system-ui, sans-serif;
@@ -546,7 +547,7 @@ input[type="checkbox"]:focus-visible { outline: 2px solid var(--sodium); outline
 /* A campaign counts no waves and keeps no score: the plate, the score, the combo and the points that rise from a
    kill are the wave game's (src/hud.js writes the game that is on into data-game). */
 [data-game="campaign"] :is(.wave:not(.cg-goal), .scorebox) { display: none; }
-[data-screen="pause"] :is(.reticle, .tip, .coach, .announce, .toasts, .unlock, .vitals, .arsenal, .cg-act, .cg-tide, .cg-mark, .cg-pin, .cg-edge, .cg-arc) { visibility: hidden; }   /* the menu owns the lower half */
+[data-screen="pause"] :is(.reticle, .tip, .coach, .announce, .toasts, .unlock, .vitals, .arsenal, .cg-act, .cg-tide, .cg-mark, .cg-pin, .cg-edge, .cg-arc, .cg-feet) { visibility: hidden; }   /* the menu owns the lower half */
 
 .bar { position: relative; overflow: hidden; background: var(--well); outline: 1px solid var(--bone-30); }
 .bar i { position: absolute; inset: 0; transform-origin: 0 50%; }
@@ -1691,9 +1692,10 @@ html:lang(en) #fatal { text-wrap: balance; }
 .cg-edge-arrow svg { display: block; width: 100%; height: 100%; fill: var(--sodium); filter: drop-shadow(0 0 2px rgb(0 0 0 / .9)); }
 
 /* The screens that end a run keep the full-screen layer (the wash over a dying view is on it): the run's own marks
-   on that layer go with the HUD. This rule stands after the marks' own: a bracket that was up when the run ended
-   has `is-on`, and of two rules of one weight the later one holds. */
-:is([data-screen="gameover"], [data-screen="chapterend"]) :is(.cg-tide, .cg-mark, .cg-pin, .cg-edge, .cg-arc) { display: none; }
+   on that layer go with the HUD. A bracket that was up when the run ended has `is-on`, a ring at the feet its state,
+   and their own rules show them, here above and further down: this one names the root by its id and so outweighs
+   each of them, wherever it stands. */
+#hud-root:is([data-screen="gameover"], [data-screen="chapterend"]) :is(.cg-tide, .cg-mark, .cg-pin, .cg-edge, .cg-arc, .cg-feet) { display: none; }
 
 /* The toasts and the new-weapon plate of a campaign run. They are the wave game's own, in the places it gives
    them, except where such a place is one of the two parts of a touch screen that are kept for the thumbs (the
@@ -1839,6 +1841,76 @@ html:lang(en) #fatal { text-wrap: balance; }
 .cg-arc svg { display: block; width: 100%; height: 100%; fill: var(--mate); filter: drop-shadow(0 0 .22rem rgb(0 0 0 / .95)); }
 .cg-arc-tip { transform-box: view-box; transform-origin: 100px 32px; }
 
+/* The Mole (src/hud.js, moleMarkup). All of it is in fresh blood: it is the player's own legs. At the foot of the
+   screen the ring at their feet, seen as from above: broken over cracks, with arrows that lead out of it, while the
+   ground cracks; whole, with claws in it, while it holds them. The arc is a heap in a broken band. In the prompt's
+   place what to do about it, with the seconds left; on the health bar a leg. */
+.cg-burrow { --mate: var(--blood-hot); }
+.cg-burrow.is-on { animation-duration: .5s; }
+.cg-feet { left: 50%; bottom: .5rem; width: min(15rem, calc(var(--app-w) * .4)); display: none; transform: translateX(-50%); }
+.cg-feet:is([data-state="crack"], [data-state="hold"]) { display: block; }
+.cg-feet svg { display: block; width: 100%; height: auto; overflow: visible; filter: drop-shadow(0 0 .2rem rgb(0 0 0 / .95)); }
+.cg-feet-ring { fill: rgb(219 57 45 / .12); stroke: var(--blood-hot); stroke-width: 5; }
+.cg-feet-crack { fill: none; stroke: var(--blood-hot); stroke-width: 3; stroke-linejoin: round; }
+.cg-feet-out, .cg-feet-claw { fill: var(--blood-hot); }
+.cg-feet[data-state="crack"] .cg-feet-ring { stroke-dasharray: 26 9; }
+.cg-feet[data-state="crack"] .cg-feet-out { animation: throb .25s linear infinite; }
+.cg-feet[data-state="crack"] .cg-feet-claw, .cg-feet[data-state="hold"] :is(.cg-feet-crack, .cg-feet-out) { display: none; }
+.cg-act[data-show="held"] > .cg-held { display: flex; }
+.cg-act[data-show="held"] ~ .coach { opacity: 0; }
+.cg-held { align-items: center; gap: .5rem; padding: .28rem .8rem .3rem .45rem; background: var(--plate-strong); border-top: 2px solid var(--blood-hot); }
+.cg-held-fig { position: relative; flex: none; width: 2.1rem; height: 2.1rem; }
+.cg-held-fig .cg-ring { width: 100%; height: 100%; }
+.cg-held-fig .cg-ring-fill { stroke: var(--blood-hot); }
+.cg-held-fig .icon { position: absolute; inset: 0; margin: auto; width: 1.3rem; height: 1.08rem; color: var(--bone); }
+.cg-held .cg-verb { color: var(--blood-hot); letter-spacing: .12em; }
+.cg-held .cg-how { font-weight: 700; }
+.cg-leg { display: none; margin: 0 0 .2rem .35rem; color: var(--blood-hot); }
+.cg-leg.is-on { display: inline-flex; animation: throb .5s ease-in-out infinite; }
+.cg-leg .icon { width: 1.45rem; height: 1.2rem; filter: drop-shadow(0 1px 2px rgb(0 0 0 / .9)); }
+.hp-bar.is-held { box-shadow: 0 0 0 2px var(--blood-hot); }
+.is-touch .cg-leg .icon { width: 1.2rem; height: 1rem; }
+.cg-mate-leg { display: none; color: var(--bone); }
+.cg-mate-leg .icon { display: block; width: .96rem; height: .8rem; }
+.cg-mate[data-state="held"] { background: var(--plate-strong); border-left-color: var(--blood-hot); animation: throb .8s ease-in-out infinite; }
+.cg-mate[data-state="held"] .cg-mate-leg { display: block; }
+.cg-mate[data-state="held"] .cg-mate-box { display: none; }
+@media (orientation: portrait) {
+  /* Upright the foot of the screen is the thumbs': the ring lies over it, under what the hand is doing. */
+  .is-touch .cg-feet { bottom: 28%; left: 51%; width: min(12rem, calc(var(--app-w) * .42 - .6rem)); }
+  .is-touch .cg-held { gap: .4rem; padding: .25rem .5rem .28rem .35rem; }
+  .is-touch .cg-leg { margin-left: .1rem; }   /* upright the weapon's name begins right beside it */
+}
+/* On the narrowest upright phone what to do, in English, has the whole width of the block, under the ring and the
+   words that say what has happened: beside the ring it would take three lines. */
+@media (orientation: portrait) and (max-width: 360px) {
+  html:lang(en) .is-touch .cg-held { position: relative; padding-left: .5rem; }
+  html:lang(en) .is-touch .cg-held-fig { position: absolute; left: .35rem; top: .2rem; width: 1.6rem; height: 1.6rem; }
+  html:lang(en) .is-touch .cg-held-fig .icon { width: 1rem; height: .83rem; }
+  html:lang(en) .is-touch .cg-held .cg-verb { padding-left: 1.75rem; line-height: 1.6rem; letter-spacing: .02em; }
+}
+
+/* The Gong-Beater: a stroke of its gong is a small gong with waves that open towards the player, in the trouble
+   arcs' square and within them (its ink ends at 56 % of the radius). It fades by itself (src/hud.js); it stays, and
+   flickers, while the player stands in its light. The strokes of its alarm are drawn heavier. */
+.cg-toll { --mate: var(--gong); }
+.cg-toll :is(path, .cg-toll-rim) { fill: none; stroke: var(--gong); stroke-width: 2.6; stroke-linecap: round; }
+.cg-toll:is([data-waves="1"], [data-waves="2"]) path:last-of-type, .cg-toll[data-waves="1"] path:nth-of-type(2) { visibility: hidden; }
+.cg-toll:is(.is-on, .is-loud) :is(path, .cg-toll-rim) { stroke-width: 4; }
+.cg-toll.is-on { animation-duration: .24s; }
+/* At the crosshair, in the place of its arms: a ring over somebody who is never fired at unasked. It is broken over
+   the brass and whole over the head; the pips under it are the rounds that have rung the brass of late, as long
+   as it has not rung itself. */
+.cg-bell { position: absolute; display: none; width: 48px; height: 48px; margin: -24px 0 0 -24px; }
+.cg-bell.is-on { display: block; }
+.cg-bell svg { display: block; width: 100%; height: 100%; overflow: visible; filter: drop-shadow(0 0 1.5px rgb(0 0 0 / .95)); }
+.cg-bell-ring { fill: none; stroke: var(--gong); stroke-width: 2.2; stroke-dasharray: 11.5 5.78; stroke-dashoffset: 5.75; }
+.cg-bell.is-head .cg-bell-ring { stroke-width: 3; stroke-dasharray: none; }
+.cg-pip { fill: rgb(10 14 18 / .7); stroke: var(--gong); stroke-width: 1; }
+.cg-pip.is-lit { fill: var(--gong); }
+.cg-bell:is(.is-head, .is-rung) .cg-pip { visibility: hidden; }
+.reticle:has(> .cg-bell.is-on) > .xhair i:not(.dot) { opacity: 0; }
+
 /* The view of a player who is down says who is on the way and from how far, or that nobody can come: a line of
    its own under the bar, the companion's shape before it. */
 .cg-down-mate { display: none; align-items: center; justify-content: center; gap: .35rem; margin-top: .22rem; color: var(--bone); font-size: var(--fs-micro); font-weight: 700; letter-spacing: .08em; line-height: 1.3; white-space: nowrap; }
@@ -1886,7 +1958,7 @@ html:lang(en) #fatal { text-wrap: balance; }
 .toast.is-notice .toast-text { font-size: var(--fs-micro); letter-spacing: .04em; line-height: 1.3; }
 
 @media (prefers-reduced-motion: reduce) {
-  .cg-tide.is-on, .cg-down-bar .cg-notch.is-on, .cg-pin svg, .cg-arc.is-on, .cg-mate[data-state="down"] { animation: none; }
+  .cg-tide.is-on, .cg-down-bar .cg-notch.is-on, .cg-pin svg, .cg-arc.is-on, .cg-mate[data-state="down"], .cg-mate[data-state="held"], .cg-leg.is-on, .cg-feet .cg-feet-out { animation: none; }
   .cg-use.is-breaking .cg-ring-fill { transition-duration: .01s; }
 }
 html:lang(en) :is(.cg-verb, .cg-word, .cg-down-title) { font-family: var(--font-caps); font-stretch: 75%; text-transform: uppercase; letter-spacing: .08em; }

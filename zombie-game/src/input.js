@@ -5,6 +5,7 @@ import * as THREE from 'three';
 import { adsLookScale, clamp } from './mathutil.js';
 import { localize, onLanguageChange, t } from './i18n.js';
 import { SPRINT_MIN_FORWARD } from './player.js';
+import { isUnder, sparesTrigger } from './minds.js';
 
 // ---- mouse / keyboard -------------------------------------------------------------------------
 const MOUSE_RAD_PER_PX = 0.0022;   // at sensitivity 1
@@ -1182,7 +1183,7 @@ export function createInput(ctx) {
     const list = ctx.zombies.list;
     for (let i = 0; i < list.length; i++) {
       const z = list[i];
-      if (!z.alive) continue;
+      if (!z.alive || isUnder(z)) continue;
       const dx = z.pos.x - player.pos.x;
       const dz = z.pos.z - player.pos.z;
       if (dx * dx + dz * dz < dist * dist) return true;
@@ -1238,7 +1239,8 @@ export function createInput(ctx) {
         onZombie = true;
         // One that sleeps (the journey's Standers; nothing sleeps among the waves) is the player's to shoot or
         // to leave standing: the trigger stays with the thumb. The crosshair is helped onto it like any other.
-        asleep = zombie.dormant === true;
+        // So is one whose definition says noAutoFire (the journey's Gong-Beater).
+        asleep = zombie.dormant === true || sparesTrigger(zombie);
         if (dist < minRange) tooNear = true;
         if (dist > maxRange) tooFar = true;
         // Where the thumb has just steered the pitch to is where the player wants it (see pitchPull).
@@ -1305,7 +1307,10 @@ export function createInput(ctx) {
     let reach = range;
     for (let i = 0; i < list.length; i++) {
       const z = list[i];
-      if (!z || !z.alive || z.state === 'rising') continue;    // still climbing out: mostly underground
+      if (!z || !z.alive) continue;
+      // Still climbing out: mostly underground. (The journey's Mole stands in the ground and is aimed at
+      // while anything of it shows: src/minds.js.)
+      if (z.state === 'rising' && !(z.mind && !z.mind.under)) continue;
       const dx = z.pos.x - eye.x;
       const dz = z.pos.z - eye.z;
       const along = (dx * aim.x + dz * aim.z) / flat;
@@ -1321,7 +1326,10 @@ export function createInput(ctx) {
     // The resting pitch, without the recoil kick that settles by itself: where the aim comes to
     // rest is what gets corrected.
     const pitch = ctx.player.pitch;
-    const chestY = target.pos.y + AIM_CHEST * (target.height - 2 * (target.def ? target.def.headRadius : 0));
+    // (One that is never fired at unasked, the journey's Gong-Beater, carries brass before its chest, and only
+    // its head is worth a round: the view is eased to that, and never off it.)
+    const chestY = sparesTrigger(target) ? target.headY
+      : target.pos.y - (target.mind ? target.mind.depth : 0) + AIM_CHEST * (target.height - 2 * (target.def ? target.def.headRadius : 0));
     if (Math.abs(eye.y + Math.tan(pitch) * reach - chestY) > AIM_PULL_REACH * target.height) {
       aimLatch = false;
       return 0;

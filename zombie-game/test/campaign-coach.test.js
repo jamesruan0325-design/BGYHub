@@ -517,7 +517,7 @@ test('coach: a scripted first run is told each of the seven lines exactly once, 
   assert.deepEqual(fresh.told(), ALL);
 }));
 
-test('coach: a save the preview wrote, with its five lines taught, is told the two new ones and not the gate\'s again', () => {
+test('coach: a save the preview wrote, with its five lines taught, is told the two new ones and not the gate\'s again', () => alone(() => {
   const preview = { v: 1, chapters: {}, checkpoint: null, taught: ['box', 'cap', 'sleeper', 'box-at-gate', 'speaker'] };
   const storage = storageStandIn({ [KEY]: JSON.stringify(preview) });
   const s = stage({ storage });
@@ -527,7 +527,7 @@ test('coach: a save the preview wrote, with its five lines taught, is told the t
   assert.deepEqual(s.told(), ['take', 'saved']);
   assert.deepEqual(stored(storage).taught, ['box', 'cap', 'sleeper', 'box-at-gate', 'speaker', 'take', 'saved'], 'the save keeps what it had and adds the two');
   assert.equal(stored(storage).v, 1);
-});
+}));
 
 test('coach: a line waits for a toast, the new-weapon plate or the first-run hint to have gone, and is covered by one that comes', () => {
   const s = stage();

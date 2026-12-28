@@ -74,6 +74,17 @@ export function gaugeThreat(cfg, survivors, zombies, pathMetres) {
 }
 
 /**
+ * The numbers of the gate's hold: a survivor's alone, or the squad's. In a run with the three special
+ * infected (CONFIG.campaign.specials.on) those that `specials.gate` names take the place of the squad's.
+ */
+export function gateSize(cfg, solo) {
+  const G = cfg.events.gate;
+  if (solo) return G.solo;
+  const S = cfg.specials;
+  return S && S.on && S.gate ? { ...G.squad, ...S.gate } : G.squad;
+}
+
+/**
  * What the director has to know about the gate event while it runs (design 3.5): pass the result
  * as `inputs.hold`. Infected come from the bridge side (behind the squad) for `bridgeShare` of
  * the refills and from the side yards for the rest; once the gate stands wide enough to pass,
@@ -90,7 +101,7 @@ export function gaugeThreat(cfg, survivors, zombies, pathMetres) {
  */
 export function gateHold(cfg, event) {
   const G = cfg.events.gate;
-  const size = event.solo ? G.solo : G.squad;
+  const size = gateSize(cfg, event.solo);
   const yards = 1 - G.bridgeShare;
   const open = event.step >= G.passFrom;
   return {
@@ -144,13 +155,18 @@ export function gateHold(cfg, event) {
  *     inputs.spare      true while somebody carries a medicine box
  *     inputs.shutter    true in the one update in which a shutter has opened
  *     inputs.hold       null, or the running event as gateHold() describes it
+ *     inputs.alarm      true in the one update after an alarm has rung (the Gong-Beater's): a Quiet,
+ *                       a Dread or a Lull becomes a tide at once. A tide that runs and an event's hold
+ *                       go on as they are, and before the player's first steps (tide.firstAfter) there
+ *                       is none either
  *     Returns the orders of this step. The list is reused: read it before the next update.
  *       {kind: 'spawn', type, side: 'ahead' | 'behind' | 'entry', why: 'dread' | 'tide' | 'hold' | 'notice'}
  *       {kind: 'warn', side, seconds}       a tide's first pulse comes from `side` in `seconds`
  *       {kind: 'drop', why}                 orders of that kind that still wait are given up
  *       {kind: 'item', spot, item}          put a 'box' or 'ammo' on item spot number `spot`
  *       {kind: 'state', state, from, why}   the state changed; why 'pass': a Dread ended in a
- *                                           Quiet where its tide would have begun (dread.pass)
+ *                                           Quiet where its tide would have begun (dread.pass);
+ *                                           'alarm': an alarm called the tide (inputs.alarm)
  *
  *   snapshot() carries, beside the states' own numbers: `passes` (Dreads that passed in this
  *   run), `firstTide` ({clock, metres} of the first tide's warning, or null while there has been
@@ -509,6 +525,12 @@ export function createPacing(cfg, rng) {
     // without this the 60 s at the gate used the clock up, and the Quiet after the hold's Lull
     // ended in the step it began.
     if (state === 'hold' && !ebbing) { dwell = 0; dwellMark = metres; }
+
+    // An alarm: the street comes, whatever the director had in mind. Never a second tide in a first.
+    if (inputs.alarm && (state === 'quiet' || state === 'dread' || state === 'lull') && !early()) {
+      if (state === 'dread') orders.push({ kind: 'drop', why: 'dread' });
+      toTide('alarm');
+    }
 
     stateTime += dt;
     const room = cfg.aliveCap - inputs.alive - inputs.pending;

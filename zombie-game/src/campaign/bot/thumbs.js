@@ -17,6 +17,7 @@
 // habits wished for, and keeps where the right thumb is and when it lifted, so that nothing
 // begins sooner after a retry than the limits allow.
 import { angleDelta, clamp } from '../../mathutil.js';
+import { sparesTrigger } from '../../minds.js';
 
 export const LIMITS = {
   REACTION: 0.45,        // seconds between a thing being there to notice and the thumbs acting on it
@@ -292,11 +293,12 @@ export function createThumbs(ctx, me) {
 
   /**
    * Is `mark` something the page's auto-fire shoots by itself when the crosshair is on it? A body that is
-   * awake; and the gate's loudspeaker while the gate part says its bracket is its target (`wide`).
+   * awake (but for one whose definition spares it: the journey's Gong-Beater); and the gate's loudspeaker
+   * while the gate part says its bracket is its target (`wide`).
    */
   function firesByItself(mark) {
     if (!autoFire()) return false;
-    if (isBody(mark)) return !mark.dormant;
+    if (isBody(mark)) return !mark.dormant && !sparesTrigger(mark);
     if (!isThing(mark)) return false;
     const gate = ctx.campaign && ctx.campaign.part ? ctx.campaign.part('gate') : null;
     return !!gate && gate.speaker === mark && gate.wide === true;

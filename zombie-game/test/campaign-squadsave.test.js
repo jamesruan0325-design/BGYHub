@@ -136,6 +136,13 @@ test('the largest state stays under 4 096 bytes: every gun with all it holds, ev
   most.taken = level.spots.item.map((_, i) => i);
   most.survivors[0] = { id: 'human', health: 100, downs: 99, boxes: 1, dead: false };
   most.squad = IDS.map((id) => ({ id, health: 100, downs: 99, boxes: 2, dead: false }));
+  // The plans of the journey's own three, as large as this level lets them be, with every lamp out.
+  const lamps = level.snuff.reduce((best, z) => (z.lamps.length > best.lamps.length ? z : best));
+  most.specials = {
+    mole: { at: new Array(CONFIG.campaign.specials.mole.count).fill(299.9) },
+    gong: { round: longest(level.rounds.map((r) => r.id)), from: 99, way: -1, dead: false },
+    snuffer: { zone: longest(level.snuff.map((z) => z.zone)), lamps: lamps.lamps.slice(), out: lamps.lamps.slice(), done: false },
+  };
   most.weapons = {
     current: longest(CONFIG.weaponOrder), grenades: 99,
     guns: CONFIG.weaponOrder.map((id) => ({ id, mag: CONFIG.weapons[id].magSize, reserve: Number.isFinite(CONFIG.weapons[id].reserveMax) ? CONFIG.weapons[id].reserveMax : null })),

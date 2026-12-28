@@ -36,6 +36,24 @@
 //  10  MED held with the hurt companion beside the aim: the box is the player's own
 //  11  on the ground with a box and the companions on their feet, MED is not offered, and a finger
 //      where it was starts nothing
+// and at those three sizes in both languages, in a run with the Mole and nothing else on the road (made by the
+// tool, the companions looking on):
+//  12  it has a companion beside the player: standing still with one thumb on the view and one on fire
+//      kicks it off, and so does USE held; the prompt and the button name the kick
+//  13  the ground cracks under the player: the ring and the words are there in the next frame, and a thumb
+//      that comes down on the stick 0.35 s later has the player out of the ring before it closes
+//  14  it has the player: the stick moves nothing, the other thumb draws the view down and auto-fire frees them
+// and in another, the Gong-Beater alone in the street with its back to the player:
+//  15  a thumb drags the view across it twenty times, ten at the height of its brass and ten at its
+//      head: the crosshair rests on it in every pass, the ring at the crosshair says so, and
+//      auto-fire does not fire once; the fire button does, and a round in its head ends it in silence
+//  16  the same passes over one that has rung: auto-fire does not fire at that either; and over a
+//      walker in its place, at whom it does
+// and in a third, with nothing else on the road:
+//  17  at the fuse box of a street with two lamps out: the prompt and the button name it, and USE held
+//      while the other thumb holds fire and drags the view fills the ring; the two lamps burn again
+//  18  the same by standing still, with one thumb dragging the view and one on fire; and with every
+//      lamp burning the box offers nothing
 // and at those and at 800x450 and 340x720, in both languages:
 //   0  both buttons lie inside the buttons' side of the screen (the right 28 % of the width, from
 //      35 % of the height down), each at least 44 px across, crossing no other button
@@ -511,6 +529,371 @@ async function amongFour({ p, g, hand, lang, size, frames, places, takeRoom }) {
   await leave();
 }
 
+/**
+ * The Mole and two thumbs (owner's decision K-7; checks 12 to 14 of the head), in a run of its own: made by the
+ * tool, with nothing else on the road. The companions are kept where a check needs them and neither shoot, kick
+ * nor step aside: whatever frees anybody here, the player's thumbs did.
+ */
+async function underTheMole({ p, g, hand, lang, size, frames, places, takeRoom }) {
+  const WHO = 'hui';
+  const name = TABLES[lang][`campaign.squad.name.${WHO}`];
+  const M = CONFIG.campaign.specials.mole;
+  await p.evaluate(STAGE);
+  const step = (n) => p.evaluate(([n, ms]) => { window.__four.step(n, ms); }, [n, g.stepMs]);
+  const put = (x, z, yaw) => p.evaluate(([x, z, yaw]) => { const P = window.__game.ctx.player; P.pos.set(x, 0, z); P.vel.set(0, 0, 0); P.yaw = yaw; P.pitch = 0; }, [x, z, yaw]);
+  const pin = (id, x, z) => p.evaluate(([id, x, z]) => { window.__four.pins[id] = { x, z }; }, [id, x, z]);
+  const begun = await p.evaluate(() => {
+    const G = window.__game; const ctx = G.ctx; const W = window.__four; const C = ctx.config.campaign;
+    W.pins = {}; W.calm = true; W.mole = [];
+    W.was = { share: C.director.standers.share, dodge: C.specials.mole.mates.dodge, kick: C.specials.mole.mates.kick, counts: ['mole', 'gong', 'snuffer'].map((id) => C.specials[id].count) };
+    C.director.standers.share = 0; C.specials.mole.mates.dodge = 0; C.specials.mole.mates.kick = 0;
+    for (const id of ['mole', 'gong', 'snuffer']) C.specials[id].count = id === 'mole' ? W.was.counts[0] : 0;
+    if (!W.hearsMole) { W.hearsMole = true; ctx.events.on('campaign:special:mole', (e) => { W.mole.push({ ...e, by: typeof e.by === 'object' ? e.by.source : e.by, at: G.campaign.snapshot().time }); }); }
+    ctx.events.emit('ui:start', { game: 'campaign', chapter: 'c1' });
+    G.debug.god = true; G.debug.noSpawn = true; G.debug.renderEvery = 1e9;
+    if (ctx.survivors.length > 1) { const guns = G.campaign.part('squad').guns; W.think = guns.think; guns.think = () => ({ target: null, reloading: 0 }); }
+    return ctx.survivors.length;
+  });
+  await frames(30);
+  const leave = async () => {
+    await hand.liftAll().catch(() => {});
+    await p.evaluate(() => {
+      const G = window.__game; const ctx = G.ctx; const W = window.__four; const C = ctx.config.campaign;
+      C.director.standers.share = W.was.share; C.specials.mole.mates.dodge = W.was.dodge; C.specials.mole.mates.kick = W.was.kick;
+      ['mole', 'gong', 'snuffer'].forEach((id, i) => { C.specials[id].count = W.was.counts[i]; });
+      if (W.think) G.campaign.part('squad').guns.think = W.think;
+      W.pins = {}; W.calm = false; G.debug.noSpawn = false; ctx.events.emit('ui:quit');
+    });
+    await frames(10);
+  };
+  if (begun < 2) { note(true, size, '12 to 14 a run of one: no Mole comes'); await leave(); return; }
+  await takeRoom();
+  await p.evaluate(() => {
+    const G = window.__game; const C = G.campaign; const door = C.chapter.level.doors.shutterA;
+    C.setDoor('shutterA', door.steps);
+    G.ctx.events.emit('campaign:door', { id: 'shutterA', kind: 'shutter', step: door.steps, open: true });
+  });
+  const HERE = { x: 0.5, z: -30 };
+  await pin('zhou', HERE.x - 4, HERE.z + 3); await pin('shitou', HERE.x + 4, HERE.z + 3);
+  /** One sets out for survivor `who` (an index) from eight metres up the road, and is let run until `phase`. False: it never got there. */
+  const comes = (who, phase) => p.evaluate(([who, phase, x, z, ms]) => {
+    const G = window.__game; const part = G.campaign.part('specials'); const W = window.__four;
+    const old = part.alive('mole');
+    if (old) G.ctx.zombies.remove(old);
+    W.step(2, ms);
+    W.mole.length = 0;
+    W.calm = false;
+    const m = part.make('mole', x, z - 8);
+    W.calm = true;
+    if (!m) return false;
+    m.mind.own.whom = who;
+    for (let i = 0; i < 600; i++) { if (W.mole.some((e) => e.phase === phase)) return true; W.step(1, ms); }
+    return false;
+  }, [who, phase, HERE.x, HERE.z, g.stepMs]);
+  const read = () => p.evaluate(() => {
+    const G = window.__game; const W = window.__four; const now = W.read(); const row = G.campaign.snapshot().specials.mole;
+    const shown = (id) => { const el = document.getElementById(id); return !!el && getComputedStyle(el).display !== 'none' && el.getBoundingClientRect().width > 0; };
+    const text = (id) => { const el = document.getElementById(id); return el ? el.textContent.replace(/\s+/g, ' ').trim() : ''; };
+    const free = W.mole.filter((e) => e.phase === 'free').at(-1) || null;
+    const hold = W.mole.filter((e) => e.phase === 'hold').at(-1) || null;
+    const feet = document.getElementById('cg-feet');
+    return { ...now, pitch: G.ctx.player.pitch, phase: row.phase, whom: row.whom, atX: row.atX, atZ: row.atZ, left: row.left, held: G.ctx.player.held === true, free: free ? { by: free.by, who: free.who || null, after: hold ? free.at - hold.at : null } : null,
+      feet: feet ? feet.dataset.state : '', leg: shown('cg-leg'), title: text('cg-held-title'), moleHow: text('cg-held-how') };
+  });
+
+  // ---- 12: it has a companion beside the player: standing still, both thumbs busy; and once more with USE held ----
+  {
+    await pin(WHO, HERE.x + 1.1, HERE.z);
+    await put(HERE.x, HERE.z, Math.PI / 2 * 3 - 0.9);
+    const has = await comes(2, 'hold');
+    const at = await places();
+    const f = at.buttons.fire; const l = at.look;
+    const lx = l.left + Math.min(60, l.width * 0.2); const ly = l.top + l.height * 0.3;
+    // Away from both of them, so that no round of the player's is what frees them.
+    await p.evaluate(() => { window.__game.ctx.player.yaw = Math.PI / 2; });
+    await step(1);
+    const before = await read();
+    await hand.press(1, lx, ly);
+    await hand.press(2, f.x, f.y);
+    let fired = 0; let looked = 0; let mid = null; let n = 0;
+    for (; n < HZ * 3; n++) {
+      const phase = n % 40;
+      await hand.move(1, lx + (phase < 20 ? phase : 40 - phase) * 2, ly);
+      await step(1);
+      if (n % 5 !== 4) continue;
+      const now = await read();
+      if (now.free) break;
+      looked += 1;
+      if (now.fire && !now.use) fired += 1;
+      if (!mid && now.ring && now.ring.progress > 0.3) mid = now;
+    }
+    await hand.liftAll();
+    await step(4);
+    const after = await read();
+    const wants = say(lang, 'campaign.squad.use.kick', { name });
+    note(has && before.whom === WHO && before.ring && before.ring.kind === 'kick' && before.verb === wants && !!mid && mid.ring.by === 'still' && fired >= looked - 1
+      && !!after.free && after.free.by === 'kick' && after.free.who === 'you' && after.free.after <= R.still.delay + R.kickTime + 0.2, size,
+    `12 the Mole has ${name} beside the player: the prompt reads "${before.verb}"; standing still, a thumb dragging the view and one on fire (held in ${fired} of ${looked} looks), the ring at ${mid ? mid.ring.progress.toFixed(2) : 'nothing'} by ${mid ? mid.ring.by : 'nobody'} on the way; freed by ${after.free ? `${after.free.by} of ${after.free.who} after ${after.free.after.toFixed(2)} s` : 'nobody'}`);
+
+    const again = await comes(2, 'hold');
+    await p.evaluate(() => { window.__game.ctx.player.yaw = Math.PI / 2; });
+    await step(2);
+    const u = (await places()).buttons.use;
+    const label = u ? u.label : '';
+    if (u) { await hand.press(1, u.x, u.y); await step(Math.round(HZ * R.kickTime) + 3); await hand.lift(1); await step(2); }
+    const held = await read();
+    note(again && label === TABLES[lang]['campaign.squad.touch.kick'] && !!held.free && held.free.by === 'kick' && held.free.after <= R.kickTime + 0.2, size,
+      `12 the same with USE ("${label}") held for ${R.kickTime} s: freed by ${held.free ? `${held.free.by} after ${held.free.after.toFixed(2)} s` : 'nobody'}`);
+  }
+
+  // ---- 13: the ground cracks under the player: a thumb that comes down on the stick 0.35 s later is out of the ring ----
+  {
+    await pin(WHO, HERE.x + 5, HERE.z + 4);
+    await put(HERE.x, HERE.z, 0);
+    const cracked = await comes(0, 'crack');
+    await step(1);
+    const told = await read();
+    await step(Math.round(HZ * 0.35) - 1);
+    const s = (await places()).stick;
+    await hand.press(1, s.x, s.y);
+    await hand.move(1, s.x, s.y - s.width * 0.45);
+    let away = 0;
+    for (let i = 0; i < HZ * 2; i++) {
+      await step(1);
+      const now = await read();
+      if (now.phase !== 'crack') break;
+      away = Math.hypot(now.x - now.atX, now.z - now.atZ);
+    }
+    await hand.liftAll();
+    await step(3);
+    const after = await read();
+    note(cracked && told.feet === 'crack' && told.act === 'held' && told.title === say(lang, 'campaign.mole.crack') && after.phase === 'up' && !after.held && away > M.escape, size,
+      `13 the ground cracks under the player: in the next frame the ring lies at their feet (${told.feet || 'no'}) and "${told.title}: ${told.moleHow}" stands in the prompt's place; the stick pushed 0.35 s after that: ${away.toFixed(2)} m from the ring's middle as it closes (it takes whoever is within ${M.escape} m), and it is ${after.phase} with ${after.held ? 'the player' : 'nobody'}`);
+  }
+
+  // ---- 14: it has the player: the feet do not move, the view and the gun do; the view drawn down at it, the gun frees them ----
+  {
+    await put(HERE.x, HERE.z, 0);
+    // (With the pistol, which everybody has, and a full magazine of it. The gun of the first room's table is
+    // another one from run to run: the submachine gun does it sooner, the shotgun in two shells or in three.)
+    const gun = await p.evaluate(() => { const W = window.__game.ctx.weapons; W.restore({ ...W.snapshot(), current: 'pistol' }); const s = W.current; s.mag = s.def.magSize; return `${s.id}, ${s.mag} rounds`; });
+    const has = await comes(0, 'hold');
+    await step(1);
+    const told = await read();
+    const at = await places();
+    const s = at.stick; const l = at.look;
+    await hand.press(1, s.x, s.y);
+    await hand.move(1, s.x, s.y - s.width * 0.45);
+    await step(Math.round(HZ * 0.35));
+    const y0 = l.top + l.height * 0.12;
+    await hand.press(2, l.left + l.width * 0.3, y0);
+    let down = 0; let walked = 0; let last = told;
+    for (let i = 0; i < HZ * 8; i++) {
+      // Down until the crosshair is on it: from the middle of the view to its body a metre before the feet.
+      if (last.pitch > -0.82 && down < l.height * 0.8) { down += 5; await hand.move(2, l.left + l.width * 0.3, y0 + down); }
+      await step(1);
+      last = await read();
+      walked = Math.max(walked, Math.hypot(last.x - told.x, last.z - told.z));
+      if (last.free) break;
+    }
+    await hand.liftAll();
+    await step(3);
+    const after = await read();
+    note(has && told.held && told.feet === 'hold' && told.leg && told.act === 'held' && told.title === say(lang, 'campaign.mole.hold') && told.moleHow === say(lang, 'campaign.mole.holdHow')
+      && walked < 0.02 && !!last.free && last.free.by === 'shot' && last.free.who === 'you' && last.free.after <= 2.5 && !after.held && after.feet === '', size,
+    `14 the Mole has the player: "${told.title}: ${told.moleHow}", the ring at the feet and the leg on the bar in the next frame; the stick pushed: ${walked.toFixed(3)} m walked; the other thumb draws the view down ${down} px to ${last.pitch.toFixed(2)} rad and auto-fire (${gun}) does the rest: freed by ${last.free ? `${last.free.by} of ${last.free.who} after ${last.free.after.toFixed(2)} s` : 'nobody'}`);
+  }
+  await leave();
+}
+
+/**
+ * Past the Gong-Beater (design 5.2; checks 15 and 16 of the head), in a run of its own. It is made by the tool twelve
+ * metres before the player and stands with its back to them; the companions are kept behind the player.
+ */
+async function pastTheGongBeater({ p, g, hand, size, frames, places, takeRoom }) {
+  const step = (n) => p.evaluate(([n, ms]) => { window.__pump.run(n, ms); }, [n, g.stepMs]);
+  const begun = await p.evaluate(() => {
+    const G = window.__game; const ctx = G.ctx; const S = ctx.config.campaign.specials;
+    window.__gong = { share: ctx.config.campaign.director.standers.share, within: S.gong.within, counts: ['mole', 'snuffer'].map((id) => S[id].count), fired: 0, alarms: 0 };
+    ctx.config.campaign.director.standers.share = 0; S.mole.count = 0; S.snuffer.count = 0;
+    S.gong.within = -1e9;                              // it comes when the tool makes it, not by its plan
+    if (!window.__gongHeard) {
+      window.__gongHeard = true;
+      ctx.events.on('weapon:fire', () => { window.__gong.fired += 1; });
+      ctx.events.on('campaign:special:gong', (e) => { if (e.phase === 'alarm') window.__gong.alarms += 1; });
+    }
+    ctx.events.emit('ui:start', { game: 'campaign', chapter: 'c1' });
+    G.debug.god = true; G.debug.noSpawn = true; G.debug.renderEvery = 1e9;
+    return ctx.survivors.length;
+  });
+  await frames(30);
+  const leave = async () => {
+    await hand.liftAll().catch(() => {});
+    await p.evaluate(() => {
+      const G = window.__game; const ctx = G.ctx; const S = ctx.config.campaign.specials; const was = window.__gong;
+      ctx.config.campaign.director.standers.share = was.share; S.gong.within = was.within; ['mole', 'snuffer'].forEach((id, i) => { S[id].count = was.counts[i]; });
+      G.debug.noSpawn = false; ctx.events.emit('ui:quit');
+    });
+    await frames(10);
+  };
+  if (begun < 2) { note(true, size, '15 and 16 a run of one: no Gong-Beater walks'); await leave(); return; }
+  await takeRoom();
+  /** It stands at (0, -97), the player `from` metres before it with the crosshair at `y` metres of it; `rung`: it has rung already. */
+  const stand = (y, { rung = false, from = 12, walker = false } = {}) => p.evaluate(({ y, rung, from, walker }) => {
+    const G = window.__game; const ctx = G.ctx; const C = G.campaign; const part = C.part('specials'); const P = ctx.player; const level = C.chapter.level;
+    if (C.snapshot().doors.steps.shutterA < level.doors.shutterA.steps) {
+      C.setDoor('shutterA', level.doors.shutterA.steps);
+      ctx.events.emit('campaign:door', { id: 'shutterA', kind: 'shutter', step: level.doors.shutterA.steps, open: true });
+    }
+    P.pos.set(0, 0, -97 + from); P.vel.set(0, 0, 0); P.yaw = 0;
+    P.pitch = Math.atan2(y - ctx.config.player.eyeHeight, from) || 0;
+    let z = part.alive('gong');
+    if (walker) {
+      if (z) ctx.zombies.remove(z);
+      // (Everybody else is off the street: nobody of the squad is to shoot it before the crosshair has passed.)
+      ctx.zombies.spawn('walker', 0, -97, { hpMul: 1000, speedMul: 0 }, { rise: false });
+      return null;
+    }
+    if (!z) z = part.make('gong', 0, -97);
+    if (!z) return null;
+    ctx.zombies.tools.place(z, 0, -97, 0);
+    const own = z.mind.own;
+    own.doing = rung ? 'call' : 'back'; own.t = -1e9; own.x = 0; own.z = -140; own.rings = [];
+    if (rung) ctx.zombies.tools.shy(z, false);
+    P.pitch = Math.atan2((y === 'head' ? z.headY : y) - ctx.config.player.eyeHeight, from);
+    return { head: z.headY };
+  }, { y, rung, from, walker });
+  const read = () => p.evaluate(() => {
+    const G = window.__game; const g = G.campaign.snapshot().specials.gong; const el = document.getElementById('cg-bell');
+    return { yaw: G.ctx.player.yaw, fire: G.ctx.input.state.fire, aimed: g.aimed, alive: g.alive, fired: window.__gong.fired, alarms: window.__gong.alarms, ring: !el || !el.classList.contains('is-on') ? null : el.classList.contains('is-head') ? 'head' : 'body', auto: G.ctx.settings.autoFire };
+  });
+  /** `n` passes of the crosshair over it with one thumb on the glass: in how many it rested on it, and what the ring said. */
+  const passes = async (n) => {
+    const at = await places();
+    const x = at.look.x; const y = at.look.y;
+    await hand.press(1, x, y);
+    let on = 0; let out = 0; let ring = 0; const said = new Set();
+    let hit = false; let dx = 0; let way = 1; let turns = 0;
+    for (let i = 0; i < 4000 && turns < n; i++) {
+      dx += way * 2;
+      await hand.move(1, x + dx, y);
+      await step(1);
+      const now = await read();
+      if (now.aimed) { hit = true; said.add(now.aimed); if (now.ring === now.aimed) ring += 1; else out += 1; }
+      // Past it by five degrees: that was a pass, and the thumb turns round.
+      if (Math.abs(now.yaw) > 0.09 && Math.sign(now.yaw) === -way) { turns += 1; if (hit) on += 1; hit = false; way = -way; }
+    }
+    await hand.lift(1);
+    return { on, turns, ring, out, said: [...said].join(' and ') };
+  };
+
+  await stand(1.1);
+  await step(10);
+  const before = await read();
+  // (The pull at the target draws the view up to its head: each height begins where it is put.)
+  const low = await passes(10);
+  await stand('head');
+  await step(4);
+  const high = await passes(10);
+  const quiet = await read();
+  // The thumb's own shot from four metres, with the crosshair on its head.
+  await stand('head', { from: 4 });
+  await step(4);
+  const f = (await places()).buttons.fire;
+  await hand.press(2, f.x, f.y);
+  await step(4);
+  await hand.lift(2);
+  await step(20);
+  const shot = await read();
+  note(before.auto === true && low.on === 10 && high.on === 10 && low.out + high.out <= 4 && quiet.fired === before.fired && quiet.alive && shot.fired > quiet.fired && !shot.alive && shot.alarms === 0, size,
+    `15 the view dragged across the Gong-Beater ${low.turns + high.turns} times with auto-fire on: the crosshair on it in ${low.on} of ${low.turns} passes at its brass (${low.said}) and ${high.on} of ${high.turns} at its head (${high.said}), the ring at the crosshair up in ${low.ring + high.ring} of those frames and not in ${low.out + high.out}; ${quiet.fired - before.fired} shots; the fire button pressed on its head: ${shot.fired - quiet.fired} shots, it is ${shot.alive ? 'alive' : 'dead'}, ${shot.alarms} alarms`);
+
+  await stand(1.1, { rung: true });
+  await step(4);
+  const rang = await read();
+  const loud = await passes(4);
+  const after = await read();
+  await stand(1.1, { walker: true });
+  await step(4);
+  const none = await read();
+  const others = await passes(4);
+  const last = await read();
+  note(loud.on === 4 && after.fired === rang.fired && last.fired > none.fired, size, `16 the same after it has rung: the crosshair on it in ${loud.on} of ${loud.turns} passes, ${after.fired - rang.fired} shots of auto-fire; over a walker in its place, ${others.turns} passes: ${last.fired - none.fired} shots`);
+  await leave();
+}
+
+/**
+ * The fuse box of a zone with lamps out (design 5.2 and 6.3; checks 17 and 18 of the head), in a run of its own.
+ * The Lamp-Snuffer is not made: its plan is given with two lamps out and nothing left for it to do.
+ */
+async function atTheFuseBox({ p, g, hand, lang, size, frames, places, takeRoom }) {
+  const step = (n) => p.evaluate(([n, ms]) => { window.__pump.run(n, ms); }, [n, g.stepMs]);
+  const begun = await p.evaluate(() => {
+    const G = window.__game; const ctx = G.ctx; const S = ctx.config.campaign.specials;
+    window.__fuse = { share: ctx.config.campaign.director.standers.share, counts: ['mole', 'gong'].map((id) => S[id].count) };
+    ctx.config.campaign.director.standers.share = 0; S.mole.count = 0; S.gong.count = 0;
+    ctx.events.emit('ui:start', { game: 'campaign', chapter: 'c1' });
+    G.debug.god = true; G.debug.noSpawn = true; G.debug.renderEvery = 1e9;
+    return ctx.survivors.length;
+  });
+  await frames(30);
+  const leave = async () => {
+    await hand.liftAll().catch(() => {});
+    await p.evaluate(() => {
+      const G = window.__game; const ctx = G.ctx; const S = ctx.config.campaign.specials;
+      ctx.config.campaign.director.standers.share = window.__fuse.share; ['mole', 'gong'].forEach((id, i) => { S[id].count = window.__fuse.counts[i]; });
+      G.debug.noSpawn = false; ctx.events.emit('ui:quit');
+    });
+    await frames(10);
+  };
+  if (begun < 2) { note(true, size, '17 and 18 a run of one: no lamp goes out'); await leave(); return; }
+  await takeRoom();
+  // Two lamps of the first road are out, and the player stands at its box and looks at it.
+  const toTheBox = (out) => p.evaluate((out) => {
+    const G = window.__game; const C = G.campaign; const P = G.ctx.player; const level = C.chapter.level;
+    if (C.snapshot().doors.steps.shutterA < level.doors.shutterA.steps) {
+      C.setDoor('shutterA', level.doors.shutterA.steps);
+      G.ctx.events.emit('campaign:door', { id: 'shutterA', kind: 'shutter', step: level.doors.shutterA.steps, open: true });
+    }
+    const f = level.fuses.find((x) => x.zone === 'road');
+    const lamps = level.lamps.map((l, i) => (l.zone === 'road' ? i : -1)).filter((i) => i >= 0);
+    G.ctx.zombieBrains.snuffer.enter({ zone: 'road', lamps, out: lamps.slice(0, out), done: true });
+    P.pos.set(f.stand.x, 0, f.stand.z); P.vel.set(0, 0, 0); P.yaw = Math.atan2(P.pos.x - f.x, P.pos.z - f.z); P.pitch = 0;
+  }, out);
+  const read = () => p.evaluate(() => {
+    const s = window.__game.campaign.snapshot(); const st = window.__game.ctx.input.state; const text = (id) => { const el = document.getElementById(id); return el ? el.textContent.replace(/\s+/g, ' ').trim() : null; };
+    return { use: st.use, fire: st.fire, yaw: window.__game.ctx.player.yaw, ring: s.use && s.use.id ? { kind: s.use.kind, by: s.use.by, progress: s.use.progress } : null, out: s.specials.snuffer.out.length, box: !!s.specials.snuffer.box, verb: text('cg-verb'), act: (document.getElementById('cg-act') || { dataset: {} }).dataset.show || '' };
+  });
+  for (const [n, by] of [[17, 'use'], [18, 'still']]) {
+    await toTheBox(2);
+    await step(8);
+    const before = await read();
+    const at = await places();
+    const u = at.buttons.use; const f = at.buttons.fire;
+    if (!u || !f) { note(false, size, `${n} at the fuse box with ${before.out} lamps out: USE is ${u ? 'shown' : 'not shown'}, fire ${f ? 'shown' : 'not shown'}`); continue; }
+    if (by === 'use') await hand.press(1, u.x, u.y);
+    else await hand.press(1, at.look.x - at.look.width * 0.2, at.look.y);
+    await hand.press(2, f.x, f.y);
+    let most = 0; let wrong = 0; let whole = -1; let turned = 0;
+    const N = Math.round(HZ * (R.fuseTime + R.still.delay)) + 20;
+    for (let i = 0; i < N && whole < 0; i++) {
+      const k = i % 40; const d = (k < 20 ? k : 40 - k) * 3;
+      if (by === 'use') await hand.move(2, f.x - d, f.y); else await hand.move(1, at.look.x - at.look.width * 0.2 + d, at.look.y);
+      await step(1);
+      const now = await read();
+      turned = Math.max(turned, Math.abs(now.yaw - before.yaw));
+      if (now.ring && now.ring.kind === 'fuse') { most = Math.max(most, now.ring.progress); if (now.ring.progress > 0.02 && now.ring.by !== by) wrong += 1; } else whole = (i + 1) / HZ;
+    }
+    await hand.liftAll();
+    await step(150);
+    const after = await read();
+    const named = before.verb === say(lang, 'campaign.use.fuse') && before.act === 'use' && !!before.ring && before.ring.kind === 'fuse';
+    note(named && before.out === 2 && most > 0.95 && wrong === 0 && whole > 0 && turned > 0.02 && after.out === 0 && !after.box && !after.ring, size,
+      `${n} at the fuse box with ${before.out} lamps out, ${by === 'use' ? 'USE held, the other thumb on fire and dragging the view' : 'standing still, one thumb dragging the view and one on fire'}: the prompt reads "${before.verb}", the ring by ${by === 'use' ? 'USE' : 'standing'} is full after ${whole.toFixed(2)} s with the view turned ${turned.toFixed(2)} rad on the way; ${after.out} lamps out 2.5 s later and the box offers ${after.ring ? after.ring.kind : 'nothing'}`);
+  }
+  await leave();
+}
+
 async function onePage(lang, sizes, checked, squad) {
   const g = await openCampaignPage({ root, page: 'touch', preset: 'low', ratio: 1, lang });
   const p = g.page;
@@ -636,7 +1019,12 @@ async function onePage(lang, sizes, checked, squad) {
       if (!both || !checked.some(([w, h]) => w === width && h === height)) {
         await p.evaluate(() => { window.__game.ctx.events.emit('ui:quit'); });
         await frames(10);
-        if (among) await amongFour({ p, g, hand, lang, size, frames, places, takeRoom });
+        if (among) {
+          await amongFour({ p, g, hand, lang, size, frames, places, takeRoom });
+          await underTheMole({ p, g, hand, lang, size, frames, places, takeRoom });
+          await pastTheGongBeater({ p, g, hand, size, frames, places, takeRoom });
+          await atTheFuseBox({ p, g, hand, lang, size, frames, places, takeRoom });
+        }
         continue;
       }
 
@@ -779,7 +1167,12 @@ async function onePage(lang, sizes, checked, squad) {
         note(before.made === 2 && before.style && after.made === 0 && !after.style && !st.use && !st.heal, size,
           `5 in the run the layer holds ${before.made} held buttons and their style (${before.style}); after it is left (mode ${st.mode}, game ${st.game}): ${after.made} buttons, style ${after.style}`);
       }
-      if (among) await amongFour({ p, g, hand, lang, size, frames, places, takeRoom });
+      if (among) {
+        await amongFour({ p, g, hand, lang, size, frames, places, takeRoom });
+        await underTheMole({ p, g, hand, lang, size, frames, places, takeRoom });
+        await pastTheGongBeater({ p, g, hand, size, frames, places, takeRoom });
+        await atTheFuseBox({ p, g, hand, lang, size, frames, places, takeRoom });
+      }
     }
     const said = g.errors();
     note(said.length === 0, `all sizes ${lang}`, `the page logged ${said.length} errors${said.length ? `: ${said[0].split('\n')[0].slice(0, 200)}` : ''}`);

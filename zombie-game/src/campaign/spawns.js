@@ -84,6 +84,21 @@ export function standerFacing(level, x, z, lit) {
 }
 
 /**
+ * A Stander whose lamp went out turns, asleep, to the nearest that burns, `most` radians at the most
+ * in this call. `stander` carries dirX and dirZ; they are written. Returns its yaw, and `there` once
+ * it looks along `to`.
+ */
+export function turnStander(stander, to, most) {
+  const yaw = Math.atan2(-stander.dirX, -stander.dirZ);
+  const left = Math.atan2(Math.sin(to - yaw), Math.cos(to - yaw));
+  const there = Math.abs(left) <= most;
+  const now = there ? to : yaw + Math.sign(left) * most;
+  stander.dirX = -Math.sin(now);
+  stander.dirZ = -Math.cos(now);
+  return { yaw: now, there };
+}
+
+/**
  * Whether a Stander notices a survivor: one within `near` metres anywhere around it, or within
  * `view` metres inside its field of view. Returns 'near', 'view' or null.
  *
@@ -289,7 +304,9 @@ export function createEyeSight(level) {
  * @param {{route: object, bySurvivor: object[]}} fields  the path fields (see the top of this file)
  * @param {object} cfg     CONFIG.campaign.director
  * @param {() => number} rng  the run's random stream
- * @param {{sight?: Function}} [options]  sight(ax, az, bx, bz): true when the two places see each
+ * @param {{sight?: Function, dark?: Function}} [options]  dark(x, z): true where so many lamps are out
+ *   that a hidden place may be used from cfg.spawn.darkBandMin metres on instead of band[0] (never
+ *   one that is seen); left out, it is dark nowhere. sight(ax, az, bx, bz): true when the two places see each
  *   other. Default: the path grid's line of sight or the line at eye height, whichever sees, both
  *   with the doors as they stand. For the grid's test alone, as design 3.4 words it, pass
  *   (ax, az, bx, bz) => fields.bySurvivor[0].hasLineOfSight(ax, az, bx, bz)
@@ -326,6 +343,7 @@ export function createSpawns(level, fields, cfg, rng, options = {}) {
   // The grid of the first survivor is the grid of all of them: the doors as they stand now.
   const grid = () => fields.bySurvivor[0];
   const eye = createEyeSight(level);
+  const dark = options.dark || null;
   const sees = options.sight || ((ax, az, bx, bz) => grid().hasLineOfSight(ax, az, bx, bz) || eye(ax, az, bx, bz));
 
   function nearest(x, z, survivors) {
@@ -394,7 +412,8 @@ export function createSpawns(level, fields, cfg, rng, options = {}) {
       const left = fields.route.distanceTo(x, z);
       if (side === 'behind' ? !(left > e.rear) : !(left < e.lead)) continue;
       const d = nearest(x, z, survivors);
-      if (!(d >= band[0] && d <= band[1])) continue;
+      const from = d < band[0] && dark && dark(x, z) ? Math.min(band[0], P.darkBandMin) : band[0];
+      if (!(d >= from && d <= band[1])) continue;
       if (seen(x, z, survivors) || taken(x, z)) continue;
       return { x, z };
     }

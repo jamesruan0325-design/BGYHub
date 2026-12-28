@@ -3,7 +3,7 @@
 // Layout of this file
 //   1. shared geometry + materials   seven InstancedMeshes draw every zombie, corpse, chunk and glob
 //   2. skeleton maths                3x4 affine matrices in one flat scratch array
-//   3. rigs                          per-type proportions, body parts and palettes
+//   3. rigs                          per-type proportions, body parts and palettes; 3b: the three of the journey
 //   4. poses                         procedural animation (locomotion, actions, flinch, rise, death)
 //   5. createZombies(ctx)            pools, AI, combat, rendering
 //
@@ -16,6 +16,7 @@ import {
 } from './mathutil.js';
 import { MUZZLE_REFLASH } from './effects.js';
 import { summonCount } from './waves.js';
+import { isUnder } from './minds.js';
 
 const HALF_PI = Math.PI / 2;
 
@@ -102,6 +103,7 @@ const BOSS_SPECIAL_GAP = 1.4;     // breathing room between two boss abilities, 
 const SLAM_COVER_HEIGHT = 1.8;    // only cover the player cannot see over stops the slam's shockwave
 const SLAM_COVER_SPREAD = 0.35;   // m to either side that must be covered too: a post or a trunk is no shelter
 const MOUND_LINGER = 1.6;
+const KNEES = 0.35;               // m below the ground from which a creature with a brain stands in nobody's way, and nothing in its
 
 // =============================================================================================
 // 1. Geometry + materials
@@ -889,7 +891,260 @@ const BOSS = defineRig({
   },
 });
 
-const RIGS = { walker: WALKER, runner: RUNNER, spitter: SPITTER, exploder: EXPLODER, brute: BRUTE, boss: BOSS };
+// =============================================================================================
+// 3b. The figures of the journey's own three (src/campaign/special/), whom the wave game never makes.
+//
+// Each has motions of its own, `acts`: a name for a brain to play it by (tools.act() in
+// src/minds.js) and the number its wind() and strike() are asked with. A figure with `acts` asks
+// for no room in the buffers (createZombies: `caps`): each has fewer pieces of every kind than the
+// richest of the horde's.
+// =============================================================================================
+
+// ---- the Mole 地鼠 ---------------------------------------------------------------------------
+// It never climbs all the way out: what is seen of it is a broad earthy back, a low blunt head and
+// two arms much too long for it, elbows above the head and shovel hands planted on the ground.
+const ACT_REACH = 10;       // comes up with nothing in its hands: both arms thrown up
+const ACT_HOLD = 11;        // both hands shut round a pair of legs, held for as long as it is let
+const ACT_STUN = 12;        // knocked silly: the head hangs and rolls, the arms lie spread
+const MOLE = defineRig({
+  type: 'mole',
+  acts: { reach: ACT_REACH, hold: ACT_HOLD, stun: ACT_STUN },
+  dims: {
+    thigh: 0.4, shin: 0.4, foot: 0.055, hipHalf: 0.12, waist: 0.13, chest: 0.46, neck: 0.1, headFwd: 0.13,
+    shoulderHalf: 0.33, shoulderY: 0.4, upperArm: 0.5, foreArm: 0.56, top: 1.8, thick: 0.2,
+  },
+  head: { scale: 1.12, wide: 1.25, jaw: 1.35, eye: 0.034 },
+  palette: {
+    skin: [0x8f7a66, 0x86725e, 0x98826e], cloth: [0x77604a, 0x6f5c48], pants: [0x5f5348],
+    blood: [0x5b4a39],                       // what is on it is earth: the wet, dark kind
+    eye: [0xe8f0ff], glow: [0xe8f0ff],
+  },
+  turn: 7, accel: 14, attackMove: 0, flinch: 0.7, legAmp: 0.4,
+  build(add, pair, d, head) {
+    add(G_TORSO, B_PELVIS, C_PANTS, 0, -0.1, 0, 0.44, 0.28, 0.34, 0, 0, 0, F_GIB);
+    add(G_TORSO, B_CHEST, C_SKIN, 0, -0.05, 0, 0.7, 0.56, 0.42, 0, 0, 0, F_GIB);
+    // The earth it carries up with it: a saddle over the back, clods on the shoulders, more down the front.
+    add(G_BLOB, B_CHEST, C_CLOTH, 0, 0.36, 0.13, 0.78, 0.42, 0.5, 0.2, 0.3, 0, F_GIB);
+    pair(G_BLOB, B_CHEST, C_CLOTH, -0.31, 0.5, 0.03, 0.3, 0.19, 0.3, 0, 0.7, 0.2);
+    add(G_BOX, B_CHEST, C_BLOOD, -0.12, 0.6, 0.12, 0.19, 0.13, 0.17, 0.3, 0.5, 0.2);
+    add(G_BOX, B_CHEST, C_BLOOD, 0.2, 0.57, 0.17, 0.15, 0.12, 0.15, -0.2, 0.9, 0.3);
+    add(G_BOX, B_CHEST, C_CLOTH, 0.1, 0.16, -0.2, 0.24, 0.16, 0.06, 0.1, 0, 0.3);
+    add(G_BOX, B_CHEST, C_BLOOD, -0.14, 0.06, -0.2, 0.2, 0.14, 0.06, 0.1, 0, -0.4);
+    add(G_LIMB, B_CHEST, C_SKIN2, 0, d.chest + 0.05, -0.05, 0.22, 0.17, 0.22, 0.5, 0, 0);
+    addHead(add, pair, d, head);
+    add(G_BLOB, B_HEAD, C_CLOTH, 0, d.neck + 0.1, -d.headFwd + 0.05, 0.27, 0.12, 0.26, 0.2, 0.4, 0, F_HEAD);     // a cap of earth
+    addLimbs(add, pair, d, {
+      sleeve: C_SKIN, upperArm: 0.155, forearm: 0.135, hand: [0.21, 0.2, 0.07],
+      thigh: 0.17, shin: 0.13, shinL: C_PANTS, shinR: C_PANTS, footSlot: C_DARK, foot: [0.12, 0.07, 0.24],
+    });
+    pair(G_BLOB, B_FORE_L, C_BLOOD, 0, -d.foreArm + 0.12, 0, 0.18, 0.24, 0.18, 0, 0.5, 0);                    // earth to the wrists
+    // Three claws a hand, broad and blunt: a spade of bone.
+    for (let i = -1; i <= 1; i++) {
+      pair(G_SPIKE, B_FORE_L, C_ACCENT, i * 0.07, -d.foreArm - 0.16, -0.03, 0.065, 0.2, 0.05, Math.PI - 0.4, 0, -i * 0.22);
+    }
+  },
+  loco(z, P) {
+    const m = z.move; const t = z.animT;
+    // The legs never show. The arms walk it: one is planted while the other reaches over.
+    P[P_LEG_L_OUT] = 0.08; P[P_LEG_R_OUT] = 0.08;
+    P[P_KNEE_L] = 0.15; P[P_KNEE_R] = 0.15;
+    const s = Math.sin(t * (2 + 9 * m));
+    P[P_LEAN] = 0.42 + 0.03 * Math.sin(t * 1.3);
+    P[P_SWAY] = 0.08 * s * (0.4 + m);
+    P[P_NOD] = -0.34 + 0.05 * Math.sin(t * 1.1);
+    P[P_LOOK] = 0.5 * jerk(t * 1.3 + z.seedA * 7);              // it smells its way: the snout turns in jerks
+    P[P_TILT] = 0.22 * jerk(t * 1.3 + 30 + z.seedB * 7);
+    P[P_JAW] = 0.3 + 0.12 * Math.sin(t * 2.4);
+    P[P_ARM_L] = 2.05 + 0.2 * s; P[P_ARM_R] = 2.05 - 0.2 * s;
+    P[P_ARM_L_OUT] = 0.62; P[P_ARM_R_OUT] = 0.62;
+    P[P_ELBOW_L] = -1.42 - 0.1 * s; P[P_ELBOW_R] = -1.42 + 0.1 * s;
+  },
+  wind(z, P, act) {
+    const t = z.animT;
+    if (act === ACT_HOLD) {            // the back bent low, both arms straight out before it and shut, the head pulled in between
+      const pull = 0.06 * Math.sin(t * 7);
+      setArms(P, 1.74 + pull, -0.2, 0.1);
+      P[P_LEAN] = 0.62 + pull; P[P_NOD] = -0.62; P[P_JAW] = 0.95 + 0.15 * Math.sin(t * 9); P[P_LOOK] = 0; P[P_SWAY] = 0.1 * Math.sin(t * 5);
+    } else if (act === ACT_STUN) {
+      setArms(P, 0.5, 1.15, 0.3);
+      P[P_LEAN] = 0.75; P[P_NOD] = 0.5; P[P_TILT] = 0.45 * Math.sin(t * 3); P[P_SWAY] = 0.14 * Math.sin(t * 3 + 1); P[P_JAW] = 0.8; P[P_LOOK] = 0;
+    } else {                           // both hands thrown up and shut on nothing
+      setArms(P, 2.75, 0.18, 0.35 + 0.2 * Math.sin(t * 13));
+      P[P_LEAN] = 0.05; P[P_NOD] = -0.75; P[P_JAW] = 1.1; P[P_LOOK] = 0;
+    }
+  },
+  strike(z, P) {
+    setArms(P, 1.3, -0.25, 0.2);
+    P[P_LEAN] = 0.7; P[P_NOD] = -0.4; P[P_JAW] = 0.7;
+  },
+});
+
+// ---- the Gong-Beater 敲锣人 -------------------------------------------------------------------
+// The night watch of a county town, still on its round: a wide straw hat, a padded coat down to the
+// shins on a body that has grown too thin for it, a brass gong before it on the left arm, a padded
+// stick in the right hand, and a lantern on a crooked pole over the shoulder. The lantern is a glow
+// (the unlit piece the eyes are made of) and grows with distance as they do, so that it is what is
+// made out of it first.
+const ACT_STROKE = 10;      // the stick comes round and meets the gong
+const ACT_ALARM = 11;       // the same in haste, bent over the gong: one call a stroke
+const ACT_BRASS = 12;       // a round has rung the gong: it starts back behind it
+const ACT_LOOK = 13;        // it has stopped and holds the lantern's side forward: who is there?
+const GONG = defineRig({
+  type: 'gong',
+  acts: { stroke: ACT_STROKE, alarm: ACT_ALARM, brass: ACT_BRASS, look: ACT_LOOK },
+  dims: {
+    thigh: 0.45, shin: 0.44, foot: 0.06, hipHalf: 0.09, waist: 0.12, chest: 0.45, neck: 0.18, headFwd: 0.035,
+    shoulderHalf: 0.2, shoulderY: 0.37, upperArm: 0.29, foreArm: 0.27, top: 1.86, thick: 0.17,
+  },
+  head: { scale: 1, wide: 0.88, jaw: 1.05, eye: 0.03 },
+  palette: {
+    skin: [0xb7ae92, 0xada58c], cloth: [0x59647a, 0x4f5f74], pants: [0x4d5668],
+    accent: [0xe0a93e],                      // brass
+    blood: [0xc9ad76],                       // straw
+    eye: [0xffd9a0], glow: [0xffb450],
+  },
+  turn: 2.6, accel: 4, attackMove: 0, flinch: 0.8, legAmp: 0.36,
+  build(add, pair, d, head) {
+    // The coat: quilted in two rolls over the chest, a belt, and a skirt that hangs from the hips.
+    add(G_TORSO, B_PELVIS, C_CLOTH, 0, 0.12, 0, 0.6, 0.74, 0.5, Math.PI, 0, 0, F_GIB);
+    add(G_TORSO, B_CHEST, C_CLOTH, 0, -0.06, 0, 0.5, 0.32, 0.36, 0, 0, 0, F_GIB);
+    add(G_TORSO, B_CHEST, C_CLOTH, 0, 0.16, 0, 0.54, 0.34, 0.38, 0, 0, 0, F_GIB);
+    add(G_BOX, B_CHEST, C_DARK, 0, -0.05, 0, 0.42, 0.05, 0.32);
+    add(G_BLOB, B_CHEST, C_CLOTH, 0, 0.45, 0.02, 0.36, 0.17, 0.34);                         // the collar turned up
+    addHead(add, pair, d, head);
+    add(G_SPIKE, B_HEAD, C_BLOOD, 0, d.neck + 0.06, -d.headFwd, 0.74, 0.3, 0.74, 0, 0.3, 0, F_HEAD | F_GIB);       // the straw hat
+    addLimbs(add, pair, d, {
+      sleeve: C_CLOTH, upperArm: 0.15, forearm: 0.075, hand: [0.08, 0.12, 0.05],
+      thigh: 0.14, shin: 0.1, shinL: C_PANTS, shinR: C_PANTS, footSlot: C_DARK, foot: [0.1, 0.07, 0.23],
+    });
+    pair(G_LIMB, B_FORE_L, C_CLOTH, 0, 0.03, 0, 0.145, 0.2, 0.145);                          // sleeves
+    // The gong hangs from the left hand, its face to whoever stands before it (the forearm is held level:
+    // its own -Y points ahead and its +Z down).
+    add(G_LIMB, B_FORE_L, C_ACCENT, 0, -d.foreArm - 0.03, 0.27, 0.5, 0.05, 0.5, 0, 0.3, 0);
+    add(G_LIMB, B_FORE_L, C_ACCENT, 0, -d.foreArm - 0.065, 0.27, 0.19, 0.05, 0.19, 0, 0.3, 0);
+    add(G_BOX, B_FORE_L, C_DARK, 0, -d.foreArm - 0.05, 0.03, 0.03, 0.02, 0.12);                // its cord
+    // The stick in the right hand, its head bound in cloth.
+    add(G_LIMB, B_FORE_R, C_DARK, 0, -d.foreArm - 0.02, -0.03, 0.034, 0.44, 0.034, 0.7, 0, 0);
+    add(G_BLOB, B_FORE_R, C_BLOOD, 0, -d.foreArm - 0.33, -0.3, 0.11, 0.13, 0.11, 0.7, 0, 0);
+    // The pole: up from the belt behind, and out over the left shoulder; the lantern hangs from its end.
+    add(G_LIMB, B_CHEST, C_DARK, -0.31, 1.02, 0.02, 0.034, 1.04, 0.034, -0.17, 0, -0.12);
+    add(G_LIMB, B_CHEST, C_DARK, -0.36, 1.02, -0.36, 0.028, 0.42, 0.028, -1.45, 0, 0);
+    add(G_GLOW, B_CHEST, C_GLOW, -0.36, 0.8, -0.34, 0.27, 0.34, 0.27, 0, 0, 0, F_EYE);
+    add(G_BOX, B_CHEST, C_DARK, -0.36, 0.98, -0.34, 0.15, 0.035, 0.15);
+    add(G_BOX, B_CHEST, C_DARK, -0.36, 0.62, -0.34, 0.13, 0.03, 0.13);
+  },
+  loco(z, P) {
+    const m = z.move; const t = z.animT; const ph = z.phase;
+    const s = Math.sin(ph);
+    swingLegs(P, ph, 0.36 * m, 0.1, 0.42 * m, 1);
+    P[P_LEG_L_OUT] = 0.03; P[P_LEG_R_OUT] = 0.03;
+    P[P_HIP_ROLL] = 0.03 * m * s;
+    P[P_LEAN] = 0.14 + 0.02 * Math.sin(2 * ph);
+    P[P_SWAY] = 0.1 * m * s + 0.025 * Math.sin(t * 0.9);         // which swings the lantern
+    P[P_TWIST] = 0.08 * m * s;
+    P[P_NOD] = 0.12;
+    P[P_LOOK] = 0.35 * Math.sin(t * 0.55 + z.seedA * 3);        // left, right: the watch looks about
+    P[P_TILT] = 0.08 * z.seedB;
+    P[P_JAW] = 0.2;
+    P[P_ARM_L] = 0.42; P[P_ARM_L_OUT] = 0.1; P[P_ELBOW_L] = 1.15;
+    P[P_ARM_R] = 0.1 - 0.18 * m * s; P[P_ARM_R_OUT] = 0.22; P[P_ELBOW_R] = 0.75;
+  },
+  wind(z, P, act) {
+    if (act === ACT_LOOK) {            // rises to its height and leans the lantern out
+      P[P_LEAN] = -0.05; P[P_TWIST] = -0.35; P[P_NOD] = -0.12; P[P_LOOK] = 0.35; P[P_JAW] = 0.45;
+      P[P_ARM_R] = 0.5; P[P_ARM_R_OUT] = 0.5; P[P_ELBOW_R] = 1.5;
+    } else if (act === ACT_BRASS) {
+      P[P_LEAN] = -0.22; P[P_NOD] = -0.1; P[P_JAW] = 0.7; P[P_ARM_L] = 0.7; P[P_ELBOW_L] = 0.75;
+      P[P_ARM_R_OUT] = 0.8; P[P_ELBOW_R] = 0.9; P[P_KNEE_L] = 0.3; P[P_KNEE_R] = 0.3;
+    } else {                           // the stick drawn back, high for the alarm
+      const high = act === ACT_ALARM;
+      P[P_ARM_R] = high ? 1.5 : 0.25; P[P_ARM_R_OUT] = high ? 0.95 : 0.85; P[P_ELBOW_R] = high ? 1.3 : 1.05;
+      P[P_TWIST] = -0.4; P[P_LEAN] = high ? 0.02 : 0.1; P[P_JAW] = high ? 0.95 : 0.25;
+      P[P_ARM_L] = high ? 0.62 : 0.42; P[P_ELBOW_L] = high ? 0.95 : 1.15;
+    }
+  },
+  strike(z, P, act) {                  // across the body and onto the brass
+    const high = act === ACT_ALARM;
+    P[P_ARM_R] = 0.72; P[P_ARM_R_OUT] = -0.42; P[P_ELBOW_R] = 0.95;
+    P[P_ARM_L] = high ? 0.62 : 0.42; P[P_ELBOW_L] = high ? 0.95 : 1.15;
+    P[P_TWIST] = 0.32; P[P_LEAN] = high ? 0.4 : 0.2; P[P_JAW] = high ? 0.95 : 0.25;
+  },
+});
+
+// ---- the Lamp-Snuffer 灭灯人 -------------------------------------------------------------------
+// Narrow and long, sooted from head to foot, a peaked hood drawn over the face: and one arm that has
+// grown into a pole with a hook at the end, carried upright, a body's half again above its head.
+// Nothing about it gives light but two small cold eyes and a spark as cold in the crook of the hook: the
+// spark is a glow that grows with distance as the eyes do, so that somebody is seen to run where the
+// lamps are out already.
+const ACT_HOOK = 10;        // the hook is swung up and brought down on the lamp
+const SNUFFER = defineRig({
+  type: 'snuffer',
+  acts: { hook: ACT_HOOK },
+  dims: {
+    thigh: 0.5, shin: 0.49, foot: 0.055, hipHalf: 0.07, waist: 0.12, chest: 0.42, neck: 0.16, headFwd: 0.05,
+    shoulderHalf: 0.155, shoulderY: 0.36, upperArm: 0.34, foreArm: 0.34, top: 1.86, thick: 0.09,
+  },
+  head: { scale: 0.94, wide: 0.8, jaw: 1, eye: 0.04 },
+  palette: {
+    skin: [0x8b9199, 0x838a94], cloth: [0x60656f, 0x5a606b], pants: [0x535862],      // ash: made out against a dark street and a lit wall
+    accent: [0x9aa0a6],                      // iron
+    eye: [0x86c8ff], glow: [0x86c8ff],
+  },
+  turn: 7.5, accel: 11, attackMove: 0, flinch: 1.1, legAmp: 0.9,
+  build(add, pair, d, head) {
+    add(G_TORSO, B_PELVIS, C_PANTS, 0, -0.09, 0, 0.23, 0.24, 0.17, 0, 0, 0, F_GIB);
+    add(G_TORSO, B_CHEST, C_CLOTH, 0, -0.04, 0, 0.3, 0.5, 0.18, 0, 0, 0, F_GIB);
+    add(G_BOX, B_CHEST, C_CLOTH, -0.06, -0.12, 0.08, 0.12, 0.34, 0.03, -0.25, 0, 0.1);        // tatters that trail
+    add(G_BOX, B_CHEST, C_CLOTH, 0.07, -0.1, 0.09, 0.1, 0.26, 0.03, -0.35, 0, -0.14);
+    add(G_LIMB, B_CHEST, C_SKIN2, 0, d.chest + 0.07, 0, 0.08, 0.16, 0.08);
+    addHead(add, pair, d, head);
+    add(G_SPIKE, B_HEAD, C_CLOTH, 0, d.neck - 0.02, -d.headFwd + 0.05, 0.27, 0.42, 0.3, 0.35, 0, 0, F_HEAD | F_GIB);   // the hood, its peak drawn back
+    addLimbs(add, pair, d, {
+      sleeve: C_CLOTH, upperArm: 0.075, forearm: 0.062, hand: [0.06, 0.12, 0.04],
+      thigh: 0.105, shin: 0.08, shinL: C_PANTS, shinR: C_PANTS, footSlot: C_DARK, foot: [0.075, 0.055, 0.22],
+    });
+    // The right arm runs on: a shaft as long again, a crook at its end and the point turned back. The
+    // crook stands half across the body, so that it is a hook from the front and from the side.
+    add(G_LIMB, B_FORE_R, C_SKIN2, 0, -d.foreArm + 0.04, 0, 0.068, 0.92, 0.068, 0, 0, 0, F_GIB);
+    add(G_LIMB, B_FORE_R, C_ACCENT, 0.01, -d.foreArm - 0.82, 0.01, 0.075, 0.4, 0.075, 0.95, 0.8, 0);
+    add(G_SPIKE, B_FORE_R, C_ACCENT, -0.21, -d.foreArm - 1.03, -0.2, 0.11, 0.52, 0.09, -0.5, 0.8, 0);
+    add(G_BLOB, B_FORE_R, C_DARK, 0, -d.foreArm - 0.1, 0, 0.11, 0.2, 0.11);
+    add(G_GLOW, B_FORE_R, C_GLOW, -0.13, -d.foreArm - 0.98, -0.12, 0.17, 0.17, 0.17, 0, 0, 0, F_EYE);
+  },
+  loco(z, P) {
+    const m = z.move; const t = z.animT; const ph = z.phase;
+    const s = Math.sin(ph);
+    const idle = 1 - m;
+    swingLegs(P, ph, 0.9 * m, 0.2 + 0.25 * idle, 1.15 * m, 1);
+    P[P_LEG_L_OUT] = 0.02; P[P_LEG_R_OUT] = 0.02;
+    P[P_HIP_YAW] = 0.1 * m * s;
+    P[P_LEAN] = 0.3 + 0.14 * m;
+    P[P_TWIST] = -0.12 * m * s;
+    P[P_NOD] = -0.16 - 0.1 * m;
+    P[P_LOOK] = 0.3 * jerk(t * 2.6 + z.seedA * 9);
+    P[P_TILT] = 0.2 * jerk(t * 2.6 + 40 + z.seedB * 9);
+    P[P_JAW] = 0.12;
+    P[P_ARM_L] = 0.25 - 0.9 * m * s; P[P_ARM_L_OUT] = 0.12; P[P_ELBOW_L] = 0.7 + 0.5 * m;
+    // The hook is carried upright: the upper arm along the body, the pole up past the shoulder.
+    P[P_ARM_R] = 0.2 + 0.1 * m * s; P[P_ARM_R_OUT] = 0.28; P[P_ELBOW_R] = 2.95 - 0.06 * m * s;
+  },
+  wind(z, P) {             // on its toes, the pole laid far back
+    P[P_ARM_R] = 2.6; P[P_ARM_R_OUT] = 0.15; P[P_ELBOW_R] = 1.35 + 0.08 * Math.sin(z.animT * 11);
+    P[P_ARM_L] = 1.9; P[P_ELBOW_L] = 0.3;
+    P[P_LEAN] = -0.2; P[P_NOD] = -0.6; P[P_KNEE_L] = 0.05; P[P_KNEE_R] = 0.05; P[P_JAW] = 0.4;
+  },
+  strike(z, P) {           // and brought over and down
+    P[P_ARM_R] = 2.35; P[P_ARM_R_OUT] = 0.05; P[P_ELBOW_R] = 0.05;
+    P[P_ARM_L] = 0.5; P[P_ELBOW_L] = 0.9;
+    P[P_LEAN] = 0.35; P[P_NOD] = -0.35; P[P_JAW] = 0.2;
+  },
+});
+
+const RIGS = {
+  walker: WALKER, runner: RUNNER, spitter: SPITTER, exploder: EXPLODER, brute: BRUTE, boss: BOSS,
+  mole: MOLE, gong: GONG, snuffer: SNUFFER,
+};
 
 // Palettes: hex lists → linear RGB triples, indexed by slot.
 for (const type in RIGS) {
@@ -900,8 +1155,8 @@ for (const type in RIGS) {
   table[C_SKIN2] = null;                    // derived from the chosen skin tone
   table[C_CLOTH] = src.cloth.map(linear);
   table[C_PANTS] = src.pants.map(linear);
-  table[C_ACCENT] = [BONE];
-  table[C_BLOOD] = [GORE];
+  table[C_ACCENT] = src.accent ? src.accent.map(linear) : [BONE];
+  table[C_BLOOD] = src.blood ? src.blood.map(linear) : [GORE];
   table[C_DARK] = [DARK];
   table[C_EYE] = src.eye.map(linear);
   table[C_GLOW] = src.glow.map(linear);
@@ -911,13 +1166,13 @@ for (const type in RIGS) {
 }
 
 /** Fill a zombie's private palette: random outfit plus a slight brightness / warmth shift. */
-function paint(rig, col) {
-  const bright = 0.9 + Math.random() * 0.2;
-  const warm = (Math.random() - 0.5) * 0.1;
+function paint(rig, col, random) {
+  const bright = 0.9 + random() * 0.2;
+  const warm = (random() - 0.5) * 0.1;
   for (let s = 0; s < SLOT_COUNT; s++) {
     const options = rig.colours[s];
     if (!options) continue;
-    const c = options[(Math.random() * options.length) | 0];
+    const c = options[(random() * options.length) | 0];
     const lit = s < C_EYE;
     col[s * 3] = c[0] * (lit ? bright * (1 + warm) : 1);
     col[s * 3 + 1] = c[1] * (lit ? bright : 1);
@@ -1068,8 +1323,10 @@ function computePose(z, tuning) {
   }
 
   applyFlinch(z);
-  if (z.state === 'rising') applyRise(z, tuning.riseTime);
+  if (z.state === 'rising' && !z.mind) applyRise(z, tuning.riseTime);
   else if (z.state === 'dead' && z.fuse <= 0) applyDeath(z, tuning.corpseTime);
+  // One that stands in the ground (src/minds.js): as deep as it does. Dead, it comes to lie on it.
+  if (z.mind && z.mind.depth > 0) P[P_Y] -= z.mind.depth * (z.state === 'dead' ? 1 - smoothstep(0, FALL_TIME, z.deathT) : 1);
 }
 
 /** Build the bone matrices for POSE and record where the head centre ended up. */
@@ -1136,7 +1393,7 @@ const SUB_ROAR = 6;
 
 // Keep the record under 128 fields. Measured in Chromium: with 128 or more, every fractional
 // number written to a record was boxed on the heap, and the zombie frame made four times the
-// garbage (26 KB a frame with 46 zombies against 6.6 KB); Node's V8 does the same. It has 121:
+// garbage (26 KB a frame with 46 zombies against 6.6 KB); Node's V8 does the same. It has 123:
 // what is worked out and used within one pass (separate()'s scratch) lives in typed arrays by
 // index instead, and test/zombies.test.js fails when the record reaches 128.
 function makeRecord() {
@@ -1168,6 +1425,8 @@ function makeRecord() {
     // Whom it hunts: an index into ctx.survivors (see choosePrey()). 0 wherever one survivor walks
     // alone, the wave game first of all; -1 while it hunts nobody yet (dormant beside a squad).
     prey: 0,
+    // What a game mode's own creature thinks with, null for every type of the horde (src/minds.js).
+    mind: null,
     // hit testing
     headX: 0, headY: 0, headZ: 0, bodyTop: 0, boundR: 1,
   };
@@ -1239,7 +1498,9 @@ export function createZombies(ctx) {
   for (let g = 0; g < GEOM_COUNT; g++) {
     let perBody = 0;
     for (const type in RIGS) {
-      if (type !== 'boss' && RIGS[type].perGeom[g] > perBody) perBody = RIGS[type].perGeom[g];
+      // The figures of a game mode's own creatures ask for no room of their own: a chapter holds 24
+      // infected, and a frame's room is for 108 of the richest of the horde's.
+      if (type !== 'boss' && !RIGS[type].acts && RIGS[type].perGeom[g] > perBody) perBody = RIGS[type].perGeom[g];
     }
     caps[g] = perBody * BODY_CAP + BOSS.perGeom[g] * 3 + extras[g];
     const mesh = new THREE.InstancedMesh(geometries[g], g === G_GLOW ? glowMaterial : bodyMaterial, caps[g]);
@@ -1297,7 +1558,7 @@ export function createZombies(ctx) {
   let activeGlobs = 0;
 
   const mounds = [];
-  for (let i = 0; i < MOUND_CAP; i++) mounds.push({ active: false, x: 0, z: 0, r: 0.4, t: 0, life: 1, seed: 0 });
+  for (let i = 0; i < MOUND_CAP; i++) mounds.push({ active: false, x: 0, z: 0, r: 0.4, t: 0, life: 1, seed: 0, clods: 4 });
   let moundCursor = 0;
   let activeMounds = 0;
 
@@ -1385,6 +1646,8 @@ export function createZombies(ctx) {
     getHeadPosition,
     damage,
     damageRadius,
+    /** What a brain is given to move its creature with (src/minds.js); null until one was made. */
+    get tools() { return tools; },
   };
 
   // ===========================================================================================
@@ -1464,6 +1727,7 @@ export function createZombies(ctx) {
     z.alive = false;
     z.state = 'dead';
     z.fuse = 0;
+    z.mind = null;
     freeRecords.push(z);
   }
 
@@ -1509,12 +1773,18 @@ export function createZombies(ctx) {
   }
 
   function addMound(x, z, radius, life) {
+    const m = nextMound(x, z, radius, life);
+    m.seed = Math.random() * TAU;
+    m.clods = 4;
+  }
+
+  function nextMound(x, z, radius, life) {
     const m = mounds[moundCursor];
     moundCursor = (moundCursor + 1) % MOUND_CAP;
     if (!m.active) activeMounds += 1;
     m.active = true;
     m.x = x; m.z = z; m.r = radius; m.t = 0; m.life = life;
-    m.seed = Math.random() * TAU;
+    return m;
   }
 
   /** What a zombie that starts afresh where it stands lets go of: its motion, its action, its place in the crowd, the watchdog's count. */
@@ -1558,21 +1828,30 @@ export function createZombies(ctx) {
   }
 
   /**
-   * @param {string} type  a key of CONFIG.zombies
+   * @param {string} type  a key of CONFIG.zombies, or of CONFIG.campaign.zombies for a creature with
+   *   a brain, of which nobody is made unless that brain is registered (src/minds.js)
    * @param {number} x
    * @param {number} zPos
    * @param {object} [mods]  the wave's multipliers (hpMul, speedMul, damageMul, bossHpMul, bossCompany)
-   * @param {{rise?: boolean, dormant?: boolean}} [opts]  rise false: it stands there at once, with
-   *   no climb out of the ground and no mound. dormant true: it is alive and can be hit, but does
-   *   not hunt, turn or groan until wake() is called for it or something hurts it.
+   * @param {{rise?: boolean, dormant?: boolean, rng?: () => number}} [opts]  rise false: it stands
+   *   there at once, with no climb out of the ground and no mound. dormant true: it is alive and can
+   *   be hit, but does not hunt, turn or groan until wake() is called for it or something hurts it.
+   *   rng: the random stream of a creature with a brain. One of those always stands at once, and
+   *   'zombie:spawn' is not said of it: no earth flies and no digging is heard where it begins.
    * @returns the record, or null when there is no room for one more
    */
   function spawn(type, x, zPos, mods, opts) {
-    const def = cfg.zombies[type];
+    const def = cfg.zombies[type] || ownDef(type);
     const rig = RIGS[type];
     if (!def || !rig || list.length >= ALIVE_CAP) return null;
     const z = takeRecord();
     if (!z) return null;
+    // Whatever is left to chance about a creature with a brain comes from its own stream.
+    const minded = !!def.brain;
+    const own = minded ? (opts && opts.rng) || (() => 0.5) : null;
+    const draw = own || rng;
+    const random = own || Math.random;
+    z.mind = minded ? makeMind(def, own) : null;
 
     const hpMul = mods && mods.hpMul > 0 ? mods.hpMul : 1;
     const speedMul = mods && mods.speedMul > 0 ? mods.speedMul : 1;
@@ -1590,8 +1869,8 @@ export function createZombies(ctx) {
     z.height = def.height;
     z.maxHealth = def.health * (def.boss ? bossHpMul : hpMul);
     z.health = z.maxHealth;
-    z.scale = def.scale * (0.96 + Math.random() * 0.08);
-    z.speed = Math.max(0.3, (def.speed + (rng() * 2 - 1) * def.speedJitter) * speedMul);
+    z.scale = def.scale * (0.96 + random() * 0.08);
+    z.speed = Math.max(0.3, (def.speed + (draw() * 2 - 1) * def.speedJitter) * speedMul);
     z.damageMul = damageMul;
     z.modHp = hpMul; z.modSpeed = speedMul; z.modBossHp = bossHpMul; z.modCompany = company;
     z.mass = def.radius * def.radius;
@@ -1608,40 +1887,42 @@ export function createZombies(ctx) {
     z.dormant = !!(opts && opts.dormant);
     z.prey = 0;
     let p = ctx.player;
+    if (minded) z.prey = -1;
     if (readSquad()) {
       z.prey = -1;
-      if (!z.dormant) choosePrey(z);
+      if (!z.dormant && !minded) choosePrey(z);
       // It faces whom it hunts, or the nearest survivor while it hunts nobody.
       p = z.prey >= 0 ? squad[z.prey] : nearestSurvivor(x, zPos);
     }
     // Face the player if there is one, otherwise a random way.
-    z.yaw = p ? Math.atan2(-(p.pos.x - x), -(p.pos.z - zPos)) : rng() * TAU - Math.PI;
+    z.yaw = p ? Math.atan2(-(p.pos.x - x), -(p.pos.z - zPos)) : draw() * TAU - Math.PI;
     z.fx = -Math.sin(z.yaw); z.fz = -Math.cos(z.yaw);
 
     z.blocked = false; z.press = 0; z.queue = 0;
-    z.flank = rng() < 0.5 ? -1 : 1;
+    z.flank = draw() < 0.5 ? -1 : 1;
     z.drumSide = 0; z.drumHold = 0;
     z.sepX = 0; z.sepZ = 0; z.fwdSpeed = 0; z.wantMove = false;
     z.atkCd = 0;
-    z.spitCd = def.spit ? 1 + rng() * 2 : 0;
+    z.spitCd = def.spit ? 1 + draw() * 2 : 0;
     z.chargeCd = 2.5; z.slamCd = 1.5; z.specialCd = 0;
     z.summonsDone = 0; z.summonQueue = 0;
-    z.los = true; z.losT = rng() * 0.3;
+    z.los = true; z.losT = draw() * 0.3;
     z.wanderT = 0; z.wanderGo = false;
-    z.groanT = tuning.groanInterval[0] + rng() * (tuning.groanInterval[1] - tuning.groanInterval[0]);
+    z.groanT = tuning.groanInterval[0] + draw() * (tuning.groanInterval[1] - tuning.groanInterval[0]);
     z.struck = false;
 
-    z.animT = Math.random() * 20;
-    z.phase = Math.random() * TAU;
+    z.animT = random() * 20;
+    z.phase = random() * TAU;
     z.move = 0; z.aggro = 1; z.sprint = 0;
-    z.seedA = Math.random() * 2 - 1;
-    z.seedB = Math.random() * 2 - 1;
+    z.seedA = random() * 2 - 1;
+    z.seedB = random() * 2 - 1;
     z.flinch = 0; z.flinchX = 0; z.flinchZ = 0; z.flash = 0; z.flashHold = 0; z.shot = false; z.groan = 0;
-    z.pulse = Math.random() * TAU; z.heat = 0;
+    z.pulse = random() * TAU; z.heat = 0;
     z.deathT = 0; z.fallDir = 1; z.headless = false; z.fuse = 0;
-    paint(rig, z.col);
+    paint(rig, z.col, random);
 
     list.push(z);
+    if (minded) { standAtOnce(z); z.state = 'brain'; return z; }
     if (opts && opts.rise === false) standAtOnce(z);
     else beginRise(z);
     if (def.boss) api.boss = z;
@@ -1714,6 +1995,155 @@ export function createZombies(ctx) {
     z.pulse += dt * (3 + 34 * z.heat);
     if (z.pulse > TAU) z.pulse -= TAU;
     z.aggro = damp(z.aggro, 0.2, 3, dt);
+  }
+
+  // ===========================================================================================
+  // Creatures with a brain of their own (src/minds.js says what a mind, a brain and the tools are)
+  // ===========================================================================================
+
+  /** The definition of a game mode's own creature, or null while nobody is there to think for it. */
+  function ownDef(type) {
+    const own = cfg.campaign && cfg.campaign.zombies ? cfg.campaign.zombies[type] : null;
+    return own && ctx.zombieBrains && ctx.zombieBrains[own.brain] ? own : null;
+  }
+
+  function makeMind(def, draw) {
+    if (tools === null) tools = makeTools();
+    return {
+      id: def.brain, own: {}, draw,
+      depth: 0, to: 0, rate: 0, under: false, heap: 0,
+      shy: def.shy === true, apart: def.apart === true, leaving: false, landed: false, motion: null,
+    };
+  }
+
+  /** How deep it stands: what of it can be hit, whether anything of it shows, whether it is in the way. */
+  function settleDepth(z, depth) {
+    const m = z.mind;
+    m.depth = depth;
+    m.under = depth >= z.riseDepth - 1e-6;
+    z.bodyTop = Math.max(0, z.height - 2 * z.def.headRadius - depth);
+    // 'rising' is what every reader of the horde takes for a body in the ground: it blocks nobody
+    // and is not aimed at.
+    z.state = depth > KNEES ? 'rising' : 'brain';
+  }
+
+  /** The step of a creature with a brain: its clocks, its depth, its brain, its walk. */
+  function thinkMind(z, dt) {
+    const m = z.mind;
+    z.animT += dt;
+    fadeFlash(z, dt);
+    z.flinch *= Math.exp(-5 * dt);
+    if (z.groan > 0) z.groan -= dt;
+    z.prevX = z.pos.x;
+    z.prevZ = z.pos.z;
+    z.pulse += dt * 3;
+    if (z.pulse > TAU) z.pulse -= TAU;
+
+    m.landed = false;
+    if (z.act !== ACT_NONE) {
+      z.actT += dt;
+      if (z.acting && !z.struck && z.actT >= z.actWind) { z.struck = true; m.landed = true; }
+      if (z.acting && z.struck && z.actT >= z.actWind + z.actStrike * 0.4 + z.actRecover * 0.8) { z.acting = false; m.motion = null; }
+      z.actW = damp(z.actW, z.acting ? 1 : 0, z.acting ? 26 : 12, dt);
+      if (!z.acting && z.actW < 0.004) { z.act = ACT_NONE; z.actW = 0; }
+    }
+    if (m.depth !== m.to) {
+      const step = m.rate * dt;
+      settleDepth(z, Math.abs(m.to - m.depth) <= step ? m.to : m.depth + Math.sign(m.to - m.depth) * step);
+    }
+
+    wishYaw = z.yaw;
+    wishSpeed = 0;
+    turnMul = 1;
+    accelMul = 1;
+    z.wantMove = false;
+    z.slides = false;
+    z.goes = false;
+    z.atPrey = false;
+    const brain = ctx.zombieBrains ? ctx.zombieBrains[m.id] : null;
+    if (brain) brain.think(z, dt, tools);
+    z.wayNow = wishYaw;
+    z.slides = wishSpeed > 0;
+    // Nothing pushes a body that stands in the ground.
+    if (z.state === 'rising') { z.kvx = 0; z.kvz = 0; }
+    stride(z, dt);
+  }
+
+  let tools = null;                 // made with the first creature that has a brain; the wave game never makes one
+
+  function makeTools() {
+    const heading = { x: 0, z: 0 };
+    const walkTo = (z, dx, dz, speed) => {
+      wishYaw = Math.atan2(-dx, -dz);
+      wishSpeed = speed;
+      z.wantMove = true;
+    };
+    return {
+      along(z, field, speed) {
+        if (!field || !field.sampleDir(z.pos.x, z.pos.z, heading)) return Infinity;
+        if (heading.x !== 0 || heading.z !== 0) walkTo(z, heading.x, heading.z, speed);
+        return field.distanceTo(z.pos.x, z.pos.z);
+      },
+      toward(z, x, zz, speed) {
+        const dx = x - z.pos.x;
+        const dz = zz - z.pos.z;
+        const d = Math.sqrt(dx * dx + dz * dz);
+        if (d > 1e-3) walkTo(z, dx, dz, speed);
+        return d;
+      },
+      face(z, x, zz) {
+        const dx = x - z.pos.x;
+        const dz = zz - z.pos.z;
+        if (dx * dx + dz * dz < 1e-6) return 0;
+        wishYaw = Math.atan2(-dx, -dz);
+        return Math.abs(angleDelta(z.yaw, wishYaw));
+      },
+      quick(z, turn, accel) {
+        turnMul = turn;
+        accelMul = accel;
+      },
+      place(z, x, zz, yaw) {
+        z.pos.set(x, 0, zz);
+        z.prevX = x; z.prevZ = zz;
+        z.vel = 0; z.kvx = 0; z.kvz = 0; z.fwdSpeed = 0;
+        if (yaw !== undefined) { z.yaw = wrapAngle(yaw); wishYaw = z.yaw; }
+        z.fx = -Math.sin(z.yaw); z.fz = -Math.cos(z.yaw);
+      },
+      sink(z, depth, seconds) {
+        const m = z.mind;
+        const to = clamp(depth, 0, z.riseDepth);
+        if (!(seconds > 0)) { m.to = to; settleDepth(z, to); return 0; }
+        if (to !== m.to) { m.to = to; m.rate = Math.abs(to - m.depth) / seconds; }
+        return Math.abs(m.to - m.depth);
+      },
+      whole: (z) => z.riseDepth,
+      heap(z, across) { z.mind.heap = across > 0 ? across : 0; },
+      mound(x, zz, across, life) {
+        const m = nextMound(x, zz, across / 3.1, life);
+        // Turned by where it lies: nothing here is drawn from the run's random stream.
+        m.seed = hash01(Math.round(x * 97) + Math.round(zz * 61)) * TAU;
+        m.clods = 1;
+      },
+      dust(x, zz, size) {
+        eventPos.set(x, 0, zz);
+        events.emit('ground:dust', { position: eventPos, size });
+      },
+      act(z, name, wind, strike = 0, recover = 0.3) {
+        const act = z.rig.acts ? z.rig.acts[name] : undefined;
+        if (act === undefined) throw new Error(`zombies: the figure "${z.type}" has no motion "${name}"`);
+        const stateT = z.stateT;
+        startAction(z, act, wind, strike, recover);
+        z.stateT = stateT;
+        z.mind.motion = name;
+      },
+      rest(z) { z.acting = false; z.mind.motion = null; },
+      landed: (z) => z.mind.landed,
+      acting: (z) => z.mind.motion,
+      shy(z, on) { z.mind.shy = !!on; },
+      apart(z, on) { z.mind.apart = !!on; },
+      leave(z) { z.mind.leaving = true; },
+      draw: (z) => z.mind.draw(),
+    };
   }
 
   // ===========================================================================================
@@ -2404,7 +2834,11 @@ export function createZombies(ctx) {
       }
     }
 
-    // Turn toward the steering direction, then walk where it faces (slower while turning hard).
+    stride(z, dt);
+  }
+
+  /** Turn toward the steering direction, then walk where it faces (slower while turning hard). */
+  function stride(z, dt) {
     const rig = z.rig;
     const dYaw = angleDelta(z.yaw, wishYaw);
     const maxTurn = rig.turn * turnMul * dt;
@@ -2530,6 +2964,8 @@ export function createZombies(ctx) {
         if (dz > near || dz < -near) continue;
         const d2 = dx * dx + dz * dz;
         if (d2 >= near * near) continue;
+        // One that travels through the ground is in nobody's way.
+        if ((a.mind && a.state === 'rising') || (b.mind && b.state === 'rising')) continue;
         let d = Math.sqrt(d2);
         let nx;
         let nz;
@@ -3286,7 +3722,8 @@ export function createZombies(ctx) {
     // Shot dead: topple away from the bullet.
     z.acting = false;
     z.fallDir = hitDir.x * z.fx + hitDir.z * z.fz <= 0 ? 1 : -1;
-    if (headshot && rng() < tuning.headshotGibChance) popHead(z, hitDir.x, hitDir.z);
+    // (One with a brain keeps its head: whether it was there moves no number of the run's stream.)
+    if (headshot && !z.mind && rng() < tuning.headshotGibChance) popHead(z, hitDir.x, hitDir.z);
     if (corpses.length >= CORPSE_HARD_CAP) {
       const old = evictOldestCorpse();
       if (old) releaseRecord(old);
@@ -3336,6 +3773,13 @@ export function createZombies(ctx) {
   function damage(z, amount, info) {
     damageResult.killed = false;
     if (!z || !z.alive || !(amount > 0)) return damageResult;
+    // Under the ground nothing reaches it; on it, its brain says what of a blow counts (src/minds.js).
+    if (z.mind) {
+      if (isUnder(z)) return damageResult;
+      const brain = ctx.zombieBrains ? ctx.zombieBrains[z.mind.id] : null;
+      if (brain && brain.harm) amount = brain.harm(z, amount, info || null);
+      if (!z.alive || !(amount > 0)) return damageResult;
+    }
     const def = z.def;
     const source = (info && info.source) || 'bullet';
     const headshot = !!(info && info.headshot);
@@ -3420,6 +3864,7 @@ export function createZombies(ctx) {
     for (let i = list.length - 1; i >= 0 && epoch === started; i--) {
       if (i >= list.length) continue;
       const z = list[i];
+      if (isUnder(z)) continue;
       // Distance to the nearest point of the body's axis, so tall bodies are judged fairly.
       const top = z.pos.y + z.bodyTop + z.def.headRadius;
       const ny = clamp(py, z.pos.y, top);
@@ -3573,6 +4018,12 @@ export function createZombies(ctx) {
       const z = list[i];
       // Dormant, a zombie only stands (one that still climbs out of the ground finishes that first).
       if (z.dormant && z.state !== 'rising') { standDormant(z, dt); continue; }
+      // One that a game mode thinks for (src/minds.js).
+      if (z.mind) {
+        thinkMind(z, dt);
+        if (epoch !== started) return;
+        continue;
+      }
       if (multi) {
         // It chooses when the timer of its line of sight is about to run out while it hunts, and
         // at once when it hunts nobody or its prey has died or is gone. Not in the middle of a blow.
@@ -3591,9 +4042,12 @@ export function createZombies(ctx) {
     separate(dt);
     pushFromPlayer(dt);
     for (let i = list.length - 1; i >= 0; i--) {
-      if (multi) aim(list[i]);
-      settle(list[i], dt);
+      const z = list[i];
+      if (multi) aim(z);
+      settle(z, dt);
       if (epoch !== started) return;
+      // Its brain has sent it away: gone without a body (the one that takes its place in the list has been settled).
+      if (z.mind && z.mind.leaving) { removeFromList(z); releaseRecord(z); }
     }
 
     // Exploders whose wind-up completed. Done outside the loops because each one removes
@@ -3690,6 +4144,7 @@ export function createZombies(ctx) {
   function emitBodies(arr) {
     for (let i = 0; i < arr.length; i++) {
       const z = arr[i];
+      if (isUnder(z)) continue;
       computePose(z, tuning);
       buildBones(z);
       // Eyes are enlarged with distance so they stay visible as pinpricks in the fog.
@@ -3777,12 +4232,38 @@ export function createZombies(ctx) {
       const k = smoothstep(0, 0.25, m.t) * (1 - smoothstep(m.life - 1.2, m.life, m.t));
       const w = m.r * 3.1 * k;
       emitSimple(G_BLOB, m.x, -0.03, m.z, w, m.r * 0.95 * k, w, m.seed, EARTH[0], EARTH[1], EARTH[2]);
-      for (let c = 0; c < 4; c++) {
+      for (let c = 0; c < m.clods; c++) {
         const ang = m.seed + c * 1.7 + 0.4;
         const dist = m.r * (1.35 + 0.25 * ((c * 7) % 3));
         const s = (0.17 + 0.05 * ((c * 5) % 3)) * k;
         const shade = 0.82 + 0.12 * (c % 2);
         emitSimple(G_BOX, m.x + Math.cos(ang) * dist, s * 0.3, m.z + Math.sin(ang) * dist, s * 1.3, s * 0.8, s, ang * 2.3,
+          EARTH[0] * shade, EARTH[1] * shade, EARTH[2] * shade);
+      }
+    }
+  }
+
+  /**
+   * The heap of earth that travels above one in the ground: a hump with a lower one pushed before it,
+   * and clods that tumble down its sides as it goes.
+   */
+  function emitHeaps() {
+    for (let i = 0; i < list.length; i++) {
+      const z = list[i];
+      if (!z.mind || !(z.mind.heap > 0)) continue;
+      const w = z.mind.heap;
+      const h = w * 0.5 * (0.94 + 0.06 * Math.sin(z.animT * 17));
+      emitSimple(G_BLOB, z.pos.x, -0.05, z.pos.z, w, h, w, z.yaw + 0.3, EARTH[0], EARTH[1], EARTH[2]);
+      emitSimple(G_BLOB, z.pos.x + z.fx * w * 0.36, -0.04, z.pos.z + z.fz * w * 0.36, w * 0.62, h * 0.66, w * 0.62, z.yaw, EARTH[0] * 0.86, EARTH[1] * 0.86, EARTH[2] * 0.86);
+      for (let c = 0; c < 6; c++) {
+        // Each clod is thrown up at the crest and rolls down its own side, again and again while it digs.
+        const roll = (z.animT * 1.9 + hash01(c * 7 + 3)) % 1;
+        const ang = c * 1.05 + 0.4;
+        const out = w * (0.12 + 0.46 * roll);
+        const size = w * (0.1 + 0.035 * (c % 3));
+        const y = h * 0.52 * (1 - roll * roll) + size * 0.3;
+        const shade = 0.72 + 0.12 * (c % 3);
+        emitSimple(G_BOX, z.pos.x + Math.cos(ang) * out, y, z.pos.z + Math.sin(ang) * out, size * 1.3, size * 0.8, size, ang * 2.3 + z.animT * 5,
           EARTH[0] * shade, EARTH[1] * shade, EARTH[2] * shade);
       }
     }
@@ -3796,6 +4277,7 @@ export function createZombies(ctx) {
     emitChunks();
     emitGlobs();
     emitMounds();
+    if (tools !== null) emitHeaps();
     for (let g = 0; g < GEOM_COUNT; g++) {
       const mesh = meshes[g];
       const n = counts[g];
@@ -3837,6 +4319,7 @@ export function createZombies(ctx) {
     for (let i = 0; i < list.length; i++) {
       const z = list[i];
       if (skip && skip.indexOf(z) >= 0) continue;
+      if (isUnder(z)) continue;
       // Cheap reject: distance from the ray to the centre of a sphere bounding body and head.
       const cx = z.pos.x - ox;
       const cy = z.pos.y + z.height * 0.5 - oy;

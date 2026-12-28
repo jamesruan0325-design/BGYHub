@@ -37,6 +37,10 @@
 // the three were in the line of fire in the gate's hold and outside it, and how many tries after
 // the first began with everybody on their feet (atDoors below; told, not judged).
 //
+// Where the journey's own three walk (a squad, with campaign.specials.on at 1) four rows tell of them:
+// 22 the Mole, 24 the Gong-Beater, 26 the Lamp-Snuffer, 27 how many of the three a run meets
+// (tools/lib/specials-count.mjs). They have no row in runs without them.
+//
 // The director's two rules beside the states have rows of their own (firstTides and passed below):
 // no tide in the first steps (no first tide warned before tide.firstAfter, the dwell rule's
 // breaks counted apart; 0, always), where and when the first tide was warned (mean and standard
@@ -65,6 +69,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { fateCounts, huntedShares, THUMBS_NEED_TOUCH } from './campaign-sim.mjs';
+import { specialsAmong, specialsLines } from './lib/specials-count.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 
@@ -87,9 +92,9 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 // mateDown: per cent of the runs in which a companion goes down at least once (row 18: at least
 // so many, aimed at). stood: per cent of the player's falls with a companion on their feet that end
 // standing (row 19: at least so many).
-// drawCalls, triangles: a drawn frame with no companion in it; a run that tells how many
-// companions each frame drew is held frame by frame against the limit for that many (BUDGET of
-// tools/campaign-sim.mjs: 54 and 87 000 with three).
+// drawCalls, triangles: a drawn frame of a run of one; a run that tells how many companions each
+// frame drew is held frame by frame against its own limit (BUDGET of tools/campaign-sim.mjs:
+// 54 and 87 000 in a run of four, whoever is in the picture).
 export const LIMITS = { drawCalls: 48, triangles: 78000, fieldMeanMs: 0.40, alive: 24, firstAfter: { metres: 45, clock: 40 }, unmet: 20, hunted: [15, 40], company: 60, pose: 0.3, friendsKills: [35, 60], rescue: { median: 6, p90: 12, minDowns: 15 }, humanDown: [30, 60], mateDown: 20, stood: 80, voices: { all: 24, free: 8 } };
 
 /** "1-3,7" -> [1, 2, 3, 7] */
@@ -219,6 +224,8 @@ export function rowOf(res) {
     hunted: res.hunted && Object.keys(res.hunted).length > 1 ? res.hunted : null,
     // Harm, lifts and medicine among the survivors, over all tries (null in a run of one).
     care: res.care || null,
+    // The journey's own three, over all tries (null in a run that has none, and in an older run file).
+    specials: res.specials || null,
     // At the doors and in the gate's hold, over all tries (null in a run of one, and in a run file from before the tool counted them).
     doors: res.doors || null,
     // The companions that walked: what the game and the tool counted of each (without the tracks).
@@ -694,7 +701,7 @@ export function companyVisible(rows) {
 
 /**
  * The drawn frames of the runs that say how many companions each frame drew, against the limit
- * for that many: {runs, frames, over {calls, triangles} (frames over their limit), by {n: {frames,
+ * of the run: {runs, frames, over {calls, triangles} (frames over their limit), by {n: {frames,
  * calls, triangles, limit}} (the dearest frame of any run for each number drawn), spare {calls,
  * triangles} (the least any frame had to spare, with how many were drawn and alive)}.
  */
@@ -884,6 +891,7 @@ export function bands(rows) {
   out.hunted = huntedEvenly(rows);
   out.care = careAmong(rows);
   out.doors = atDoors(rows);
+  out.specials = specialsAmong(rows);
   out.squad = squadWalk(rows);
   out.fight = squadFight(rows);
   out.company = companyVisible(rows);
@@ -1025,6 +1033,7 @@ export function table(rows, bot) {
     lines.push(`  companions' fire                    fighting ${f.seconds.text} s a run, the three together; rounds held back for a survivor in the line ${f.held}, for one asleep or the player's own first on the line ${f.spared}; fired past a survivor (the tool) ${f.past}${f.past > 0 ? ' !' : ''}; at one asleep, or one killed asleep ${f.asleep}${f.asleep > 0 ? ' !' : ''}`);
     lines.push(`  sound (at most ${LIMITS.voices.all} voices, ${LIMITS.voices.free} never theirs)  not read here: a run of this tool has no sound system. Read by npm test (test/campaign-sound.test.js, "the scripted minute with all three companions firing") and by tools/sound-render.mjs (check 5), which play that minute through the sound system and read its own counts`);
   }
+  for (const line of specialsLines(b.specials)) lines.push(line);
   const co = b.company;
   if (co.runs > 0) {
     lines.push(`  company is visible (at least ${LIMITS.company} %)   ${co.seen.toFixed(1)} % of ${co.frames} frames of Quiet with the player walking forward, in ${co.runs} runs${co.ok ? '' : ' !'} (a lamp in the picture, not hidden by the spawn picks' test); run by run ${co.perRun.seen.text} %; ` +

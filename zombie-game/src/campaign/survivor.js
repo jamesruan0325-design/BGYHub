@@ -62,6 +62,7 @@ const TRACE_STEP = 0.5;        // metres between two points of the way from a bo
  *                  is being held: the one it is held for)
  *     boxWaits     the player is down with a box while a companion is on their feet: the rules
  *                  refuse the box then (their hand is the way up), and no control offers it
+ *     healing      a box is being used now
  *     lost         null, or why the try was lost: 'bar' (the bar ran out), 'giveup', 'allDown'
  *     lifted()     somebody else's hand puts the player on their feet, with rules.liftHealth
  *                  and what standing up brings (the space, the grace): true when it did. The own
@@ -298,7 +299,8 @@ export function createSurvivor(ctx, host) {
     const pz = player.pos.z;
     let n = 0;
     for (const z of horde) {
-      if (!z.alive || z.dormant) continue;
+      // (One with a brain of its own stands where its brain puts it: src/minds.js.)
+      if (!z.alive || z.dormant || z.mind) continue;
       const dx = z.pos.x - px;
       const dz = z.pos.z - pz;
       const d = Math.hypot(dx, dz);
@@ -580,6 +582,8 @@ export function createSurvivor(ctx, host) {
     /** The records the rules work on: the human's first, then the companions' while they can be harmed. */
     get records() { return list; },
     get boxFor() { return boxFor; },
+    /** The heal control is held and a box is being used. */
+    get healing() { return healing; },
     /** Down, a box in the pack, and somebody on their feet: the box is not used now (the heal control is refused). */
     get boxWaits() { return boxWaits; },
     get lost() { return lostWhy; },

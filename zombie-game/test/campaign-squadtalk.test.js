@@ -7,7 +7,7 @@
 // older; an occasion that has waited longer than its class keeps it is not said late; a
 // companion who is down or dead says nothing, a line that is theirs alone is dropped with them
 // and any other is taken by the next on their feet, never by the one it is about. The table:
-// twenty occasions and twenty-one lines (a box handed over has two wordings, by whether the
+// twenty-three occasions and twenty-four lines (a box handed over has two wordings, by whether the
 // giver has another), every one in both languages with the speaker's name before it, and the
 // wordings the owner gave (I-5) word for word. The part in the
 // real campaign: every occasion raises its line and nothing else does, from the facts that exist
@@ -48,11 +48,15 @@ const without = (...out) => (id) => !out.includes(id);
 
 // ---- the table ------------------------------------------------------------------------------------------
 
-test('lines: twenty occasions and twenty-one lines, each with a speaker of the three and a class', () => {
-  assert.equal(NAMES.length, 21);
+/** The four wordings of a lamp that went out: one occasion, by the side its fuse box is on (test/campaign-snuffer.test.js). */
+const LAMP = ['lampAhead', 'lampBehind', 'lampLeft', 'lampRight'];
+
+test('lines: twenty-seven occasions and thirty-one lines, each with a speaker of the three and a class', () => {
+  assert.equal(NAMES.length, 31);
   // The one occasion with two wordings: both are the giver's own, of the same class, by the same speaker.
   assert.deepEqual(LINES.giveLast, LINES.give);
-  assert.equal(NAMES.filter((name) => name !== 'giveLast').length, 20);
+  assert.equal(NAMES.filter((name) => name !== 'giveLast' && !LAMP.slice(1).includes(name)).length, 27);
+  for (const name of LAMP) assert.deepEqual(LINES[name], LINES.lampAhead);
   assert.deepEqual(SPEAKERS, ['zhou', 'hui', 'shitou']);
   assert.deepEqual(RANKS, ['talk', 'tide', 'special', 'rescue']);
   for (const name of NAMES) {
@@ -62,15 +66,15 @@ test('lines: twenty occasions and twenty-one lines, each with a speaker of the t
   }
   // The speakers as the design's table gives them.
   const by = (who) => NAMES.filter((name) => LINES[name].by === who).sort();
-  assert.deepEqual(by('zhou'), ['burster', 'far', 'gate', 'lull', 'open', 'reload', 'thanks', 'tide']);
-  assert.deepEqual(by('hui'), ['behind', 'hush', 'inside', 'lifting', 'mateDown', 'spitter']);
-  assert.deepEqual(by('shitou'), ['butcher', 'give', 'giveLast', 'hang', 'low', 'standers', 'supplies']);
+  assert.deepEqual(by('zhou'), ['burster', 'far', 'gate', 'gongAlarm', 'lull', 'moleYou', 'open', 'reload', 'thanks', 'tide']);
+  assert.deepEqual(by('hui'), ['behind', 'gong', 'hush', 'inside', ...LAMP, 'lifting', 'mateDown', 'moleMate', 'spitter']);
+  assert.deepEqual(by('shitou'), ['butcher', 'give', 'giveLast', 'gongSeen', 'hang', 'low', 'mole', 'standers', 'supplies']);
   // The lines that are the speaker's about themselves.
-  assert.deepEqual(NAMES.filter((name) => LINES[name].own).sort(), ['give', 'giveLast', 'hang', 'lifting', 'reload', 'thanks']);
+  assert.deepEqual(NAMES.filter((name) => LINES[name].own).sort(), ['give', 'giveLast', 'hang', 'lifting', 'moleYou', 'reload', 'thanks']);
   // The classes: what is a rescue, what a special, what small talk.
   const of = (rank) => NAMES.filter((name) => LINES[name].rank === rank).sort();
-  assert.deepEqual(of('rescue'), ['give', 'giveLast', 'hang', 'lifting', 'low', 'mateDown', 'thanks']);
-  assert.deepEqual(of('special'), ['burster', 'butcher', 'spitter']);
+  assert.deepEqual(of('rescue'), ['give', 'giveLast', 'hang', 'lifting', 'low', 'mateDown', 'moleMate', 'moleYou', 'thanks']);
+  assert.deepEqual(of('special'), ['burster', 'butcher', 'gong', 'gongAlarm', 'gongSeen', ...LAMP, 'mole', 'spitter']);
   assert.deepEqual(of('talk'), ['far', 'inside', 'lull', 'open', 'supplies']);
 });
 
@@ -85,7 +89,7 @@ test('lines: both languages have every line, with the speaker\'s name before it'
       for (const name of NAMES) {
         const raw = tables[lang][LINE_KEY + name];
         assert.ok(raw.startsWith(lang === 'zh' ? '{who}：' : '{who}: '), `${lang} ${name}: the speaker's name comes first`);
-        assert.equal(raw.includes('{name}'), name === 'mateDown', `${lang} ${name}: only the line about a companion names one`);
+        assert.equal(raw.includes('{name}'), name === 'mateDown' || name === 'moleMate', `${lang} ${name}: only the line about a companion names one`);
         for (const who of SPEAKERS) {
           const line = t(LINE_KEY + name, { who: t(`campaign.squad.name.${who}`), name: t('campaign.squad.name.zhou') });
           assert.ok(line.startsWith(t(`campaign.squad.name.${who}`)) && !/[{}]/.test(line), `${lang} ${name}: ${line}`);
@@ -340,13 +344,14 @@ test('touch: a companion on the ground names the USE button, the one the box wou
   // USE does not work a gift (the box is given with MED): a button that would do nothing is not put up.
   assert.equal(useName({ id: 'mate:hui', kind: 'mate', who: 'hui', verb: 'give' }), null);
   assert.equal(useName({ id: 'mate:hui', kind: 'mate', who: 'hui', verb: 'wave' }), null, 'a verb USE does not know on a companion: no button');
+  assert.equal(useName({ id: 'kick:mole', kind: 'kick', who: 'hui', verb: 'kick' }), 'campaign.squad.touch.kick', 'the Mole that has one is kicked off');
   assert.equal(healName(0, null), false, 'no box, no button');
   assert.equal(healName(0, 'hui'), false);
   assert.equal(healName(1, null), true, 'the player\'s own: the button\'s own name');
   assert.equal(healName(2, 'hui'), 'campaign.squad.touch.give', 'a hold would give the box to a companion: the button says so');
   assert.equal(healName(1, null, true), false, 'on the ground with somebody on their feet the box is refused: the button is not up');
   assert.equal(healName(1, null, false), true);
-  for (const lang of ['zh', 'en']) for (const verb of ['lift', 'give']) assert.ok(tables[lang][`campaign.squad.touch.${verb}`]);
+  for (const lang of ['zh', 'en']) for (const verb of ['lift', 'give', 'kick']) assert.ok(tables[lang][`campaign.squad.touch.${verb}`]);
 });
 
 // ---- the part in the real campaign ----------------------------------------------------------------------

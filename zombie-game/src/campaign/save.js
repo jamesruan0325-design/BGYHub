@@ -16,6 +16,10 @@
 //       squad,                  the companions in the same form, in a run that has companions: how
 //                               each of them stood when the place was passed. A run of one has no
 //                               such field, and nor has a save from before it was kept
+//       specials,               what is still to come of the journey's own infected, a plan for each
+//                               (src/campaign/special/): {mole: {at}, gong: {round, from, way, dead},
+//                               snuffer: {zone, lamps, out, done}}. A run without them has no such
+//                               field, and nor has a save from before there were any
 //       weapons,                weapons.snapshot(): {current, grenades, guns: [{id, mag, reserve}]};
 //                               reserve is null for a gun whose reserve is endless
 //       taken,                  indices of the item spots that were emptied
@@ -33,9 +37,9 @@
 // What was added since (`best` of a chapter, `downsAll` of a tally) is read with a default where
 // an older save lacks it: the best time is the time it kept, and every try's times down are at
 // least those of the line of play that reached the checkpoint. The companions' block (`squad`)
-// is the one part a checkpoint can do without: where it is missing, damaged, or names somebody
-// this build does not know, it is left out whole, the checkpoint stands, and its companions start
-// fresh there.
+// and the plans of the three (`specials`) are the parts a checkpoint can do without: where one is
+// missing, damaged, or names somebody this build does not know, it is left out whole, the
+// checkpoint stands, and its companions start fresh there, or the three are drawn afresh.
 //
 // Whatever is read is checked before it is believed: storage is the player's to edit, another
 // build may have written it, and a phone may cut a write short. A value that is not this form
@@ -85,6 +89,30 @@ function cleanSquad(list) {
   return squad;
 }
 
+/**
+ * What a plan of each of the three may be (src/campaign/special/ says what it means; whether it can
+ * be a plan of the level the run is in is asked there). Each gives the plan's own fields, or null.
+ */
+const PLANS = {
+  mole: (p) => (isList(p.at, isSeconds) ? { at: p.at.slice() } : null),
+  gong: (p) => ((p.round === null || isId(p.round)) && isCount(p.from) && (p.way === 1 || p.way === -1) && typeof p.dead === 'boolean'
+    ? { round: p.round, from: p.from, way: p.way, dead: p.dead } : null),
+  snuffer: (p) => ((p.zone === null || isId(p.zone)) && isList(p.lamps, isCount) && isList(p.out, isCount) && typeof p.done === 'boolean'
+    ? { zone: p.zone, lamps: p.lamps.slice(), out: p.out.slice(), done: p.done } : null),
+};
+
+/** The plans of the three, or null when they are none. They are believed whole or not at all. */
+function cleanSpecials(block) {
+  if (!isObject(block)) return null;
+  const plans = {};
+  for (const id of Object.keys(block)) {
+    const plan = Object.hasOwn(PLANS, id) && isObject(block[id]) ? PLANS[id](block[id]) : null;
+    if (!plan) return null;
+    plans[id] = plan;
+  }
+  return Object.keys(plans).length ? plans : null;
+}
+
 function cleanWeapons(w) {
   if (!isObject(w) || !isId(w.current) || !isCount(w.grenades) || !Array.isArray(w.guns) || w.guns.length > 32) return null;
   const guns = [];
@@ -105,7 +133,8 @@ function cleanDraws(d) {
 /**
  * A checkpoint as it may be restored, or null when any part of it is not what this game writes.
  * A checkpoint is all or nothing: half of one would start a run that never was. The companions'
- * block alone may be missing from what comes back: a run can start without it.
+ * block and the plans of the three alone may be missing from what comes back: a run can start
+ * without them.
  */
 export function validateCheckpoint(c) {
   if (!isObject(c) || !isId(c.chapter) || !isId(c.id) || !isSeconds(c.time)) return null;
@@ -134,7 +163,8 @@ export function validateCheckpoint(c) {
     tally.downsAll = Math.max(tally.downs, c.tally.downsAll || 0);
   }
   const squad = cleanSquad(c.squad);
-  return { chapter: c.chapter, id: c.id, time: c.time, draws, survivors, ...(squad ? { squad } : null), weapons, taken: c.taken.slice(), doors, tally };
+  const specials = cleanSpecials(c.specials);
+  return { chapter: c.chapter, id: c.id, time: c.time, draws, survivors, ...(squad ? { squad } : null), ...(specials ? { specials } : null), weapons, taken: c.taken.slice(), doors, tally };
 }
 
 /**

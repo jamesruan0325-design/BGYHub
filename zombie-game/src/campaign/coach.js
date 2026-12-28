@@ -23,6 +23,16 @@
 //   rejoin    a companion has died and a checkpoint      "Shitou is out for now. They rejoin at the next checkpoint"
 //             lies ahead
 //
+// Of the journey's own infected (they come to a squad only), one line each:
+//
+//   mole      the Mole's heap travels in view within     "The Mole grabs legs from below. When the ground cracks, run"
+//             `mole` metres, or the ground has cracked
+//             under somebody
+//   gong      the Gong-Beater walks its round in view     "If the Gong-Beater's light finds you, the street wakes. ..."
+//             within `gong` metres
+//   lamps     the Lamp-Snuffer is at a lamp near the      "The Lamp-Snuffer puts lamps out. Shoot it, or reset the
+//             player, or has put one out there            fuse box to relight them"
+//
 // And `box` reads otherwise there (src/hud.js chooses the words by the run: the line's id and its
 // fact are the same): a box can be given, and it is not what gets the player up.
 //
@@ -72,15 +82,16 @@
 import { CONFIG } from '../config.js';
 import { markTaught, wasTaught } from './save.js';
 import { createBodySight } from './sight.js';
+import { isShy } from '../minds.js';
 
 /**
  * The lines, in the order they are tried when several wait: what has just happened to somebody
  * first (a companion's bar is running), then what lies about on the road.
  */
-export const COACH_LINES = ['lift', 'down', 'rejoin', 'take', 'box', 'cap', 'sleeper', 'saved', 'gate', 'speaker'];
+export const COACH_LINES = ['lift', 'down', 'rejoin', 'mole', 'gong', 'lamps', 'take', 'box', 'cap', 'sleeper', 'saved', 'gate', 'speaker'];
 
 /** The lines of a run with companions: a run of one has no occasion for them. */
-export const SQUAD_LINES = ['lift', 'down', 'rejoin'];
+export const SQUAD_LINES = ['lift', 'down', 'rejoin', 'mole', 'gong', 'lamps'];
 
 /** The lines that are read on the ground: they come up while the player is down, and stand in the notice lane. */
 export const GROUND_LINES = ['down'];
@@ -250,7 +261,7 @@ export function mateToRejoin(squad, died, ahead) {
 export function fightNear(x, z, zombies, within) {
   for (let i = 0; i < zombies.length; i++) {
     const zb = zombies[i];
-    if (zb.alive && !zb.dormant && Math.hypot(zb.pos.x - x, zb.pos.z - z) <= within) return true;
+    if (zb.alive && !zb.dormant && !isShy(zb) && Math.hypot(zb.pos.x - x, zb.pos.z - z) <= within) return true;
   }
   return false;
 }
@@ -357,6 +368,8 @@ export function createCoach(ctx, host) {
   const fell = new Set();         // companions who went down in this run ('campaign:squad:down')
   const died = new Set();         // companions who died in this run ('campaign:squad:dead')
   let lifted = false;             // the player has lifted a companion since the last step: lifting is learned by doing
+  let cracked = false;            // the ground has cracked under somebody since the last step ('campaign:special:mole')
+  let hooked = false;             // the Lamp-Snuffer has begun at a lamp, or put one out, near the player since the last step
   let gone = '';                  // the companion the line about a death names (the one it was said of, once it is up)
   const eye = { x: 0, y: 0, z: 0, yaw: 0, pitch: 0 };
   const view = { tanX: 0, tanY: 0 };
@@ -436,13 +449,28 @@ export function createCoach(ctx, host) {
     fell.clear();
     died.clear();
     lifted = false;
+    cracked = false;
     gone = '';
+    hooked = false;
   }
+
+  events.on('campaign:special:lamp', (e) => {
+    if (!host.playing || !e || (e.phase !== 'strike' && e.phase !== 'out')) return;
+    const lamp = host.chapter.level.lamps[e.lamp];
+    if (Math.hypot(lamp.x - player.pos.x, lamp.z - player.pos.z) <= CONFIG.campaign.specials.snuffer.tell) hooked = true;
+  });
+  /** The Lamp-Snuffer is about, or a fuse box is wanted: the sentence about them has something to speak of. */
+  const lampsAsk = () => {
+    const three = host.part('specials');
+    const row = three ? three.snapshot().snuffer : null;
+    return !!row && (row.alive || row.box !== null);
+  };
 
   // The companions' facts (src/events.js). In a run of one nobody sends them.
   events.on('campaign:squad:down', (e) => { if (host.playing && e && e.who) fell.add(e.who); });
   events.on('campaign:squad:dead', (e) => { if (host.playing && e && e.who) died.add(e.who); });
   events.on('campaign:squad:lift', (e) => { if (host.playing && e && e.phase === 'done' && e.by === 'you') lifted = true; });
+  events.on('campaign:special:mole', (e) => { if (host.playing && e && e.phase === 'crack') cracked = true; });
   events.on('campaign:take', (e) => { if (host.playing) { tookAny = true; if (boxTaken(e)) took = true; } });
   events.on('campaign:notice', () => { if (host.playing) noticed = true; });
   events.on('campaign:checkpoint', (e) => { if (host.playing && checkpointSaved(e)) { saved = true; floor = floorOf(); } });
@@ -489,6 +517,21 @@ export function createCoach(ctx, host) {
   const hasFallen = (id) => fell.has(id);
   const hasDied = (id) => died.has(id);
 
+  /** What the Mole does now (its row, src/campaign/special/mole.js); null where a run has none. */
+  const moleDoes = () => (ctx.zombieBrains && ctx.zombieBrains.mole ? ctx.zombieBrains.mole.row() : null);
+  /** It cracks the ground under the player, or has them by the legs: they read what to do now, not a rule of the road. */
+  const moleOnYou = () => {
+    const row = moleDoes();
+    return !!row && row.whom === 'you' && (row.phase === 'crack' || row.phase === 'hold');
+  };
+
+  /** The Gong-Beater, while it walks its round and has not rung; else null. */
+  const gongWalks = () => {
+    const part = host.part('specials');
+    const z = part && typeof part.alive === 'function' ? part.alive('gong') : null;
+    return z && isShy(z) ? z : null;
+  };
+
   /** Is the line still true to say where the player stands now? */
   function still(id) {
     const s = survivor();
@@ -502,6 +545,9 @@ export function createCoach(ctx, host) {
     if (id === 'lift') return there.lift !== '';
     if (id === 'down') return there.down === true;
     if (id === 'rejoin') return there.rejoin !== '';
+    if (id === 'mole') return !moleOnYou();
+    if (id === 'gong') return there.gong === true;
+    if (id === 'lamps') return lampsAsk();
     return false;
   }
 
@@ -511,6 +557,7 @@ export function createCoach(ctx, host) {
     if (id === 'lift') return !squad.some((b, i) => i > 0 && b.alive !== false && b.downed);
     if (id === 'down') return !squad[0].downed;
     if (id === 'rejoin') return !squad.some((b, i) => i > 0 && b.alive === false && b.id === gone);
+    if (id === 'gong') return gongWalks() === null;
     return false;
   }
 
@@ -548,11 +595,18 @@ export function createCoach(ctx, host) {
     there.lift = four && turns.open('lift') ? mateToLift(squad, hasFallen, C.lift, walkTo) : '';
     there.down = four && turns.open('down') && downWithHelp(squad);
     there.rejoin = four && turns.open('rejoin') && died.size > 0 ? mateToRejoin(squad, hasDied, checkpointsAhead()) : '';
+    const heap = four && turns.open('mole') ? moleDoes() : null;
+    there.mole = !!heap && (cracked || (heap.phase === 'dig' && inView(eye, heap.x, heap.z, C.mole, halfView(), sees)));
+    const gong = four && turns.open('gong') ? gongWalks() : null;
+    there.gong = gong !== null && inView(eye, gong.pos.x, gong.pos.z, C.gong, halfView(), sees);
+    there.lamps = hooked;
+    hooked = false;
     took = false;
     noticed = false;
     saved = false;
     lifted = false;
-    const busy = telling();
+    cracked = false;
+    const busy = telling() || moleOnYou();
     const onFeet = player.alive && !down && !fightNear(eye.x, eye.z, zombies, C.fight) && !busy;
     const onGround = player.alive && down && !busy;
     // On the ground the down view is what is read: a line that is up stands covered, as under a toast.

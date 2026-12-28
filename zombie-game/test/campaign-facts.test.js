@@ -367,6 +367,6 @@ test('the rows: snapshot().squad carries what the brief names, and the HUD reads
   const NOT_ROWS = ['index', 'giveHow', 'touchGiveHow'];
   const reads = new Set();
   for (const m of hud.matchAll(/(?<![\w$.'])(?:m|mate|squad\[i\])\.([A-Za-z_$][\w$]*)/g)) if (!NOT_ROWS.includes(m[1])) reads.add(m[1]);
-  assert.deepEqual([...reads].sort(), ['bar', 'barMax', 'boxes', 'coming', 'dead', 'down', 'health', 'id', 'x', 'z'], 'what the HUD reads of a row');
+  assert.deepEqual([...reads].sort(), ['bar', 'barMax', 'boxes', 'coming', 'dead', 'down', 'health', 'held', 'id', 'x', 'z'], 'what the HUD reads of a row');
   for (const field of reads) assert.ok(keys.includes(field), `the HUD reads '${field}' of a row, and a row has {${keys.join(', ')}}`);
 }));

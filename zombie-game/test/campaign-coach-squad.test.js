@@ -79,10 +79,10 @@ const quietly = (scene) => noLead(() => noLifts(() => handsOff(scene)));
 const body = (id, more = {}) => ({ id, alive: true, downed: false, pos: { x: 0, z: 0 }, ...more });
 const straight = (px, pz) => (x, z) => Math.hypot(x - px, z - pz);
 
-test('the lines: three of a run with companions, before the seven; one of them is read on the ground', () => {
-  assert.deepEqual(SQUAD_LINES, ['lift', 'down', 'rejoin']);
+test('the lines: those of a run with companions, the special infected after the three of the squad, before the seven; one of them is read on the ground', () => {
+  assert.deepEqual(SQUAD_LINES, ['lift', 'down', 'rejoin', 'mole', 'gong', 'lamps']);
   assert.deepEqual(GROUND_LINES, ['down']);
-  assert.deepEqual(COACH_LINES, ['lift', 'down', 'rejoin', 'take', 'box', 'cap', 'sleeper', 'saved', 'gate', 'speaker']);
+  assert.deepEqual(COACH_LINES, ['lift', 'down', 'rejoin', 'mole', 'gong', 'lamps', 'take', 'box', 'cap', 'sleeper', 'saved', 'gate', 'speaker']);
   assert.deepEqual(SEVEN, ['take', 'box', 'cap', 'sleeper', 'saved', 'gate', 'speaker']);
   for (const id of COACH_LINES) assert.ok(id.length <= 40, `${id}: the save keeps ids of 40 characters at the most`);
 });

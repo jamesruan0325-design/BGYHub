@@ -655,9 +655,9 @@ function atTheGate(options) {
   return s;
 }
 
-test('parts: the list of a run is checkpoint, use, doors, gate, squad, road, items, survivor, touch, guide, omens, sound, coach, squadtalk, squadblip, tidy', () => {
+test('parts: the list of a run is checkpoint, use, doors, gate, squad, road, specials, items, survivor, touch, guide, omens, sound, coach, squadtalk, squadblip, tidy', () => {
   const s = stage();
-  assert.deepEqual(s.campaign.parts.map((p) => p.name), ['checkpoint', 'use', 'doors', 'gate', 'squad', 'road', 'items', 'survivor', 'touch', 'guide', 'omens', 'sound', 'coach', 'squadtalk', 'squadblip', 'tidy']);
+  assert.deepEqual(s.campaign.parts.map((p) => p.name), ['checkpoint', 'use', 'doors', 'gate', 'squad', 'road', 'specials', 'items', 'survivor', 'touch', 'guide', 'omens', 'sound', 'coach', 'squadtalk', 'squadblip', 'tidy']);
   assert.deepEqual(s.snap().gate, { id: null, state: 'none' }, 'no chapter yet');
 });
 
@@ -912,6 +912,23 @@ test('gate: the refills of its hold take their share of runners from the gate\'s
   // What the hold tells the director carries the number.
   assert.equal(gateHold(CONFIG.campaign, { solo: true, step: 0, elapsed: 0, seconds: 60, notices: 0 }).runners, 0.35);
   assert.equal(gateHold(CONFIG.campaign, { solo: false, step: 0, elapsed: 0, seconds: 60, notices: 0 }).runners, 0.5);
+});
+
+test('gate: a squad of four that meets the three special infected is told of the runners a notice of its own brings, and the director of as many', () => {
+  const S = CONFIG.campaign.specials;
+  const own = S.gate.notice;
+  const on = S.on;
+  // (Its own number and the squad's may be the same in the end; the rule is tried with one that is not.)
+  try {
+    for (const [is, wanted] of [[1, G.squad.notice + 4], [0, G.squad.notice]]) {
+      S.gate.notice = G.squad.notice + 4;
+      S.on = is;
+      const s = atTheGate({ seed: 3 });
+      assert.equal(s.campaign.part('gate').hold.perNotice, wanted, `on: ${is}`);
+      s.run(15.2);
+      assert.deepEqual(s.of('campaign:notice').map((e) => [e.n, e.runners]), [[1, wanted]], `on: ${is}`);
+    }
+  } finally { S.gate.notice = own; S.on = on; }
 });
 
 test('gate: standing still never starts it; one second of the use control does, once, and the director holds', () => {
@@ -1196,7 +1213,7 @@ function botRun(kind, { seed = 1, most = 400, set = null } = {}) {
     s.campaign.botKind = kind;
     const level = s.campaign.chapter.level;
     const ground = s.campaign.chapter.fields.route;
-    const log = { fired: 0, used: [], offGround: 0, habits: new Set(), walkedInto: 0 };
+    const log = { fired: 0, used: [], offGround: 0, habits: new Set(), walkedInto: 0, beyond: null };
     let steps = 0;
     while (s.snap().state === 'playing' && steps < most * 60) {
       s.campaign.bot(STEP);
@@ -1241,6 +1258,7 @@ function botRun(kind, { seed = 1, most = 400, set = null } = {}) {
       if (!ground.isWalkable(s.player.pos.x, s.player.pos.z)) log.offGround += 1;
       s.step();
       steps += 1;
+      if (log.beyond === null && s.player.pos.z < -233) log.beyond = s.snap().time;
     }
     return { s, log, seconds: steps / 60 };
   } finally {
@@ -1286,11 +1304,13 @@ test('bot: the idle bot works the first chain within seconds, starts the gate wi
   // The use control was held at the control box and nowhere else.
   assert.ok(log.used.length >= 60 && log.used.length < 150, `${log.used.length} steps of the use control`);
   for (const [x, z] of log.used) assert.ok(Math.hypot(x - 5.5, z + 230.5) <= R.useRange + 0.1, `use held at ${x}, ${z}`);
-  // It held until the gate let it through: the hold ended by its passing, right after step 2.
+  // It held until the gate let it through, and went right after step 2. The hold ends when the last of the four
+  // has passed: whoever lies on the ground then keeps it on until they are up and through.
   const t0 = s.at('campaign:gate', (e) => e.state === 'start')[0];
   const end = s.heard.find((h) => h.name === 'campaign:gate' && h.e.state === 'end');
   assert.equal(end.e.why, 'passed');
-  assert.ok(end.time - t0 >= 30 && end.time - t0 < 30 + G.slide + 6, `through ${(end.time - t0).toFixed(1)} s after the start`);
+  assert.ok(log.beyond - t0 >= 30 && log.beyond - t0 < 30 + G.slide + 3, `through ${(log.beyond - t0).toFixed(1)} s after the start`);
+  assert.ok(end.time >= log.beyond && end.time - t0 < G.steps * G.stepTime, `the hold was over ${(end.time - t0).toFixed(1)} s after the start`);
   assert.equal(log.walkedInto, 0, 'it never walked into a shut door');
   assert.equal(log.offGround, 0, 'and never left the open ground');
   for (const habit of ['chain', 'gate', 'walk']) assert.ok(log.habits.has(habit), `the habit ${habit} had steps`);
@@ -1300,7 +1320,8 @@ test('bot: the idle bot works the first chain within seconds, starts the gate wi
 test('bot: the shooter does the same, fighting; it leaves the loudspeaker alone unless its number says otherwise', () => {
   const { s, log, seconds } = botRun('shooter', { seed: 2 });
   assert.equal(s.snap().state, 'done', `finished after ${seconds.toFixed(0)} s (at ${s.snap().metres.toFixed(0)} m, ${s.snap().zone})`);
-  assert.deepEqual(s.of('campaign:ring').filter((e) => e.state === 'done').map((e) => e.id), ['shutterA', 'gate', 'shutterB']);
+  // (The fuse box of a street whose lamps are out is on nobody's way: test/campaign-snuffer.test.js.)
+  assert.deepEqual(s.of('campaign:ring').filter((e) => e.state === 'done' && e.kind !== 'fuse').map((e) => e.id), ['shutterA', 'gate', 'shutterB']);
   assert.equal(CONFIG.campaign.bot.speaker, 0, 'off as the game ships');
   assert.deepEqual(s.of('campaign:speaker'), []);
   assert.equal(log.habits.has('speaker'), false);

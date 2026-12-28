@@ -10,6 +10,7 @@
 //     reach, MED while a box is carried; held state for as long as a finger is on one, beside the
 //     keys; a finger that slides off has let go; two fingers at once; both languages
 //   B-13: auto-fire never fires at a sleeping infected, the fire button does, the aim friction stays
+//   noAutoFire: nor at a creature whose definition says so (the journey's Gong-Beater), awake
 //   B-15: a lamp post hides nobody, to the eye and to the test of a whole body
 //   B-24: a bot that is down makes for no chain and no control box
 //   E-7: the loudspeaker and a thumb. While the hold runs and the loudspeaker plays, its bracket is
@@ -692,6 +693,62 @@ test('B-13: auto-fire never fires at a sleeping infected; the fire button does; 
     }
     assert.ok(shots() > before, 'awake under the crosshair, it is fired at without a finger on the button');
   }
+});
+
+// ---- ... and where the view is eased to when the crosshair passes just over it ----------------------------------------
+
+test('the pull at a target: a crosshair just over the Gong-Beater\'s hat is eased to its head, over anybody else to the chest', () => {
+  for (const type of ['gong', 'walker']) {
+    const s = stage({ god: true });
+    s.start();
+    s.run(0.5);
+    const p = s.player;
+    const dist = 4;
+    for (const z of [...s.ctx.zombies.list]) s.ctx.zombies.remove(z);
+    s.ctx.zombieBrains = { gong: { think() {} } };
+    const z = s.ctx.zombies.spawn(type, p.pos.x - Math.sin(p.yaw) * dist, p.pos.z - Math.cos(p.yaw) * dist, { speedMul: 0 }, { rise: false });
+    s.ctx.zombies.update(1e-3);
+    const at = () => p.pos.y + CONFIG.player.eyeHeight + Math.tan(p.pitch) * (dist - (type === 'gong' ? 0 : z.radius));
+    p.pitch = Math.atan2(z.height + 0.12 - (p.pos.y + CONFIG.player.eyeHeight), dist);
+    s.run(0.6);
+    const head = z.headY - z.pos.y;
+    if (type === 'gong') assert.ok(Math.abs(at() - head) < z.def.headRadius, `${at().toFixed(2)} m, its head at ${head.toFixed(2)} m`);
+    else assert.ok(at() < z.height * 0.8, `${at().toFixed(2)} m of ${z.height.toFixed(2)} m`);
+  }
+});
+
+// ---- a creature the trigger is the thumb's for: the definition's flag noAutoFire ------------------------
+
+test('noAutoFire: auto-fire never fires at one whose definition says so, awake as it is; the fire button does; without the flag it is fired at', () => {
+  const s = stage({ god: true });
+  s.start();
+  s.run(0.5);
+  const p = s.player;
+  const dist = 3;
+  for (const z of [...s.ctx.zombies.list]) s.ctx.zombies.remove(z);
+  s.ctx.zombieBrains = { ...s.ctx.zombieBrains, gong: { think() {} }, snuffer: { think() {} } };
+  const put = (type) => {
+    const z = s.ctx.zombies.spawn(type, p.pos.x - Math.sin(p.yaw) * dist, p.pos.z - Math.cos(p.yaw) * dist, null, {});
+    assert.ok(z && !z.dormant, `${type} stands there awake`);
+    p.pitch = Math.atan2(z.height * 0.6 - (p.pos.y + CONFIG.player.eyeHeight), dist);
+    return z;
+  };
+  const shots = () => s.of('weapon:fire').length;
+  assert.equal(CONFIG.campaign.zombies.gong.noAutoFire, true);
+  const gong = put('gong');
+  s.run(2);
+  assert.equal(shots(), 0, 'two seconds with the crosshair on it: not a shot');
+  s.finger.press(4, ...s.centre('fire'));
+  s.run(0.2);
+  s.finger.lift(4);
+  s.run(0.2);
+  assert.ok(shots() >= 1 && s.of('weapon:fire')[0].hitZombie && gong.health < gong.maxHealth, 'the thumb\'s own shot does');
+  s.ctx.zombies.remove(gong);
+  s.run(0.5);
+  const before = shots();
+  const other = put('snuffer');
+  s.run(1.5);
+  assert.ok(shots() > before && other.health < other.maxHealth, 'one without the flag is fired at unasked');
 });
 
 // ---- E-7: the loudspeaker and a thumb ---------------------------------------------------------------------
@@ -1397,7 +1454,10 @@ test('thumbs: it plays the whole chapter through the touch layer, writing nothin
   for (const role of ['move', 'look', 'fire', 'reload', 'swap', 'use']) assert.ok(roles[role] >= 1, `it touched "${role}": ${JSON.stringify(roles)}`);
   for (const role of Object.keys(roles)) assert.ok(['move', 'look', 'fire', 'reload', 'swap', 'use', 'med'].includes(role), `it touched "${role}"`);
   // The gate was started with USE held at the control box; the shutters by standing still at their chains.
-  assert.deepEqual(s.of('campaign:ring').filter((e) => e.state === 'done').map((e) => [e.id, e.by]), [['shutterA', 'still'], ['gate', 'use'], ['shutterB', 'still']]);
+  // (The fuse box of a street whose lamps are out is on nobody's way, and is worked by standing still too.)
+  const rings = s.of('campaign:ring').filter((e) => e.state === 'done');
+  assert.deepEqual(rings.filter((e) => e.kind !== 'fuse').map((e) => [e.id, e.by]), [['shutterA', 'still'], ['gate', 'use'], ['shutterB', 'still']]);
+  assert.ok(rings.every((e) => e.kind !== 'fuse' || e.by === 'still'));
   const fired = s.of('weapon:fire');
   const kills = s.of('zombie:killed');
   assert.ok(fired.length > 50 && kills.length > 20, `${fired.length} shots, ${kills.length} kills`);

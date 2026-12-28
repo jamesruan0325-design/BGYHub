@@ -767,17 +767,191 @@ export const CONFIG = {
         keep: { rescue: 8, special: 6, tide: 5, talk: 3 }, look: 0.5,
         standers: 24, hush: 9, burster: 8, butcher: 30, spitter: 26,
         low: 40, far: 16, farFor: 3, supplies: 8, hangFrom: 3, after: 5,
-        most: { standers: 2 },
+        mole: 24,
+        gong: 45,                        // metres within which somebody says that the Gong-Beater is in sight
+        most: { standers: 2, gong: 1, gongSeen: 1, gongAlarm: 1 },
       },
       blip: { gain: 0.05, note: 0.07, gap: 0.085, notes: { zhou: [196, 247], hui: [330, 415], shitou: [523, 659] } },
     },
-    // The campaign's own infected (milestone 3). The six types above keep their numbers.
+    // The journey's own infected. Three of them, each thought for by a brain of its own
+    // (src/campaign/special/, through the seam of src/minds.js); the six types above keep their
+    // numbers, and these stand here and not beside them because the wave game has none of them.
+    // The form is that of `zombies` above. brain: which of ctx.zombieBrains thinks for it, and so
+    // the name of its block in `specials` below. noAutoFire: the touch page's auto-fire never
+    // fires at it. shy: companions leave it alone until its brain says otherwise. apart: the
+    // director does not count it among the awake until its brain says otherwise (src/minds.js).
+    // None is staggered by a blow or strikes as the horde does: what they do to a survivor is in
+    // `specials`, and staggerChance, attackRange and the two seconds beside it are not read by it.
     zombies: {
-      tunneler: { health: 180, speed: 6.0, ring: 1.2, tell: 0.7, escape: 2.5, exposed: 3, hold: 8, damage: 6,
-                  victimMul: 0.5, kick: 1, stun: { within: 3, time: 2 }, max: 3 },
-      gong:     { health: 120, speed: 1.4, strokeEvery: 2.4, heard: 60, sees: 18, noAutoFire: true,
-                  alarm: { strokes: 3, gap: 0.6, wake: 35, runners: 6, every: 20 }, brass: { rings: 3, within: 4 } },
-      snuffer:  { health: 90, speed: 6.5, strike: 1.5, lamps: 3, darkAt: 2 },
+      // The Mole. speed: metres a second through the ground. damage: health a second while it holds.
+      mole: {
+        id: 'mole', name: '地鼠', health: 180, speed: 6.0, speedJitter: 0,
+        damage: 6, attackRange: 1.6, attackWindup: 0.3, attackCooldown: 1,
+        radius: 0.45, height: 1.8, headRadius: 0.22, scale: 1.06, score: 300, staggerChance: 0,
+        brain: 'mole', apart: true,
+      },
+      // The Gong-Beater. 120 health is one head shot of the pistol. speed: its walk on the round.
+      gong: {
+        id: 'gong', name: '敲锣人', health: 120, speed: 1.4, speedJitter: 0,
+        damage: 0, attackRange: 1.35, attackWindup: 0.4, attackCooldown: 1,
+        radius: 0.36, height: 1.86, headRadius: 0.2, scale: 1.02, score: 250, staggerChance: 0,
+        brain: 'gong', noAutoFire: true, shy: true, apart: true,
+      },
+      // The Lamp-Snuffer. It runs at `speed` from lamp to lamp and hurts nobody.
+      snuffer: {
+        id: 'snuffer', name: '灭灯人', health: 90, speed: 6.5, speedJitter: 0,
+        damage: 0, attackRange: 1.35, attackWindup: 0.4, attackCooldown: 1,
+        radius: 0.32, height: 1.84, headRadius: 0.18, scale: 1.02, score: 250, staggerChance: 0,
+        brain: 'snuffer',
+      },
+    },
+    // What the three do and when they come (src/campaign/specials.js; the file of each in
+    // src/campaign/special/). on: 1; at 0 none of them is made, drawn, drawn for at random, shown
+    // or said, and a run of four is the run it was before there were any. They come to a squad
+    // only: whoever walks alone (squad.size 1) meets none. Each draws from a random stream of its
+    // own, so that none of them moves another draw of the run. count: how many of its kind a
+    // chapter holds at most; 0 leaves that one out and changes nothing for the other two.
+    specials: {
+      on: 1,
+      beat: 0.25,                        // seconds between two looks at whether one is to come and what became of the living
+      meet: 30,                          // metres within which a survivor who has one in free sight has met it (what the tools count)
+      // The gate's hold in a run that has the three: these numbers take the place of events.gate.squad's
+      // (gateSize, src/campaign/pacing.js); its refill and its share of runners stand. With the squad's own
+      // the hold was where a newcomer lost first tries and nothing else was: all 7 of 40 with the three,
+      // all 6 of 40 without them, all 4 of 40 without the Gong-Beater alone. A fall on the road is lifted;
+      // in the hold the player fell when the companions lay there already, and seven of ten such tries were lost.
+      //   The newcomer, 40 first tries each on the same seeds, health lost in the hold, tries in which
+      //   they fell in it, and first tries that arrived:
+      //     [14, 12] notice 3   33 ± 6   9   83 % ± 6
+      //     [10, 12] notice 3   25 ± 5   7   88 ± 5
+      //     [14, 8]  notice 3   30 ± 5   8   88 ± 5
+      //     [12, 10] notice 2   26 ± 4   6   93 ± 4
+      //     [10, 10] notice 1   18 ± 4   4   93 ± 4; on 40 other seeds, twice, 1 and 2 fell in it, which is no hold
+      //   With the Gong-Beater's numbers as they are below, 80 first tries each (the last on other seeds), and
+      //   in how many of the runs they fell anywhere:
+      //     [14, 12] notice 3   32 ± 4  20   76 % ± 5   36 % ± 5
+      //     [13, 11] notice 3   29 ± 4  11   83 ± 4     30 ± 5
+      //     [12, 10] notice 2   20 ± 3   7   88 ± 4     26 ± 5
+      //   and [12, 10] on 60 fresh seeds: 95 % ± 3 arrived at the first try, all 60 in the end, and they fell in
+      //   20 % ± 5 of the runs, where 27 is the least the mode asks for. A larger hold is the one thing found that
+      //   makes them fall oftener (by 5 % ± 5 on the same seeds), and it costs 11 % ± 5 of the first tries, at the gate.
+      gate: { awake: [12, 10], notice: 2 },
+      // The Mole holds one survivor by the legs and leaves them everything else.
+      mole: {
+        count: 3,                        // in a chapter at most, and never more than one alive
+        from: 'market',                  // the zone from which the first may come
+        every: 40,                       // seconds at least between the end of one and the next
+        // (Five of them, 20 s apart, were tried for more danger between the market and the gate: 1.3 a run came
+        // where 1.1 had, and in 80 first tries nothing else moved; the player fell in 25 % of them and not in 26.)
+        first: 20,                       // ... and from the beginning of a try: who starts again at a checkpoint looks round them first
+        // None sets out while the director stands in one of these states: a tide is trouble enough
+        // by itself, the lull after it is there to breathe in, and at the gate and in a shelter there
+        // is nothing to dig in. (Nor while somebody is on the ground: special/mole.js.) What has set
+        // out comes on through a tide; the gate's hold and a shelter send it away.
+        notIn: ['tide', 'lull', 'hold', 'rest'],
+        // Never dug under one of these zones: a bridge is stone, a shelter has a floor. Elsewhere it
+        // digs where somebody could walk, so round houses, walls, stalls and cars and never under them.
+        notUnder: ['bridge', 'shelterA', 'shelterB'],
+        // (The checkpoint before the gate was tried as well, so that they come to the hold unhurt: they fell
+        // in it in 17 % ± 4 of 80 tries where 23 ± 7 % had, and 41 of the 80 met no Mole at all, where 14 did.)
+        band: [14, 34],                  // metres of path from the nearest survivor at which its heap first shows, unseen
+        // None sets out while the Gong-Beater walks within so many metres of the player and has not turned
+        // its back on them (nor while its alarm rings): twice its light's length. Whoever stands in the
+        // dark there until it has passed is not to be driven out into the light.
+        fromGong: 28,
+        patience: 4,                     // seconds it waits in the ground, with nobody it may take or no way to them, before it goes
+        chase: 20,                       // seconds it digs after somebody at most: who runs is not caught
+        // What shows while it digs: a heap of earth 1.5 times the one the dead rise from (metres
+        // across), and behind it, every `trail.every` metres, loose earth that lies `trail.life` seconds.
+        heap: 1.8, trail: { every: 0.6, across: 0.75, life: 2.6 },
+        // The ground cracks in a ring of `ring` metres under its victim for `crack` seconds; the ring
+        // stays where it opened. Whoever is `escape` metres from its middle when it closes is not held:
+        // it comes up with nothing in its hands and stands open to fire for `exposed` seconds.
+        //
+        // crack: 1.0, was 0.7 in the design. The sum: a person begins to push the stick 0.35 s after the
+        // ring is there; the body gets to 5.2 m a second at 55 m a second each second, which costs 0.25 m
+        // of the way. In 0.7 s that is (0.7 - 0.35) x 5.2 - 0.25 = 1.57 m: nobody got out. In 1.0 s it is
+        // (1.0 - 0.35) x 5.2 - 0.25 = 3.13 m, and the thumb has 0.12 s to spare for its way up the glass.
+        ring: 1.2, crack: 1.0, escape: 2.5, exposed: 3,
+        under: 1.0,                      // metres from its victim at which its heap has reached them, and the ring opens
+        again: 1,                        // how often it digs once more after it came up with nothing
+        hold: 8,                         // seconds it holds at most (its harm a second is its `damage` above)
+        bite: 0.5,                       // seconds between two bites of that harm: every step of it would be a cry a step
+        grip: 1.15,                      // metres before its victim's feet at which it stands while it holds: at the foot of their view
+        // (Whoever is free kicks it off in rules.kickTime seconds from within rules.useRange.)
+        victimMul: 0.5,                  // what a round of the one it holds counts against it
+        stun: { within: 3, seconds: 2 }, // whatever bursts within `within` metres of it stuns it for so long, above the ground
+        // The companions: how often one sees the ground crack under their own feet in time to run, and
+        // after how long; a free one within `kick` metres of path goes and kicks, the others shoot. When it
+        // still holds after `late` seconds (nobody was that near, and nobody had a line of fire that did not
+        // pass the one it holds), the nearest within `come` metres goes as well.
+        mates: { dodge: 0.5, after: 0.35, kick: 7, late: 1, come: 18 },
+        // On the screen (src/hud.js): the arc stands on the side its heap comes from while it comes for the player,
+        // from `from` metres on; while it holds them it stands only when the Mole is more than `aside` degrees off
+        // the middle of the view. Degrees between two positions of the arc; metres nearer than which there is no side.
+        hud: { from: 16, aside: 30, step: 3, near: 0.4 },
+        up: 0.9, rise: 0.35, sink: 0.6, // how deep it stands when it is up (metres below the ground: it shows from the chest), and the seconds up and down
+      },
+      // The Gong-Beater walks a round in Old Street with a lantern and wakes it when it sees the player.
+      gong: {
+        count: 1,
+        zone: 'oldstreet',               // the zone its rounds lie in (the level's `rounds`; one of them is drawn)
+        within: 60,                      // metres of the way before its round begins at which it is made, on a hidden part of it
+        wait: 0.6,                       // seconds it stands at a corner of the round before it turns
+        stroke: 2.4, heard: 60,          // a stroke of the gong every so many seconds, heard so many metres off
+        // What it sees is what its lantern lights: so many metres ahead, and so many degrees to either
+        // side. The light lies on the ground in that shape (src/campaign/special/gonglight.js), cut off
+        // where a wall stands. It sees the player alone, on their feet: a companion in its light, or
+        // somebody on the ground, sets nothing off.
+        // sees: 14, was 18. A squad that waits for its moment gets past the three rounds unseen within 31, 37 and
+        // 36 s, where it took 34, 52 and 42 (lintLevel, stats.rounds, the slowest start), and with `lead`
+        // below in step with it the squad is ahead of the player again while they are near it.
+        sees: 14, view: 40,
+        // Seconds the player may stand in its light: it has stopped, turned and lifted its stick by then,
+        // and the first stroke of the alarm falls. Out of the light before that, it goes on with its round.
+        //
+        // 1.2, was 0.8. The sum, as for the Mole's ring: who is seen begins to move 0.35 s later and gets
+        // (0.8 - 0.35) x 5.2 - 0.25 = 2.1 m in what is left of 0.8 s, and 4.2 m in what is left of 1.2: from the
+        // middle of the light to its edge 5 m before it. The newcomer was out in time in 8 of the 76 times they
+        // stood in its light with 0.8, in 8 of 55 with 1.0 and in 42 of 181 with 1.2.
+        notice: 1.2,
+        turn: 1.2,                       // seconds it looks back to where a round came from that struck it
+        // The alarm: `strokes` strokes `gap` seconds apart. Killed before the last of them has fallen it
+        // has woken nobody. With the last every Stander within `wake` metres wakes, a tide starts (where
+        // none runs, and no event holds), and `runners` runners come at once and again every `every`
+        // seconds, `most` in all, until it is dead or the player is `far` metres off. It stands and beats
+        // on, every `beat` seconds.
+        alarm: { strokes: 3, gap: 0.6, wake: 35, beat: 1.2, runners: 3, every: 20, most: 6, far: 60 },
+        // A round that strikes its body from the front half strikes the gong: it rings, and hurts nobody.
+        // `rings` of them within `within` seconds are an alarm as well.
+        brass: { rings: 3, within: 4 },
+        // The companions keep out of its light until it has rung: `spare` metres and degrees more than
+        // it lights, and nobody leads the player while it walks within `lead` metres of them (its light's
+        // length and what they keep clear of it) and has not turned its back on them.
+        // lead: 16, was 28 (what a companion is ahead on top): from 28 m on nobody was to be seen for most of
+        // Old Street. While the player walked within 28 m of it a companion was in the picture in 30 % of
+        // moments with 28, in all of Old Street in 38 % (without it: 73 %), and in 55 and 56 % with 20, on the
+        // same 40 seeds; on 80 seeds in 52 and 57 % with 20 and in 67 and 66 % with 16 and the shorter light.
+        squad: { spare: [2, 15], lead: 16 },
+        // On the screen: a stroke's arc stands for `show` seconds, with one wave, two from `near[1]`
+        // metres and three from `near[0]` (nearer than `at` metres it has no side and there is none).
+        hud: { show: 1.1, near: [20, 40], at: 1.5, step: 3 },
+      },
+      // The Lamp-Snuffer runs from lamp to lamp of one zone and puts them out.
+      snuffer: {
+        count: 1,
+        within: 30,                      // metres of the way before its zone's first lamp at which it may come, from a hidden place ahead
+        band: [14, 34],                  // metres of path from the nearest survivor at which it is made
+        reach: 1.2,                      // metres from a lamp post at which its hook reaches the lamp
+        strike: 1.5,                     // seconds of a strike; the lamp is out when it lands
+        lamps: 3,                        // lamps it puts out at most before it runs for the next zone or an entry
+        // With so many lamps of a zone out the dark holds there: hidden places in it may be used from
+        // director.spawn.darkBandMin metres instead of band[0]. A fuse box (the level's `fuses`)
+        // lights them again: rules.fuseTime seconds at it, then one lamp every `relight` seconds.
+        dark: 2, relight: 0.5,
+        turn: 0.9,                       // radians a second at which the Standers of a lamp that went out turn to the nearest that burns
+        tell: 45,                        // metres from the player within which it is told: a companion's line, the first-time line, the fuse box on the radar
+      },
     },
     // The touch page's own numbers. tideMul: a tide's total is multiplied by it there. bracket: while the
     // gate is held and its loudspeaker plays, the loudspeaker's bracket is never smaller than this many CSS
@@ -842,6 +1016,8 @@ export const CONFIG = {
     coach: {
       show: 6, least: 2, gap: 4, drop: 20, fight: 4, cap: 3, gateBox: 20, take: 6, viewShare: 0.8,
       sleeper: 12, sleeperShare: 0.5, sleeperCalm: 15, lift: 26,
+      mole: 20,
+      gong: 45,                          // metres within which the Gong-Beater is in view while the line about it comes up
     },
     // The screens of the mode (src/hud.js, src/main.js). endView: where the finished screen of a
     // chapter looks from and at, each [x, y, z] in the chapter's own metres; the view sways `sway`
@@ -860,7 +1036,7 @@ export const CONFIG = {
     // an empty one, and how loud a beat is at each end (soft, loud; 1 is the wave game's loudest);
     // first: seconds from the fall to the first beat. creak: seconds between metal creaks while
     // the director is in Dread. chainY, gateY, wakeY: metres above the ground at which a chain,
-    // the gate's motor and a sleeper's throat sound.
+    // the gate's motor and a sleeper's throat sound; lampY: a street lamp's head, where it buzzes and breaks.
     // dip: the lamps before a tide (src/campaign/omens.js): every burning lamp within `reach`
     // metres of the player dips once for each entry of `at`. An entry is the share of the
     // warning's seconds at which a dip begins; it lasts `width` of them, falls to `depth` of the
@@ -868,7 +1044,7 @@ export const CONFIG = {
     sound: {
       cueVoices: 4, cross: 2, lullFade: 6, roomIn: 0.4, warnAt: 25, notice: { lead: 1.15, seconds: 6 },
       heart: { slow: 1.0, fast: 0.36, soft: 0.55, loud: 1, first: 0.7 },
-      creak: [6, 13], chainY: 1.5, gateY: 0.6, wakeY: 1.4,
+      creak: [6, 13], chainY: 1.5, gateY: 0.6, wakeY: 1.4, lampY: 7,
       dip: { reach: 60, at: [0.1, 0.5], width: 0.24, depth: 0.3, fall: 0.2, rise: 0.4 },
     },
   },

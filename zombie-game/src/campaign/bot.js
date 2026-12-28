@@ -67,21 +67,31 @@ import { createChain } from './bot/chain.js';
 import { createGate } from './bot/gate.js';
 import { createWalk } from './bot/walk.js';
 import { createLie, createLift } from './bot/mates.js';
+import { createMole } from './bot/mole.js';
+import { createGong } from './bot/gong.js';
+import { createFuse } from './bot/fuse.js';
 import { createThumbs, LIMITS as THUMBS } from './bot/thumbs.js';
 import { CONFIG } from '../config.js';
+import { isShy, isUnder } from '../minds.js';
 
 /** The habits in the order they are tried, and which bots have each. */
 export const HABITS = [
   { make: createReload, bots: ['shooter', 'thumbs'] },
   { make: createMedicine, bots: ['shooter', 'thumbs'] },
   { make: createHands, bots: ['shooter', 'thumbs'] },
+  // The ground cracks under its feet, or the Mole has it or a companion by the legs: before any fight.
+  { make: createMole, bots: ['shooter', 'thumbs'] },
   { make: createSpeaker, bots: ['shooter', 'thumbs'] },
+  // Out of the Gong-Beater's light, and behind it when it has gone by (nothing awake at arm's length).
+  { make: createGong, bots: ['shooter', 'thumbs'] },
   { make: createFight, bots: ['shooter', 'thumbs'] },
   { make: createCareful, bots: ['shooter', 'thumbs'] },
   // Beside companions (src/campaign/bot/mates.js): on the ground it waits for the one who comes;
   // on its feet it goes to one of them who is on the ground, when nothing awake is near.
   { make: createLie, bots: ['shooter', 'idle', 'thumbs'] },
   { make: createLift, bots: ['shooter', 'thumbs'] },
+  // The street is lit again before anything is looked for in it (src/campaign/bot/fuse.js).
+  { make: createFuse, bots: ['shooter', 'thumbs'] },
   // A thing that lies near comes before a chain or the gate: the table is emptied before the
   // shutter goes up, and the errand is over in a few seconds either way.
   { make: createTake, bots: ['shooter', 'thumbs'] },
@@ -229,6 +239,10 @@ export function createBot(ctx, chapter, kind = () => 'shooter') {
     awake: [],
     /** Sleeping Standers it has noticed, the nearest first: {z, d, seen}. */
     asleep: [],
+    /** Those it has noticed that are to be left alone (the journey's Gong-Beater before its alarm): {z, d, seen}. */
+    shy: [],
+    /** Seconds between a thing being there to notice and this player acting on it. */
+    reaction: REACTION,
     /** The eye, in the world. */
     eye: origin,
 
@@ -341,6 +355,7 @@ export function createBot(ctx, chapter, kind = () => 'shooter') {
     memory.clear();
     me.awake.length = 0;
     me.asleep.length = 0;
+    me.shy.length = 0;
     clock = 0;
     senseIn = 0;
     seeded = false;
@@ -357,15 +372,17 @@ export function createBot(ctx, chapter, kind = () => 'shooter') {
     // mouse player's, or CONFIG.campaign.bot.reaction when a measurement sets one for the keys.
     const forced = CONFIG.campaign.bot ? CONFIG.campaign.bot.reaction : 0;
     const reaction = body === thumbs ? THUMBS.REACTION : forced > 0 ? forced : REACTION;
+    me.reaction = reaction;
     const list = ctx.zombies ? ctx.zombies.list : [];
     const fx = -Math.sin(p.yaw);
     const fz = -Math.cos(p.yaw);
     const cosView = Math.cos(VIEW_HALF_ANGLE);
     me.awake.length = 0;
     me.asleep.length = 0;
+    me.shy.length = 0;
     for (let i = 0; i < list.length; i++) {
       const z = list[i];
-      if (!z.alive) continue;
+      if (!z.alive || isUnder(z)) continue;
       const dx = z.pos.x - p.pos.x;
       const dz = z.pos.z - p.pos.z;
       const d = Math.hypot(dx, dz);
@@ -380,7 +397,7 @@ export function createBot(ctx, chapter, kind = () => 'shooter') {
       if (!m) continue;
       if (clock - m.last > FORGET) { memory.delete(z); continue; }
       if (clock - m.first < reaction) continue;
-      (z.dormant ? me.asleep : me.awake).push({ z, d, seen, since: clock - m.first });
+      (z.dormant ? me.asleep : isShy(z) ? me.shy : me.awake).push({ z, d, seen, since: clock - m.first });
     }
     for (const z of memory.keys()) if (!z.alive) memory.delete(z);
     me.awake.sort((a, b) => a.d - b.d);

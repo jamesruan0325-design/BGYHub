@@ -67,6 +67,11 @@ const DEATH_EYE_HEIGHT = 0.3;      // far enough above the ground for the rolled
 const DEATH_ROLL = 1.25;           // radians
 const DEATH_PITCH = 0.1;
 const DEATH_SIDE = 0.12;           // metres the head ends up toward the side it fell to
+const TUG_RATE = 9;                // 1/s; how fast a body that is held by the legs leans to where the stick asks
+const TUG_SIDE = 0.14;             // metres the head goes to the side for it
+const TUG_AHEAD = 0.12;            // ... and forward or back
+const TUG_ROLL = 0.05;             // radians
+const TUG_DIP = 0.04;              // metres lower at the end of the lean
 const DOWN_EYE_RATE = 7;           // 1/s; how fast the eye sinks when a mode puts the body down, and comes back up
 
 const DEG2RAD = Math.PI / 180;
@@ -131,6 +136,10 @@ export function createPlayer(ctx) {
      * 0 (the wave game's value) leaves the eye where it is. reset() does not touch it.
      */
     downEye: 0,
+    // (A mode may also set `held`: something has the body by the legs. The wave game's body has no such
+    // field. While it is true the feet stay where they are: nothing moves the body along the ground, it
+    // does not run or jump. All the rest of it is free: it turns, aims, fires, reloads and heals, and
+    // what the stick asks for is answered by the upper body, which leans that way.)
     reset, update, damage, heal, knockback, addViewKick, addTrauma, getEyePosition, getAimDirection,
   };
 
@@ -162,6 +171,8 @@ export function createPlayer(ctx) {
   let dipVel = 0;
   let strafeRoll = 0;
   let sprintBlend = 0;
+  let tugX = 0;             // held by the legs: how far the upper body leans to where the stick asks, right +
+  let tugY = 0;             // ... and forward +, both -1 to 1
 
   let deathTime = 0;
   let deathSide = 1;        // +1: the body falls to its left, -1: to its right
@@ -203,7 +214,7 @@ export function createPlayer(ctx) {
     kickPitch = 0; kickYaw = 0; pendKickPitch = 0; pendKickYaw = 0; trauma = 0; shakeClock = 0;
     owedPitch = 0; owedYaw = 0; climbHold = 0;
     bobPhase = 0; stepIndex = 0; bobWeight = 0; restTime = 0; dipPos = 0; dipVel = 0;
-    strafeRoll = 0; sprintBlend = 0;
+    strafeRoll = 0; sprintBlend = 0; tugX = 0; tugY = 0;
     deathTime = 0; deathSide = 1;
     low = 0;
     placeCamera();
@@ -236,7 +247,7 @@ export function createPlayer(ctx) {
   /**
    * @param {number} amount
    * @param {THREE.Vector3|null} sourcePos where the damage came from (may be a scratch vector)
-   * @param {'melee'|'acid'|'explosion'|'slam'|'charge'} kind
+   * @param {'melee'|'acid'|'explosion'|'slam'|'charge'|'mole'} kind
    * @returns {number} damage actually dealt
    */
   function damage(amount, sourcePos, kind) {
@@ -375,6 +386,10 @@ export function createPlayer(ctx) {
       wantSprint = false;
       maxSpeed = Math.min(maxSpeed, player.crawlSpeed > 0 ? player.crawlSpeed : 0);
     }
+    if (player.held === true) {
+      stayPut(ix, iy, dt);
+      return;
+    }
 
     // World-space wish velocity: forward is (-sin yaw, -cos yaw), right is (cos yaw, -sin yaw).
     const sin = Math.sin(player.yaw);
@@ -397,6 +412,16 @@ export function createPlayer(ctx) {
       player.onGround = false;
       events.emit('player:jump', NO_PAYLOAD);
     }
+  }
+
+  /** Held by the legs: no step, no jump, no slide. The stick is answered by the lean (placeCamera). */
+  function stayPut(ix, iy, dt) {
+    wantSprint = false;
+    jumpBuffer = 0;
+    player.vel.x = 0;
+    player.vel.z = 0;
+    tugX = damp(tugX, ix, TUG_RATE, dt);
+    tugY = damp(tugY, iy, TUG_RATE, dt);
   }
 
   /** A dead body only slides to a halt. */
@@ -442,6 +467,13 @@ export function createPlayer(ctx) {
       pos.y = y0 + v0 * dt - 0.5 * cfg.gravity * dt * dt;
       vel.y = v0 - cfg.gravity * dt;
       if (pos.y <= 0 && vel.y < 0) land(Math.sqrt(Math.max(0, v0 * v0 + 2 * cfg.gravity * y0)));
+    }
+
+    // Held by the legs: neither its own speed nor a crowd moves it off the spot.
+    if (player.held === true && player.alive) {
+      vel.x = 0;
+      vel.z = 0;
+      return;
     }
 
     const dx = vel.x * dt;
@@ -682,6 +714,12 @@ export function createPlayer(ctx) {
     trauma = Math.max(0, trauma - TRAUMA_DECAY * dt);
     shakeClock += dt * SHAKE_SPEED;
 
+    if (player.held !== true && (tugX !== 0 || tugY !== 0)) {
+      tugX = damp(tugX, 0, TUG_RATE, dt);
+      tugY = damp(tugY, 0, TUG_RATE, dt);
+      if (Math.abs(tugX) + Math.abs(tugY) < 0.002) { tugX = 0; tugY = 0; }
+    }
+
     // Down, the eye sinks to the ground, and it comes back up on standing. Nothing here runs for
     // a body that was never put down.
     if (player.downed || low > 0) {
@@ -730,11 +768,18 @@ export function createPlayer(ctx) {
     let roll = strafeRoll + shake * SHAKE_ROLL * wobble(shakeClock, 2);
     let eyeY = pos.y + eyeHeight();
     let side = 0;   // metres along the body's right vector
+    let ahead = 0;  // metres along its forward one
 
     if (player.alive) {
       const bob = bobWeight * (1 - ads * BOB_ADS_DAMP);
       eyeY += dipPos + (Math.cos(2 * bobPhase) - 1) * 0.5 * lerp(BOB_Y_WALK, BOB_Y_SPRINT, sprintBlend) * bob;
       side = Math.sin(bobPhase) * BOB_X * bob;
+      if (tugX !== 0 || tugY !== 0) {
+        side += tugX * TUG_SIDE;
+        ahead = tugY * TUG_AHEAD;
+        roll -= tugX * TUG_ROLL;
+        eyeY -= Math.abs(tugY) * TUG_DIP;
+      }
     } else {
       // Death camera: the head drops like a falling body, thuds once, and the view rolls onto its side.
       const fall = clamp01(deathTime / DEATH_FALL_TIME);
@@ -749,6 +794,10 @@ export function createPlayer(ctx) {
     }
 
     camera.position.set(pos.x + Math.cos(player.yaw) * side, eyeY, pos.z - Math.sin(player.yaw) * side);
+    if (ahead !== 0) {
+      camera.position.x -= Math.sin(player.yaw) * ahead;
+      camera.position.z -= Math.cos(player.yaw) * ahead;
+    }
     camera.rotation.set(clamp(pitch, -VIEW_PITCH_LIMIT, VIEW_PITCH_LIMIT), yaw, roll);
 
     if (camera.aspect !== baseFovAspect && camera.aspect > 0) {
@@ -787,7 +836,8 @@ export function createPlayer(ctx) {
     if (k > 0) addTrauma(0.75 * k);
   });
   events.on('player:hurt', (e) => {
-    if (e && e.amount > 0) addTrauma(clamp(0.3 + e.amount * 0.015, 0.3, 0.75));
+    // (What holds the legs bites twice a second: a view that is thrown about by it could not aim at it.)
+    if (e && e.amount > 0) addTrauma(e.kind === 'mole' ? 0.12 : clamp(0.3 + e.amount * 0.015, 0.3, 0.75));
   });
   // A paused game does not step the player, yet the frame behind the menu is still drawn: a
   // screen turned over meanwhile gets its field of view here.

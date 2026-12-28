@@ -11,6 +11,7 @@
 // wordAll() words all of them again when the language changes.
 
 import { loadJSON } from './storage.js';
+import { isUnder } from './minds.js';
 import { t, getLanguage, setLanguage, onLanguageChange, localize, LANGUAGES, LANGUAGE_NAMES, HTML_LANG } from './i18n.js';
 
 const TAU = Math.PI * 2;
@@ -123,6 +124,10 @@ const BLIPS = {
   spitter: { shape: 'ring', r: 2.9, hazard: false },
   exploder: { shape: 'dot', r: 2.7, hazard: true },
   brute: { shape: 'square', r: 3.3, hazard: false },
+  // The journey's own three.
+  mole: { shape: 'ring', r: 3.6, hazard: false },
+  gong: { shape: 'dot', r: 2.6, hazard: false, lamp: true },
+  snuffer: { shape: 'tri', r: 3, hazard: false },
 };
 
 // ---------------------------------------------------------------------------------------------------
@@ -160,6 +165,9 @@ const MOTION = {
     { opacity: 0 }, { opacity: 1, offset: 0.08 }, { opacity: 1, offset: BOSS_WARN_FADE_AT }, { opacity: 0 }] },
   bump: { ms: 220, easing: 'ease-out', frames: [{ transform: 'scale(1.14)' }, { transform: 'scale(1)' }] },
   comboBump: { ms: 260, easing: 'ease-out', frames: [{ transform: 'scale(1.4)' }, { transform: 'scale(1)' }] },
+  // A stroke of the Gong-Beater's gong (a campaign run): the arc stands and fades within the time to the next.
+  toll: { ms: 1100, easing: 'linear', frames: [
+    { opacity: 0.35 }, { opacity: 1, offset: 0.06 }, { opacity: 1, offset: 0.55 }, { opacity: 0 }] },
   dry: { ms: 240, easing: 'linear', frames: [
     { transform: 'translateX(0)' }, { transform: 'translateX(-.3rem)', offset: 0.25 },
     { transform: 'translateX(.25rem)', offset: 0.6 }, { transform: 'translateX(0)' }] },
@@ -422,6 +430,7 @@ function readPalette() {
     boss: rgba(blood, 1),
     hazard: rgba(sodium, 1),
     pickup: rgba(bone, 0.95),
+    lamp: rgba(token('--gong', '#ffec6e'), 1),
   };
 }
 
@@ -648,6 +657,10 @@ const CG_COACH = {
   lift: ['campaign.coach.lift', 'campaign.coach.touchLift'],
   down: ['campaign.coach.down'],
   rejoin: ['campaign.coach.rejoin'],
+  // The journey's own infected, one line each.
+  mole: ['campaign.coach.mole'],
+  gong: ['campaign.coach.gong'],
+  lamps: ['campaign.coach.lamps'],
 };
 // A line that reads otherwise in a run with companions: there a medicine box can be given, and it is not what
 // gets the player up (a companion is). A run of one keeps the prologue's sentence.
@@ -672,6 +685,14 @@ export function coachParams(args) {
   if (!args || !args.who) return args || null;
   return { ...args, name: SQUAD_MARKS[args.who] ? t(`campaign.squad.name.${args.who}`) : '' };
 }
+/**
+ * The fuse box the radar shows, or null: the one that is wanted (`snuffer`: snapshot().specials.snuffer,
+ * null in a run without it) while the player at (x, z) is within `within` metres of it. Exported for the tests.
+ */
+export function boxOnRadar(snuffer, x, z, within) {
+  const box = snuffer ? snuffer.box : null;
+  return box && Math.hypot(box.x - x, box.z - z) <= within ? box : null;
+}
 // The hint at the foot of a run's first screen: the mode's own, one line with keys and one for the touch pad.
 const CG_HINT = ['campaign.hint.keys', 'campaign.hint.touch'];
 // What the ui:start of a retry carries beside `resume`: the failed screen's own mark (the failure was counted
@@ -684,6 +705,9 @@ const CG_ICON = {
   box: svg('0 0 20 20', '<path fill-rule="evenodd" d="M7 2h6v3h5v13H2V5h5zm1.6 3h2.8V3.6H8.6zM8.8 8v2.3H6.5v2.4h2.3V15h2.4v-2.3h2.3v-2.4h-2.3V8z"/>'),
   // A horn and two bars of sound: the loudspeaker.
   horn: svg('0 0 20 20', '<path d="M2 7.5h3.5L11 3v14l-5.5-4.5H2zM13 6.5h1.8v7H13zM16.2 4.5H18v11h-1.8z"/>'),
+  // A boot between two claws that come up out of the ground: somebody is held by the leg.
+  leg: svg('0 0 24 20', '<path d="M8 0h5v8.2l3.5 2c1 .6 1.6 1.4 1.6 2.6V15H8z"/>'
+    + '<path d="M1.5 20C-.7 14.5.2 8 6.4 4.2 4.2 9 4.6 14 7.2 20z M17.2 20c3-3.6 3.7-8 2.3-13.2 4.4 3.2 5.4 8.2 3 13.2z"/>'),
 };
 const CG_ARROW = '<svg viewBox="0 0 20 20" aria-hidden="true" focusable="false"><path d="M10 1.5l6.5 9h-4.1v8H7.6v-8H3.5z"/></svg>';
 
@@ -725,7 +749,7 @@ const CG_TIPS = {
 /** How far from the middle of its square a trouble arc's ink reaches, as a share of half the square: for the tools. */
 export const TROUBLE_REACH = 0.78;
 const CG_MATE = '\u0000mate';             // what the prompt's verb cell remembers while it names a companion
-const CG_MATE_VERBS = { lift: 'campaign.squad.use.lift', give: 'campaign.squad.use.give', giving: 'campaign.squad.use.giving' };
+const CG_MATE_VERBS = { lift: 'campaign.squad.use.lift', give: 'campaign.squad.use.give', giving: 'campaign.squad.use.giving', kick: 'campaign.squad.use.kick' };
 
 function shapeMarkup(who) {
   const mark = SQUAD_MARKS[who];
@@ -753,7 +777,7 @@ function troubleArcMarkup(who) {
 
 /**
  * What a companion's plate shows, from their entry in campaign.snapshot().squad, written into `out`:
- * state 'up' | 'hurt' (under `hurt` of their health) | 'down' | 'dead'; fill: the bar, 0 to 1 (health, or
+ * state 'up' | 'hurt' (under `hurt` of their health) | 'held' (by the legs: the Mole) | 'down' | 'dead'; fill: the bar, 0 to 1 (health, or
  * while down what is left of the seconds on the ground); secs: those seconds as a whole number, -1 unless
  * down; box: a medicine box is carried. Exported for the tests.
  */
@@ -772,7 +796,7 @@ export function plateOf(mate, maxHealth, hurt, out = {}) {
     return out;
   }
   out.fill = maxHealth > 0 ? unit(mate.health / maxHealth) : 0;
-  out.state = out.fill < hurt ? 'hurt' : 'up';
+  out.state = mate.held === true ? 'held' : out.fill < hurt ? 'hurt' : 'up';
   return out;
 }
 
@@ -818,9 +842,11 @@ export function marksHit(e) {
 }
 
 /**
- * The prompt on a companion in reach, worded: "扶起 老周" / "Lift Lao Zhou" for the verb 'lift', "给 阿慧 用药" /
- * "Medicine for A-Hui" for 'give' ('campaign:use' with kind 'mate'); and what the medicine's ring says while
- * the box is held for them, 'giving': "给 阿慧 用药中" / "Treating A-Hui" ('campaign:heal' start with `whom`).
+ * The prompt on a companion in reach, worded: "扶起 老周" / "Lift Lao Zhou" for the verb 'lift',
+ * "帮 老周 踢开地鼠" / "Free Lao Zhou" for 'kick' (one line on an upright phone, where a first-time line stands
+ * right under it), "给 阿慧 用药" / "Medicine for A-Hui" for 'give' ('campaign:use' with kind 'mate' or 'kick');
+ * and what the medicine's ring says while the box is held for them, 'giving': "给 阿慧 用药中" / "Treating A-Hui"
+ * ('campaign:heal' start with `whom`).
  * '' for a verb or a name nobody has. Exported for the tests.
  */
 export function promptOnMate(verb, who) {
@@ -970,12 +996,99 @@ export function laneLimit(touch, upright, campaign, slots, uprightMax) {
 export function squadMarkup(ids) {
   const plate = (who) => `<div class="cg-mate cg-who-${who}" id="cg-mate-${who}" data-state="up">${shapeMarkup(who)}` +
     `<b class="cg-glyph" aria-hidden="true" data-i18n="${SQUAD_MARK_KEY}${who}">${markOf(who)}</b><span class="bar cg-mate-bar"><i class="bar-fill" id="cg-mate-${who}-fill"></i></span>` +
-    `<span class="cg-mate-end"><i class="cg-mate-help" id="cg-mate-${who}-help"></i><i class="cg-mate-box"></i><b class="num cg-mate-secs" id="cg-mate-${who}-secs"></b></span></div>`;
+    `<span class="cg-mate-end"><i class="cg-mate-leg">${CG_ICON.leg}</i><i class="cg-mate-help" id="cg-mate-${who}-help"></i><i class="cg-mate-box"></i><b class="num cg-mate-secs" id="cg-mate-${who}-secs"></b></span></div>`;
   return {
     fx: ids.map(troubleArcMarkup).join(''),
     plates: `<div class="cg-mates" id="cg-mates">${ids.map(plate).join('')}</div>`,
     down: '<div class="cg-down-mate" id="cg-down-mate"><i class="cg-down-who" id="cg-down-who"></i><span id="cg-down-mate-text"></span></div>',
   };
+}
+
+/**
+ * What the Mole puts on the player's own screen (src/campaign/special/mole.js), from its row in the snapshot
+ * (snapshot().specials.mole): 'crack' while the ring stands open under the player, 'hold' while it has them by
+ * the legs, '' otherwise. What it does to a companion stands on the companion's plate. Exported for the tests.
+ */
+export function moleOnMe(row) {
+  return row && row.whom === CG_YOU && (row.phase === 'crack' || row.phase === 'hold') ? row.phase : '';
+}
+
+/**
+ * Where the arc of the Mole stands: whole degrees clockwise from straight ahead, or null for none. While its heap
+ * comes for the player it is on the side it comes from, from `hud.from` metres on; while the ring stands open, on
+ * the side it came from; while it holds them, towards it, when it is out of the middle of their view. For a
+ * companion it never comes for there is none: `at` is the player's {x, z, yaw}. Exported for the tests.
+ */
+export function moleArc(row, at, hud) {
+  if (!row || row.whom !== CG_YOU) return null;
+  if (row.phase === 'dig') {
+    return Math.hypot(row.x - at.x, row.z - at.z) <= hud.from ? troubleDeg(at.x, at.z, at.yaw, row.x, row.z, hud.step, hud.near) : null;
+  }
+  if (row.phase === 'crack') return troubleDeg(at.x, at.z, at.yaw, row.fromX, row.fromZ, hud.step, hud.near);
+  if (row.phase !== 'hold') return null;
+  const deg = troubleDeg(at.x, at.z, at.yaw, row.x, row.z, hud.step, hud.near);
+  return deg === null || deg <= hud.aside || deg >= 360 - hud.aside ? null : deg;
+}
+
+/**
+ * The Mole's own nodes, put into the page when one first comes near the player in a run and taken out with it.
+ * `fx`: the ring at the player's feet, as they would see it looking down, at the foot of the screen: broken, with
+ * arrows that lead out of it, while the ground cracks; whole while it holds them, with claws on the side of it
+ * where the Mole stands. And its arc: a heap on a line in pieces, in the trouble arcs' square and band. `act`: what
+ * the player can do about it, in the prompt's place, with the seconds left as a ring. `leg`: the sign of a leg
+ * that is held, beside the health number. Exported for the tests.
+ */
+export function moleMarkup() {
+  const at = (r, deg) => {
+    const a = deg * Math.PI / 180;
+    return `${(100 + r * Math.sin(a)).toFixed(1)} ${(100 - r * Math.cos(a)).toFixed(1)}`;
+  };
+  // The ground is a line in pieces, and on it stands the heap: a hump with a crack down from its top.
+  const piece = (from, to) => `M${at(62, from)}A62 62 0 0 1 ${at(62, to)}L${at(57, to)}A57 57 0 0 0 ${at(57, from)}z`;
+  const ground = [[-33, -26], [-23, -17], [17, 23], [26, 33]].map(([a, b]) => piece(a, b)).join('');
+  const heap = `M${at(57, -14)}C${at(66, -13)} ${at(77, -9)} ${at(78, -1.5)}L${at(71, -2)}L${at(65, 1.5)}L${at(72, .5)}L${at(78, 1.5)}C${at(77, 9)} ${at(66, 13)} ${at(57, 14)}A57 57 0 0 0 ${at(57, -14)}z`;
+  const out = (x, turn) => `<path class="cg-feet-out" transform="translate(${x} 38) rotate(${turn})" d="M-9 -10L0 -3L9 -10V-3L0 4L-9 -3zM-9 1L0 8L9 1V8L0 15L-9 8z"/>`;
+  const claw = (x, lean) => `<path d="M${x} 9C${x + lean} -5 ${x + lean * 2.2} -13 ${x + lean * 4.5} -19C${x + lean * 3.2} -9 ${x + lean * 3} -1 ${x + 8 * Math.sign(lean)} 9z"/>`;
+  return {
+    fx: '<div class="cg-feet" id="cg-feet" data-state=""><svg viewBox="0 0 220 72" aria-hidden="true" focusable="false">'
+      + '<ellipse class="cg-feet-ring" cx="110" cy="38" rx="86" ry="27"/>'
+      + '<path class="cg-feet-crack" d="M110 38l-14 -6l-9 4l-16 -8M110 38l12 -9l3 -8l13 -5M110 38l20 5l10 -3l18 7M110 38l-8 9l4 7l-10 8"/>'
+      + out(14, 90) + out(206, -90)
+      + `<g class="cg-feet-claw" id="cg-feet-claw">${claw(-24, -3)}${claw(-10, -1.5)}${claw(10, 1.5)}${claw(24, 3)}</g>`
+      + '</svg></div>'
+      + `<div class="cg-arc cg-burrow" id="cg-burrow"><svg viewBox="0 0 200 200" aria-hidden="true" focusable="false"><path d="${ground}${heap}"/></svg></div>`,
+    act: `<div class="cg-held" id="cg-held"><span class="cg-held-fig">${ringMarkup('cg-held-ring')}${CG_ICON.leg}</span>`
+      + '<span class="cg-words"><b class="cg-verb" id="cg-held-title"></b><span class="cg-how" id="cg-held-how"></span></span></div>',
+    leg: `<span class="cg-leg" id="cg-leg">${CG_ICON.leg}</span>`,
+  };
+}
+
+/**
+ * What the Gong-Beater puts on the screen, for a run that has one. `fx`: the arc of a stroke, in the square the
+ * trouble arcs turn in and within them (30 to 56 % of its radius): a small gong with waves that open towards the
+ * player, one from far, two, and three from near, in the lantern's colour. `at` the crosshair: a ring in the
+ * place of its arms while it rests on somebody who is never fired at unasked: broken over the brass, whole over
+ * the head, and under it a pip for each round that has rung the brass of late. Exported for the tests.
+ */
+export function gongMarkup(rings) {
+  const wave = (r) => {
+    const x = (r * Math.sin(0.95)).toFixed(1);
+    const y = (50 + r * Math.cos(0.95)).toFixed(1);
+    return `M${100 - x} ${y}A${r} ${r} 0 0 0 ${100 + +x} ${y}`;
+  };
+  let pips = '';
+  for (let i = 0; i < rings; i++) pips += `<circle class="cg-pip" cx="${(i - (rings - 1) / 2) * 7}" cy="19" r="2.1"/>`;
+  return {
+    fx: '<div class="cg-arc cg-toll" id="cg-toll" data-waves="1"><svg viewBox="0 0 200 200" aria-hidden="true" focusable="false">'
+      + '<circle class="cg-toll-rim" cx="100" cy="50" r="6"/><circle cx="100" cy="50" r="2"/>'
+      + [12, 18, 24].map((r) => `<path d="${wave(r)}"/>`).join('') + '</svg></div>',
+    at: `<div class="cg-bell" id="cg-bell"><svg viewBox="-24 -24 48 48" aria-hidden="true" focusable="false"><circle class="cg-bell-ring" r="11"/>${pips}</svg></div>`,
+  };
+}
+
+/** How many waves a stroke of the gong has that is `metres` off (near: the two distances, the nearer first). Exported for the tests. */
+export function wavesOf(metres, near) {
+  return metres <= near[0] ? 3 : metres <= near[1] ? 2 : 1;
 }
 
 /** 44 → "0:44" */
@@ -2208,6 +2321,15 @@ export function createHud(ctx) {
     } else if (shape === 'ring') {
       g.arc(x, y, r, 0, TAU);
       g.stroke();
+    } else if (shape === 'bolt') {         // a stroke of lightning: the sign on a fuse box
+      g.moveTo(x + r * 0.35, y - r);
+      g.lineTo(x - r * 0.7, y + r * 0.2);
+      g.lineTo(x - r * 0.05, y + r * 0.2);
+      g.lineTo(x - r * 0.35, y + r);
+      g.lineTo(x + r * 0.7, y - r * 0.25);
+      g.lineTo(x + r * 0.05, y - r * 0.25);
+      g.closePath();
+      g.fill();
     } else {
       g.arc(x, y, r, 0, TAU);
       g.fill();
@@ -2311,6 +2433,8 @@ export function createHud(ctx) {
         if (!z || z === boss || z.alive === false || !z.pos) continue;
         // One that sleeps is not on the radar until it wakes (a campaign's Standers; nothing sleeps in the wave game).
         if (z.dormant === true) continue;
+        // One under the ground (the journey's Mole) is there only while its heap of earth travels.
+        if (isUnder(z) && !(z.mind.heap > 0)) continue;
         const style = BLIPS[z.type] || BLIPS.walker;
         plot(z.pos.x, z.pos.z);
         g.globalAlpha = radar.clamped ? 0.55 : 1;
@@ -2318,6 +2442,14 @@ export function createHud(ctx) {
         g.strokeStyle = pal.zombie;
         drawBlip(g, style.shape, style.r * k * (radar.clamped ? 0.8 : 1));
         if (style.hazard) drawBlip(g, 'ring', (style.r + 2) * k);
+        // The journey's Gong-Beater is its lantern: a lit dot with a halo.
+        if (style.lamp) {
+          g.fillStyle = pal.lamp;
+          g.strokeStyle = pal.lamp;
+          drawBlip(g, 'dot', style.r * k * (radar.clamped ? 0.8 : 1));
+          g.globalAlpha *= 0.6;
+          drawBlip(g, 'ring', (style.r + 2.4) * k * (radar.clamped ? 0.8 : 1));
+        }
       }
     }
     if (boss && boss.alive !== false && boss.pos) {
@@ -2328,6 +2460,18 @@ export function createHud(ctx) {
       g.strokeStyle = pal.self;
       g.lineWidth = 1.4 * k;
       drawBlip(g, 'ring', 7.6 * k);
+    }
+
+    // the fuse box that is wanted, while a lamp of its zone is out: on the rim when it is farther off
+    if (cgNow.box) {
+      plot(cgNow.box.x, cgNow.box.z);
+      g.globalAlpha = 1;
+      g.fillStyle = pal.hazard;
+      g.strokeStyle = pal.outline;
+      g.lineWidth = 1.4 * k;
+      drawBlip(g, 'bolt', 6.5 * k);
+      g.stroke();
+      g.fill();
     }
 
     // the companions of a campaign run: each their shape in their colour; one who is down in a red ring
@@ -2389,11 +2533,14 @@ export function createHud(ctx) {
   // after a visit the wave game finds the HUD of a fresh page (the rig compares the two, element by element).
   const CH = config.campaign ? config.campaign.hud : null;
   const SH = config.campaign ? config.campaign.squadHud : null;
+  const GONG = config.campaign && config.campaign.specials ? config.campaign.specials.gong : null;
   // The companions' colours for the radar's canvas, from the same numbers the figures' lamps have.
   const mateColours = {};
   if (config.campaign) for (const id of SQUAD_ORDER) mateColours[id] = `#${config.campaign.squadLook.colours[id].toString(16).padStart(6, '0')}`;
   const HOW_KEYS = isTouch ? ['campaign.prompt.touchHold', 'campaign.prompt.touchStill'] : ['campaign.prompt.hold', 'campaign.prompt.still'];
   const DOWN_BOX_KEY = isTouch ? 'campaign.down.touchBox' : 'campaign.down.box';
+  const MOLE = config.campaign && config.campaign.specials ? config.campaign.specials.mole.hud : null;
+  const eyeAt = { x: 0, z: 0, yaw: 0 };     // scratch: the player as the Mole's arc asks for them
   const MATE_GIVE_KEY = isTouch ? 'campaign.mate.touchGiveHow' : 'campaign.mate.giveHow';       // squad: rules
   let cg = null;                  // the nodes and cells while a campaign run has them on the page; null otherwise
   // What those nodes show now, as the numbers and keys it was made from.
@@ -2406,6 +2553,7 @@ export function createHud(ctx) {
     pinOn: false, pinX: NaN, pinY: NaN, edgeOn: false, edgeX: NaN, edgeY: NaN, edgeDeg: NaN,
     downKey: '', downN: -1, downDeg: NaN, downArrow: false, giveOn: false, downWho: '',
     squad: null,                  // snapshot().squad of a run with companions, as the last frame had it; null otherwise
+    box: null,                    // the fuse box that is wanted near the player ({x, z, ...} of snapshot().specials.snuffer), or null
     useWho: '',                   // the companion in reach, as 'campaign:use' last named them
     mateKey: '', mateWho: '',     // what the prompt's verb names while it names a companion
     healWho: '',                  // the companion the medicine box is being held for ('campaign:heal' start with `whom`), or ''
@@ -2416,6 +2564,7 @@ export function createHud(ctx) {
     retry: false,                 // the run that is being started is a retry (the ui:start that began it says so)
     covered: false,               // the coach line that is up is covered: something else is telling
     unlocked: false,              // a gun taken in this step was a new one: its plate says so, and no toast
+    mole: '',                     // what the Mole does to the player: 'crack', 'hold', '' (moleOnMe)
   };
   const downParams = { n: 0, name: '' };    // scratch parameters of the down view's lines
   const plateNow = { state: '', fill: 0, secs: -1, box: false };      // scratch: what a plate shows (plateOf)
@@ -2501,12 +2650,98 @@ export function createHud(ctx) {
     }
     delete root.dataset.squad;
     cgNow.squad = null;
+    cgNow.box = null;
     cgNow.mateLine = ''; cgNow.mateWord = ''; cgNow.mateN = -1;
+  }
+
+  /** The Mole's nodes go into the page when one first comes for the player, and out of it with the run. */
+  function buildMole() {
+    const parts = moleMarkup();
+    root.querySelector('.fx').insertAdjacentHTML('beforeend', parts.fx);
+    $('cg-act').insertAdjacentHTML('beforeend', parts.act);
+    $('cg-med').insertAdjacentHTML('afterend', parts.leg);
+    const feet = $('cg-feet');
+    const arc = $('cg-burrow');
+    cg.mole = {
+      nodes: [feet, arc, $('cg-held'), $('cg-leg')], feet, arc, held: $('cg-held'), arcOn: flagCell(arc, 'is-on'), legOn: flagCell($('cg-leg'), 'is-on'),
+      bar: flagCell(root.querySelector('.hp-bar'), 'is-held'), claw: $('cg-feet-claw'), ring: ringCell($('cg-held-ring')), title: keyCell($('cg-held-title')), how: keyCell($('cg-held-how')), deg: NaN, side: NaN,
+    };
+  }
+
+  function dropMole() {
+    cgNow.mole = '';
+    if (!cg || !cg.mole) return;
+    setFlag(cg.mole.bar, false);
+    for (let i = 0; i < cg.mole.nodes.length; i++) cg.mole.nodes[i].remove();
+    cg.mole = null;
+  }
+
+  /**
+   * The Mole and the player: the ring at their feet, the leg on their own bar, and the arc. What they can do about
+   * it stands in the prompt's place (showAct). `row`: snapshot().specials.mole, null in a run without one.
+   */
+  function showMole(row, player) {
+    const state = moleOnMe(row);
+    eyeAt.x = player.pos ? player.pos.x : 0;
+    eyeAt.z = player.pos ? player.pos.z : 0;
+    eyeAt.yaw = player.yaw || 0;
+    const deg = moleArc(row, eyeAt, MOLE);
+    if (!cg.mole) {
+      if (state === '' && deg === null) return;
+      buildMole();
+    }
+    const c = cg.mole;
+    setFlag(c.arcOn, deg !== null);
+    if (deg !== null && deg !== c.deg) { c.deg = deg; c.arc.style.transform = `rotate(${deg}deg)`; }
+    if (state !== cgNow.mole) {
+      cgNow.mole = state;
+      c.feet.dataset.state = state;
+      c.held.dataset.state = state;
+      setFlag(c.legOn, state === 'hold');
+      setFlag(c.bar, state === 'hold');
+    }
+    if (state === '') return;
+    if (state === 'hold') {
+      // The ring is seen from above: its far edge is ahead of the player, its near edge behind them.
+      const side = troubleDeg(eyeAt.x, eyeAt.z, eyeAt.yaw, row.x, row.z, MOLE.step, 0) || 0;
+      if (side !== c.side) {
+        c.side = side;
+        const a = side / RAD2DEG;
+        c.claw.setAttribute('transform', `translate(${(110 + 62 * Math.sin(a)).toFixed(1)} ${(38 - 19 * Math.cos(a)).toFixed(1)})`);
+      }
+    }
+    setRing(c.ring, row.all > 0 ? row.left / row.all : 0);
+    setKey(c.title, `campaign.mole.${state}`);
+    // (Nobody can come and kick when no companion stands: then the line does not say that somebody will.)
+    setKey(c.how, state === 'crack' ? 'campaign.mole.crackHow' : helpStands(cgNow.squad) ? 'campaign.mole.holdHow' : 'campaign.mole.holdAlone');
+  }
+
+  /** The Gong-Beater's nodes go into the page when a run has one, and out of it with the run. */
+  function buildGong() {
+    const parts = gongMarkup(GONG.brass.rings);
+    root.querySelector('.fx').insertAdjacentHTML('beforeend', parts.fx);
+    root.querySelector('.reticle').insertAdjacentHTML('beforeend', parts.at);
+    const arc = $('cg-toll');
+    const bell = $('cg-bell');
+    cg.gong = {
+      nodes: [arc, bell], arc, bell, flash: oneShot(arc, { ...MOTION.toll, ms: GONG.hud.show * 1000 }, calm),
+      seenOn: flagCell(arc, 'is-on'), loud: flagCell(arc, 'is-loud'), bellOn: flagCell(bell, 'is-on'), whole: flagCell(bell, 'is-head'), rang: flagCell(bell, 'is-rung'),
+      pips: Array.from(bell.querySelectorAll('.cg-pip')), rung: 0, waves: 1, deg: NaN, left: 0, x: 0, z: 0,
+    };
+  }
+
+  function dropGong() {
+    if (!cg || !cg.gong) return;
+    halt(cg.gong.flash);
+    for (let i = 0; i < cg.gong.nodes.length; i++) cg.gong.nodes[i].remove();
+    cg.gong = null;
   }
 
   /** The run's own HUD leaves the page, and nothing of what it showed is remembered. */
   function dropCampaign() {
     dropSquad();
+    dropMole();
+    dropGong();
     if (cg) {
       halt(cg.medShake);
       for (let i = 0; i < cg.nodes.length; i++) cg.nodes[i].remove();
@@ -2541,6 +2776,7 @@ export function createHud(ctx) {
     setFlag(cg.breaking, false);
     setFlag(cg.notchOn, false);
     setFlag(cg.tideOn, false);
+    if (cg.gong) { cg.gong.left = 0; halt(cg.gong.flash); setFlag(cg.gong.seenOn, false); setFlag(cg.gong.bellOn, false); }
   }
 
   function wordGoal() {
@@ -2624,8 +2860,9 @@ export function createHud(ctx) {
 
   /**
    * What the hand is doing, under the crosshair. One thing at a time, the most pressing first: the view of a
-   * player who is down; the medicine box being used; the thing in reach, with its ring (a ring that broke is
-   * kept up for the moment it takes to empty); a refusal's word alone.
+   * player who is down; the medicine box being used; the Mole that cracks the ground under them or has them by the
+   * legs; the thing in reach, with its ring (a ring that broke is kept up for the moment it takes to empty); a
+   * refusal's word alone.
    */
   function showAct(use, survivor, dt, player) {
     const down = !!survivor && survivor.down === true && !survivor.dead;
@@ -2633,13 +2870,14 @@ export function createHud(ctx) {
     if (cgNow.wordLeft > 0) { cgNow.wordLeft -= dt; if (cgNow.wordLeft <= 0) cgNow.wordKey = ''; }
     if (cgNow.breakLeft > 0) { cgNow.breakLeft -= dt; if (cgNow.breakLeft <= 0) setFlag(cg.breaking, false); }
     const thing = use && use.id ? use : null;
-    const act = down ? 'down' : healing ? 'heal' : thing || cgNow.breakLeft > 0 ? 'use' : cgNow.wordKey ? 'word' : '';
+    const act = down ? 'down' : healing ? 'heal' : cgNow.mole ? 'held' : thing || cgNow.breakLeft > 0 ? 'use' : cgNow.wordKey ? 'word' : '';
     if (act !== cgNow.act) { cgNow.act = act; cg.act.dataset.show = act; }
 
     if (thing) {
       // A companion in reach is named: to lift them, or to give them medicine ('campaign:use' with kind 'mate').
       // The box is given with the heal control, not with the use control: the line under the name says which.
-      const mate = thing.kind === 'mate';
+      // (The Mole that has one is kicked off with the use control, and named with whom it has.)
+      const mate = thing.kind === 'mate' || thing.kind === 'kick';
       if (mate) wordMate(thing.verb, thing.who || cgNow.useWho);
       else setKey(cg.verb, thing.verb || '');
       // How it is worked; or why it refuses; or, for a moment, why the medicine box did.
@@ -2770,7 +3008,7 @@ export function createHud(ctx) {
       // Somebody is on the way to the one who is down: their shape, before the seconds.
       const helper = p.state === 'down' ? helperOf(list, m.id) : '';
       if (helper !== c.helper) { c.helper = helper; c.help.innerHTML = helper ? shapeMarkup(helper) : ''; }
-      const deg = p.state === 'down' && player.pos ? troubleDeg(player.pos.x, player.pos.z, yaw, m.x, m.z, SH.arc.step, SH.arc.near) : null;
+      const deg = (p.state === 'down' || p.state === 'held') && player.pos ? troubleDeg(player.pos.x, player.pos.z, yaw, m.x, m.z, SH.arc.step, SH.arc.near) : null;
       setFlag(c.arcOn, deg !== null);
       if (deg !== null && deg !== c.deg) { c.deg = deg; c.arc.style.transform = `rotate(${deg}deg)`; c.tip.style.transform = `rotate(${-deg}deg)`; }
     }
@@ -2788,6 +3026,35 @@ export function createHud(ctx) {
       if (deg !== cgNow.tideDeg) { cgNow.tideDeg = deg; cg.tide.style.transform = `rotate(${deg}deg)`; }
     }
     setFlag(cg.tideOn, true);
+  }
+
+  /**
+   * The Gong-Beater: a stroke's arc stands on its side for a moment, and stays while it has the player in its
+   * light. At the crosshair the ring says that it is not fired at unasked, and what the crosshair rests on.
+   */
+  function showGong(row, player, yaw, dt) {
+    if (!row) return;
+    if (!cg.gong) buildGong();
+    const c = cg.gong;
+    const looks = row.doing === 'look';
+    if (c.left > 0) c.left -= dt;
+    if (row.alive) { c.x = row.x; c.z = row.z; }
+    if (looks || c.left > 0) {
+      const deg = troubleDeg(player.pos.x, player.pos.z, yaw, c.x, c.z, GONG.hud.step, GONG.hud.at);
+      if (deg !== null && deg !== c.deg) { c.deg = deg; c.arc.style.transform = `rotate(${deg}deg)`; }
+      const waves = looks ? 3 : wavesOf(Math.hypot(c.x - player.pos.x, c.z - player.pos.z), GONG.hud.near);
+      if (waves !== c.waves) { c.waves = waves; c.arc.dataset.waves = waves; }
+    }
+    setFlag(c.seenOn, looks);
+    const at = row.aimed === 'head' || row.aimed === 'body' ? row.aimed : '';
+    setFlag(c.bellOn, at !== '');
+    if (at === '') return;
+    setFlag(c.whole, at === 'head');
+    setFlag(c.rang, row.doing === 'alarm' || row.doing === 'call');      // it rings already: nothing is left to count
+    if (row.rings !== c.rung) {
+      c.rung = row.rings;
+      for (let i = 0; i < c.pips.length; i++) c.pips[i].classList.toggle('is-lit', i < c.rung);
+    }
   }
 
   /** Where the gate's loudspeaker hangs, from the level: looked up once for a gate. */
@@ -2963,6 +3230,11 @@ export function createHud(ctx) {
     if (on !== cgNow.pinOn) { cgNow.pinOn = on; setFlag(cg.pinOn, on); }
   }
 
+  /** The radar's fuse box, from this frame on. */
+  function showBox(snuffer, player) {
+    cgNow.box = player.pos ? boxOnRadar(snuffer, player.pos.x, player.pos.z, config.campaign.specials.snuffer.tell) : null;
+  }
+
   /**
    * A frame of a campaign run. `debug.hudStage`, when a tool has put a snapshot there (tools/hudfit.mjs), is
    * shown in the place of the run's own, and nothing of the HUD runs out while it is: a state can be measured.
@@ -2978,9 +3250,12 @@ export function createHud(ctx) {
     // clock with it: the radar is asked to draw again once the stand-in's companions are known.)
     if (staged && cgNow.squad !== snap.squad) radar.clock = RADAR_INTERVAL;
     showSquad(snap.squad, player);
+    showMole(snap.specials ? snap.specials.mole : null, player);
+    showBox(snap.specials ? snap.specials.snuffer : null, player);
     showAct(snap.use, snap.survivor, step, player);
     showMedicine(snap.survivor, player);
     showTide(snap.guide, yaw, step);
+    showGong(snap.specials ? snap.specials.gong : null, player, yaw, step);
     // The marks on the world are placed with the camera of the frame that is drawn after this: the steps of
     // this frame have posed it, and its matrices are brought up to that pose here (the renderer would do it a
     // moment later, to the same end; nothing is made, and only a campaign run comes this way).
@@ -2993,7 +3268,7 @@ export function createHud(ctx) {
     // clock stands still meanwhile, src/campaign/coach.js), and the first-run hint while the new-weapon plate
     // stands over it: at once, not in a fade, so that the two are never read together.
     const onGround = !!snap.survivor && snap.survivor.down === true && !snap.survivor.dead;
-    const covered = coachLine !== null ? !staged && (telling() || onGround) : playTime() < plateUntil;
+    const covered = coachLine !== null ? !staged && (telling() || onGround || cgNow.mole !== '') : playTime() < plateUntil;
     if (covered !== cgNow.covered) { cgNow.covered = covered; coachEl.classList.toggle('is-covered', covered); }
     // A gun's plate and its take come in one step of the game: by now both have been heard.
     cgNow.unlocked = false;
@@ -3070,6 +3345,20 @@ export function createHud(ctx) {
     cgNow.tideDeg = NaN;
   });
 
+  events.on('campaign:special:gong', (e) => {
+    if (!e || !cg || !cg.gong || !inCampaign()) return;
+    const c = cg.gong;
+    if (e.phase === 'dead') { c.left = 0; halt(c.flash); return; }
+    if (e.phase !== 'stroke' || !ctx.player.pos) return;
+    const d = Math.hypot(e.x - ctx.player.pos.x, e.z - ctx.player.pos.z);
+    if (d > GONG.heard || d < GONG.hud.at) return;
+    c.x = e.x;
+    c.z = e.z;
+    c.left = GONG.hud.show;
+    setFlag(c.loud, e.alarm === true);
+    replay(c.flash);
+  });
+
   events.on('campaign:gate', (e) => {
     if (!e || !inCampaign()) return;
     if (e.state === 'start') say('campaign.gate.started', 'warn', '', { n: Math.round(e.remaining) });
@@ -3104,7 +3393,7 @@ export function createHud(ctx) {
 
   // ---- the companions' facts (brief 9.3) ----
   // The companion in reach: the prompt names them (the snapshot's `use` may not carry who it is).
-  events.on('campaign:use', (e) => { if (inCampaign()) cgNow.useWho = e && e.id && e.kind === 'mate' && e.who ? e.who : ''; });
+  events.on('campaign:use', (e) => { if (inCampaign()) cgNow.useWho = e && e.id && (e.kind === 'mate' || e.kind === 'kick') && e.who ? e.who : ''; });
 
   // Who is on the way to a player on the ground, and from how far; who has a hand on them, and for how long.
   events.on('campaign:squad:coming', (e) => {

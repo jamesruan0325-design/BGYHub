@@ -31,6 +31,9 @@ const { createBot, HABITS, BOT_KINDS } = await import('../src/campaign/bot.js');
 
 const STEP = 1 / 60;
 const D = CONFIG.campaign.director;
+// What is tested here is the road's own director. The one of the journey's infected that calls a tide
+// by itself stays away: what its alarm does to the road is in test/campaign-gong.test.js.
+CONFIG.campaign.specials.gong.count = 0;
 
 /**
  * A scene of one survivor: runs `scene` with the squad's size at 1 (it is read when a run is
@@ -209,9 +212,9 @@ test('parts: an end asked for from inside an event is carried out before anythin
   assert.deepEqual([s.campaign.snapshot().state, s.campaign.snapshot().failed, log.length], ['failed', true, 1], 'the part did not step in the step that ended the run');
 });
 
-test('parts: the list of a run is checkpoint, use, doors, gate, squad, road, items, survivor, touch, guide, omens, sound, coach, squadtalk, squadblip, tidy; leaving asks the HUD for a fresh play HUD, once', () => {
+test('parts: the list of a run is checkpoint, use, doors, gate, squad, road, specials, items, survivor, touch, guide, omens, sound, coach, squadtalk, squadblip, tidy; leaving asks the HUD for a fresh play HUD, once', () => {
   const s = stage();
-  assert.deepEqual(s.campaign.parts.map((p) => p.name), ['checkpoint', 'use', 'doors', 'gate', 'squad', 'road', 'items', 'survivor', 'touch', 'guide', 'omens', 'sound', 'coach', 'squadtalk', 'squadblip', 'tidy']);
+  assert.deepEqual(s.campaign.parts.map((p) => p.name), ['checkpoint', 'use', 'doors', 'gate', 'squad', 'road', 'specials', 'items', 'survivor', 'touch', 'guide', 'omens', 'sound', 'coach', 'squadtalk', 'squadblip', 'tidy']);
   assert.equal(s.campaign.botKind, 'shooter');
   let asked = 0;
   s.start();
@@ -325,7 +328,7 @@ test('road: what the director orders is created standing on a place the eye cann
   const road = s.road();
   const created = [];
   s.events.on('zombie:spawn', ({ zombie }) => {
-    created.push({ zombie, asleep: zombie.dormant, seen: bodyInView(s.ctx, zombie.pos.x, zombie.pos.z, zombie.radius), state: zombie.state, d: Math.hypot(zombie.pos.x - s.player.pos.x, zombie.pos.z - s.player.pos.z) });
+    created.push({ type: zombie.type, health: zombie.maxHealth, asleep: zombie.dormant, seen: bodyInView(s.ctx, zombie.pos.x, zombie.pos.z, zombie.radius), at: `${zombie.pos.x}, ${zombie.pos.z}`, state: zombie.state, d: Math.hypot(zombie.pos.x - s.player.pos.x, zombie.pos.z - s.player.pos.z) });
   });
   // Stand on the county road, then on Old Street, and let the director work.
   // The director of this script is the one without the first tide's wait and without Dreads
@@ -340,9 +343,9 @@ test('road: what the director orders is created standing on a place the eye cann
   assert.ok(ordered.length >= 10, `${ordered.length} ordered zombies in 270 s`);
   assert.equal(s.of('campaign:spawn').length, ordered.length);
   for (const c of created) {
-    assert.equal(c.seen, false, `${c.zombie.type} created in view at ${c.zombie.pos.x}, ${c.zombie.pos.z}`);
+    assert.equal(c.seen, false, `${c.type} created in view at ${c.at}`);
     assert.equal(c.state, 'chase', 'on its feet at once: no climb out of the ground');
-    assert.equal(c.zombie.maxHealth, CONFIG.zombies[c.zombie.type].health, 'no wave modifier');
+    assert.equal(c.health, CONFIG.zombies[c.type].health, 'no wave modifier');
   }
   for (const c of ordered) assert.ok(c.d >= 10, `ordered ${c.d.toFixed(1)} m away`);
   for (const e of s.of('campaign:spawn')) {
@@ -1004,10 +1007,11 @@ test('bot: the kinds are shooter, idle and thumbs; every bot walks, only the idl
   assert.equal(names('idle'), 4, 'lying still for a lift, the chains, the gate, the way');
   assert.ok(names('shooter') >= 7);
   assert.deepEqual(HABITS.filter((h) => h.bots.includes('idle')).map((h) => h.make({}, {}).name), ['lie', 'chain', 'gate', 'walk']);
-  assert.deepEqual(HABITS.filter((h) => !h.bots.includes('idle')).map((h) => h.make({}, { rand: () => 0.5 }).name), ['reload', 'medicine', 'hands', 'speaker', 'fight', 'careful', 'lift', 'take']);
+  assert.deepEqual(HABITS.filter((h) => !h.bots.includes('idle')).map((h) => h.make({}, { rand: () => 0.5 }).name), ['reload', 'medicine', 'hands', 'mole', 'speaker', 'gong', 'fight', 'careful', 'lift', 'fuse', 'take']);
   // The order they are tried in: a companion on the ground comes after the fight and before
-  // anything that lies near; a thing that lies near comes before a chain and the gate.
-  assert.deepEqual(HABITS.map((h) => h.make({}, { rand: () => 0.5 }).name), ['reload', 'medicine', 'hands', 'speaker', 'fight', 'careful', 'lie', 'lift', 'take', 'chain', 'gate', 'walk']);
+  // anything that lies near; a thing that lies near comes before a chain and the gate. Out of the
+  // Gong-Beater's light comes before a fight that is not at arm's length.
+  assert.deepEqual(HABITS.map((h) => h.make({}, { rand: () => 0.5 }).name), ['reload', 'medicine', 'hands', 'mole', 'speaker', 'gong', 'fight', 'careful', 'lie', 'lift', 'fuse', 'take', 'chain', 'gate', 'walk']);
 });
 
 test('bot: the idle bot walks past an awake zombie and never fires; the shooter stops and shoots it', () => {

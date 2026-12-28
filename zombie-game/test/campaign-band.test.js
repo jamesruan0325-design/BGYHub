@@ -280,28 +280,28 @@ test('band: company is visible: the frames of Quiet with a lamp in the picture, 
   assert.equal(companyVisible([run({ seed: 1 })].map(rowOf)).runs, 0);
 });
 
-test('band: a drawn frame is held against the limit for as many companions as were drawn in it: 48 and 78 000 with none, 54 and 87 000 with three', () => {
+test('band: a drawn frame is held against the limit of its run, 48 and 78 000 for one, 54 and 87 000 for four, whoever is in the picture', () => {
   assert.deepEqual(BUDGET, { calls: 48, triangles: 78000, callsEach: 2, trianglesEach: 3000 });
   assert.deepEqual([BUDGET.calls, BUDGET.triangles], [LIMITS.drawCalls, LIMITS.triangles]);
   assert.deepEqual([BUDGET.calls + 3 * BUDGET.callsEach, BUDGET.triangles + 3 * BUDGET.trianglesEach], [54, 87000]);
   const spot = (calls, triangles, mates, alive) => ({ time: 1, x: 0, z: 0, zone: 'market', calls, triangles, alive, mates });
   const budget = (over, by, spare) => ({ limits: BUDGET, over, by, nearest: spare });
-  const frames = (n, calls, triangles, m) => ({ frames: n, calls: spot(calls, triangles, m, 20), triangles: spot(calls, triangles, m, 20), limit: { calls: 48 + 2 * m, triangles: 78000 + 3000 * m } });
+  const frames = (n, calls, triangles, m) => ({ frames: n, calls: spot(calls, triangles, m, 20), triangles: spot(calls, triangles, m, 20), limit: { calls: 54, triangles: 87000 } });
   const rows = [
-    { ...run({ seed: 1, calls: 50 }), budget: budget({ calls: 0, triangles: 0 }, { 0: frames(100, 44, 60000, 0), 3: frames(40, 50, 72000, 3) }, { calls: { spare: 4, ...spot(50, 72000, 3, 22) }, triangles: { spare: 15000, ...spot(50, 72000, 3, 22) } }) },
-    { ...run({ seed: 2, calls: 50 }), budget: budget({ calls: 2, triangles: 0 }, { 0: frames(60, 50, 61000, 0), 1: frames(10, 47, 65000, 1) }, { calls: { spare: -2, ...spot(50, 61000, 0, 24) }, triangles: { spare: 16000, ...spot(47, 65000, 1, 24) } }), frameCost: { n: 70, median: 2, p95: 5, max: 9 }, cpu: 4 },
+    { ...run({ seed: 1, calls: 50 }), budget: budget({ calls: 0, triangles: 0 }, { 0: frames(100, 49, 79000, 0), 3: frames(40, 50, 72000, 3) }, { calls: { spare: 4, ...spot(50, 72000, 3, 22) }, triangles: { spare: 8000, ...spot(49, 79000, 0, 22) } }) },
+    { ...run({ seed: 2, calls: 56 }), budget: budget({ calls: 2, triangles: 0 }, { 0: frames(60, 56, 61000, 0), 1: frames(10, 47, 65000, 1) }, { calls: { spare: -2, ...spot(56, 61000, 0, 24) }, triangles: { spare: 22000, ...spot(47, 65000, 1, 24) } }), frameCost: { n: 70, median: 2, p95: 5, max: 9 }, cpu: 4 },
     run({ seed: 3 }),
   ].map(rowOf);
   const d = drawBudget(rows);
   assert.deepEqual([d.runs, d.frames, d.over], [2, 210, { calls: 2, triangles: 0 }]);
-  assert.deepEqual(d.by[0], { frames: 160, calls: 50, triangles: 61000, limit: { calls: 48, triangles: 78000 } });
+  assert.deepEqual(d.by[0], { frames: 160, calls: 56, triangles: 79000, limit: { calls: 54, triangles: 87000 } });
   assert.deepEqual(d.by[3], { frames: 40, calls: 50, triangles: 72000, limit: { calls: 54, triangles: 87000 } });
-  assert.deepEqual([d.spare.calls.spare, d.spare.calls.seed, d.spare.triangles.spare, d.spare.triangles.seed], [-2, 2, 15000, 1]);
+  assert.deepEqual([d.spare.calls.spare, d.spare.calls.seed, d.spare.triangles.spare, d.spare.triangles.seed], [-2, 2, 8000, 1]);
   const lines = table(rows, 'shooter');
-  // 50 draw calls with three drawn is inside its limit; 50 with none is over: the row is marked by the frames, not by the run's dearest frame.
+  // 50 draw calls are inside the limit of a run of four, 56 are over it.
   assert.doesNotMatch(lines[3], /50!/);
-  assert.match(lines[4], /50!/);
-  assert.match(lines.join('\n'), /a drawn frame, by companions drawn\s+0: most 50 draw calls of 48, 61000 triangles of 78000 \(160 frames\); 1: .*; 3: most 50 draw calls of 54, 72000 triangles of 87000 \(40 frames\); frames over their limit: 2 by draw calls, 0 by triangles !/);
+  assert.match(lines[4], /56!/);
+  assert.match(lines.join('\n'), /a drawn frame, by companions drawn\s+0: most 56 draw calls of 54, 79000 triangles of 87000 \(160 frames\); 1: .*; 3: most 50 draw calls of 54, 72000 triangles of 87000 \(40 frames\); frames over their limit: 2 by draw calls, 0 by triangles !/);
   assert.match(lines.join('\n'), /the frame's script \(told, cpu x4\)\s+median 2\.00 ± 0\.00 ms, 95th percentile 5\.00/);
   // A run file from before the frames said how many were drawn is held against 48 and 78 000, as it was.
   assert.match(table([run({ calls: 49 })].map(rowOf), 'shooter')[3], /49!/);

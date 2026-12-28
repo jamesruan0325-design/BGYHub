@@ -270,6 +270,9 @@ test('campaign sound: in the scripted minute never more than four cues sound at 
     }
     assert.equal(counts.notice, 2, 'two notices');
     assert.equal(counts.tideWarning, 1);
+    // All three of the journey's own in the tide's first seconds: what the player has to act on is heard.
+    for (const id of ['moleCrack', 'moleGrab', 'moleOff', 'gongLook', 'lampHook', 'lampOut']) assert.equal(counts[id], 1, `${id} was played`);
+    assert.equal(counts.gongAlarm, stage.script.filter(([, what, p]) => what === 'campaign:special:gong' && p.phase === 'stroke' && p.alarm).length, 'every stroke of the alarm');
     assert.ok(counts.take >= 3, 'ammunition, a box, a grenade');
     assert.ok(counts.heartbeat >= 8, `the heart while down: ${counts.heartbeat} beats in seven seconds`);
     assert.deepEqual(beds, ['room', 'quiet', 'dread', 'tide', 'lull', 'hold'], 'the bed followed the director');
@@ -675,8 +678,7 @@ test('campaign sound: a paused run is silent; the heart, the bed and a long cue 
     again.run(0, 15);
     again.events.emit('game:pause', {});
     again.events.emit('game:resume', {});
-    const last = asked[asked.length - 1];
-    assert.equal(last[0], 'tideWarning');
+    const last = asked.filter((a) => a[0] === 'tideWarning').pop();
     assert.ok(Math.abs(last[1].seconds - 2) < 0.05 && Math.abs(last[1].from - 1 / 3) < 0.02, `2 s left, a third risen: ${JSON.stringify(last[1])}`);
     // A notice 3 s into its voice: the rest of the voice, without its chime.
     again.run(15, 36 + S.notice.lead + 3);

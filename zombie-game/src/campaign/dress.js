@@ -651,6 +651,25 @@ const DRESS = {
   },
 
   /**
+   * A fuse box on its wall: {id, x, z, face} (the level's `fuses`): a grey steel cabinet with its
+   * door, a lever at the side, the pipe its cables come down in, and over it a small lamp of its own,
+   * the signal by the box's id, dark until somebody lights it (src/campaign/specials.js).
+   */
+  fuseBox(env, d) {
+    const f = env.frame(d.x, d.z, d.face);
+    f.box('paint', 0.46, 0.62, 0.17, 0, 1.05, 0.085, 0x8d9499, { cast: true });
+    f.box('paint', 0.5, 0.05, 0.22, 0, 1.67, 0.1, 0x6d7479);              // its rain lip
+    f.box('paint', 0.38, 0.5, 0.02, 0, 1.11, 0.175, 0xa3aaae);            // the door
+    f.box('paint', 0.16, 0.13, 0.012, 0, 1.4, 0.188, 0xc9a23a);           // the plate on it
+    f.box('matte', 0.03, 0.09, 0.03, -0.13, 1.3, 0.19, 0x2b3034);         // the lock
+    f.box('matte', 0.06, 0.12, 0.06, 0.26, 1.24, 0.1, 0x2b3034);          // the lever's block ...
+    f.box('paint', 0.035, 0.26, 0.035, 0.285, 1.3, 0.12, 0xa83226, { rx: -0.5 });      // ... and the lever, up
+    f.box('metal', 0.06, 0.44, 0.06, -0.12, 1.72, 0.04, 0x6d7479);        // the pipe up the wall (a yard wall ends at 2.2 m)
+    const [x, z] = f.world(0.1, 0.12);
+    env.glow({ id: d.id, x, y: 1.76, z, sx: 0.09, sy: 0.09, sz: 0.09, ry: RY[d.face], color: 0xffb23c, gain: 3, halo: true, lit: false });
+  },
+
+  /**
    * The loudspeaker: {x, z, height}: a pole, two horn speakers at `height` turned toward the
    * town, and over them a beacon that the gate's event lights.
    */

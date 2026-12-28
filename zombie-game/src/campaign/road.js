@@ -32,9 +32,11 @@
 import { CONFIG } from '../config.js';
 import { createPacing, gaugeThreat } from './pacing.js';
 import {
-  createSpawns, createStanders, createCull, createEyeSight, stepStanders, wakeStander, wakeByShot,
+  createSpawns, createStanders, createCull, createEyeSight, stepStanders, wakeStander, wakeByShot, wakeByAlarm,
+  standerFacing, turnStander,
 } from './spawns.js';
 import { createBodySight } from './sight.js';
+import { isApart } from '../minds.js';
 
 // How an ordered zombie and a Stander come into the world (src/zombies.js): on their feet at
 // once. The objects are shared by every call; the horde only reads them.
@@ -49,7 +51,10 @@ const STANDS_ASLEEP = { rise: false, dormant: true };
  *     director   the director itself (src/campaign/pacing.js): state, strain, tides, draws
  *     draws      the run's draws, plain data for a checkpoint (null before the first run)
  *     spawns     the places of the chapter being played (src/campaign/spawns.js): seen(), pending
+ *     sight      (ax, az, bx, bz) -> whether a body at one place is seen from the other
+ *     survivors  the survivors as the director reads them, the player first: {x, z, alive, down, held, health, ...}
  *     sleepers   the Standers that stand asleep now: [{index, type, x, z, dirX, dirZ, zombie}]
+ *     alarm      (x, z, radius) -> how many Standers woke: an alarm rings there
  */
 export function createRoad(ctx, host) {
   const cfg = CONFIG.campaign;
@@ -68,6 +73,7 @@ export function createRoad(ctx, host) {
   let chapter = null;                 // the chapter of the run this part is working for
   let spawns = null;
   let eye = null;                     // sight at the height of the eye, for a Stander's view
+  let wide = null;                    // sight of any part of a body, for whether a place is hidden
   let zones = null;                   // zone id -> the level's zone record
   let standers = null;
 
@@ -80,6 +86,7 @@ export function createRoad(ctx, host) {
   const human = [null];           // the player's record of `survivors`, alone: whom a sleeping Stander notices
   const marks = new Map();            // zombie -> where it stood when it was last seen to get on
   let shutter = false;                // a shutter has opened since the last step
+  let alarmed = false;                // an alarm has rung since the last step (alarm() below)
   let standerTimer = 0;
   let cullTimer = 0;
   let patched = null;                 // the path grid whose pickSpawn has been replaced
@@ -94,6 +101,11 @@ export function createRoad(ctx, host) {
   const awakeNow = { awake: 0, alive: 0 };
 
   const pathMetres = (i, z) => chapter.fields.bySurvivor[i].distanceTo(z.x, z.z);
+
+  // The lamps that somebody put out (src/campaign/special/snuffer.js). Where so many are out that the
+  // dark holds, a hidden place may be nearer; and a Stander looks at the nearest lamp that burns.
+  const dark = (x, z) => { const three = host.part('specials'); return !!three && three.dark(x, z); };
+  const burns = (i) => { const heads = chapter.world.lampHeads; return !heads || !heads[i] || heads[i].lit; };
 
   // The wave game sends a hopelessly stuck zombie underground and lets it climb out near the
   // player (reEmerge in src/zombies.js, through the path grid's pickSpawn). On the road that
@@ -119,7 +131,7 @@ export function createRoad(ctx, host) {
     // first measured run), or a free line over the path grid, which sees over what is low.
     const body = createBodySight(c.level, R.body);
     const wide = (ax, az, bx, bz) => c.fields.bySurvivor[0].hasLineOfSight(ax, az, bx, bz) || body(ax, az, bx, bz);
-    byChapter.set(c.id, { spawns: createSpawns(c.level, c.fields, D, rng, { sight: wide }), eye: sight, zones: zoneMap });
+    byChapter.set(c.id, { spawns: createSpawns(c.level, c.fields, D, rng, { sight: wide, dark }), eye: sight, wide, zones: zoneMap });
   }
 
   function enter(c) {
@@ -127,6 +139,7 @@ export function createRoad(ctx, host) {
     const own = byChapter.get(c.id);
     spawns = own.spawns;
     eye = own.eye;
+    wide = own.wide;
     zones = own.zones;
     // The director's draw is the first thing a run takes from the stream: the guns, the Standers,
     // the luck items, in that order (pacing.reset). A start at a checkpoint (the part
@@ -154,11 +167,12 @@ export function createRoad(ctx, host) {
     }
     const draws = pacing.reset(reset);
     spawns.clear();
-    standers = createStanders(c.level, draws.standers, D.standers, resume ? { from: host.run.metres } : {});
+    standers = createStanders(c.level, draws.standers, D.standers, resume ? { from: host.run.metres, lit: burns } : { lit: burns });
     cull.clear();
     sleepers.length = 0;
     marks.clear();
     shutter = false;
+    alarmed = false;
     standerTimer = 0;
     cullTimer = R.cullBeat;
     patched = null;
@@ -187,9 +201,9 @@ export function createRoad(ctx, host) {
     s.z = player.pos.z;
     s.alive = !!player.alive;
     s.health = player.health;
-    // Going down and being held come with the rules of the mode and with milestone 3's specials.
+    // Being held is the Mole's doing (src/campaign/special/mole.js): `held` on the player's own body.
     s.down = !!player.downed;
-    s.held = false;
+    s.held = player.held === true;
     // The companions: where each body stands and how it is.
     for (let i = 1; i < survivors.length; i++) {
       const b = host.squad[i];
@@ -200,11 +214,14 @@ export function createRoad(ctx, host) {
       m.alive = b.alive !== false;
       m.health = b.health;
       m.down = !!b.downed;
-      m.held = false;
+      m.held = b.held === true;
     }
   }
 
-  /** The horde as plain records, and how many of it are awake. Standers are alive and not awake. */
+  /**
+   * The horde as plain records, and how many of it are awake. Standers are alive and not awake, and
+   * so is one of the journey's own that the director is not to count (isApart() in src/minds.js).
+   */
   function count() {
     const list = zombies.list;
     let awake = 0;
@@ -216,7 +233,7 @@ export function createRoad(ctx, host) {
       v.x = z.pos.x;
       v.z = z.pos.z;
       v.type = z.type;
-      v.awake = !!z.alive && !z.dormant;
+      v.awake = !!z.alive && !z.dormant && !isApart(z);
       if (v.awake) awake++;
     }
     views.length = viewCount;
@@ -287,6 +304,37 @@ export function createRoad(ctx, host) {
     stats.woke[record.woke] = (stats.woke[record.woke] || 0) + 1;
     zombies.wake(record.zombie);        // nothing happens if a blow has woken it already
     events.emit('campaign:wake', { why: record.woke, index: record.index, type: record.type, x: record.x, z: record.z });
+  }
+
+  /**
+   * An alarm rings at a place (the Gong-Beater's: src/campaign/special/gong.js): every Stander within
+   * `radius` metres of it wakes at once, and the director hears of it in its next step, which is a
+   * tide where none runs and no event holds. Returns how many woke.
+   */
+  function alarm(x, z, radius) {
+    if (!chapter || !host.playing) return 0;
+    alarmed = true;
+    const woken = wakeByAlarm(D.standers.wake, sleepers, x, z, radius);
+    for (const record of woken) rouse(record);
+    return woken.length;
+  }
+
+  // A lamp went out or came on again: those that stand asleep turn, slowly, to the nearest that burns
+  // now. (What they see turns with them: one that comes round to the player wakes as any other does.)
+  events.on('campaign:special:lamp', ({ phase }) => {
+    if (!chapter || (phase !== 'out' && phase !== 'lit')) return;
+    for (const record of sleepers) record.turnTo = standerFacing(chapter.level, record.x, record.z, burns).yaw;
+  });
+
+  function turnSleepers(dt) {
+    for (const record of sleepers) {
+      if (record.turnTo === undefined) continue;
+      const { yaw, there } = turnStander(record, record.turnTo, cfg.specials.snuffer.turn * dt);
+      if (there) delete record.turnTo;
+      record.zombie.yaw = yaw;
+      record.zombie.fx = record.dirX;
+      record.zombie.fz = record.dirZ;
+    }
   }
 
   const sleeperOf = (zombie) => sleepers.find((record) => record.zombie === zombie) || null;
@@ -390,7 +438,8 @@ export function createRoad(ctx, host) {
     const rear = host.run.metres;
     for (let i = list.length - 1; i >= 0; i--) {
       const z = list[i];
-      if (!z.alive) continue;
+      // The journey's own three are made and taken away by their own part (src/campaign/specials.js).
+      if (!z.alive || z.mind) continue;
       const x = z.pos.x;
       const zz = z.pos.z;
       const seen = spawns.seen(x, zz, survivors);
@@ -440,8 +489,10 @@ export function createRoad(ctx, host) {
       spare: (!!survivor && survivor.boxes > 0) || (!!items && items.boxWaiting),
       shutter,
       hold: gate ? gate.hold : null,
+      alarm: alarmed,
     });
     shutter = false;
+    alarmed = false;
     stats.states[pacing.resting ? 'rest' : pacing.state] += dt;
     spawns.take(orders);
     obey(orders);
@@ -456,6 +507,7 @@ export function createRoad(ctx, host) {
     // companion's nearness and a companion in its view wake nobody. Harm, a shot near it
     // (anybody's) and a neighbour that woke do, as before.
     if (sleepers.length > 0) {
+      turnSleepers(dt);
       human[0] = survivors[0];
       for (const record of stepStanders(D.standers.wake, dt, sleepers, human, eye)) rouse(record);
     }
@@ -471,7 +523,7 @@ export function createRoad(ctx, host) {
   function snapshot() {
     const p = pacing.snapshot();
     let awake = 0;
-    for (const z of zombies.list) if (z.alive && !z.dormant) awake++;
+    for (const z of zombies.list) if (z.alive && !z.dormant && !isApart(z)) awake++;
     return {
       state: p.state, resting: p.resting, strain: p.strain, stateTime: p.stateTime, dwell: p.dwell,
       alive: zombies.count, awake, asleep: sleepers.length, pending: spawns ? spawns.pending : 0,
@@ -491,10 +543,12 @@ export function createRoad(ctx, host) {
 
   return {
     name: 'road',
-    build, enter, leave, step, snapshot,
+    build, enter, leave, step, snapshot, alarm,
     director: pacing,
     sleepers,
+    survivors,
     get spawns() { return spawns; },
+    get sight() { return wide; },
     get draws() { return pacing.draws; },
   };
 }

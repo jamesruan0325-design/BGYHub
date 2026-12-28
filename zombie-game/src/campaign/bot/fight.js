@@ -7,6 +7,7 @@
 // one that walks and for the chest of one that runs, and its aim is off by a little that is drawn
 // again for every shot: so it misses, more often the farther the target.
 import { angleDelta } from '../../mathutil.js';
+import { sparesTrigger } from '../../minds.js';
 
 export const ENGAGE_RANGE = 22; // metres: nearer than this an awake zombie in sight is shot at; farther off the bot walks on
 const BACK_OFF = 6;            // metres: nearer than this it backs away while it shoots
@@ -21,6 +22,7 @@ const BURST_WITHIN = 0.03;     // radians: a burst goes on while the view is thi
 const HEAD_BELOW_SPEED = 3;    // metres a second: slower than this a zombie's head is aimed at, faster its chest
 const CHEST = 0.72;            // share of a zombie's height at which its chest is
 const PROBE = 1.2;             // metres ahead that must be open ground for a step back
+const RINGING = 3;             // seconds: the Gong-Beater that has rung (it calls others as long as it lives) is shot before all that needs longer than this to come
 
 export function createFight(ctx, me) {
   const head = { x: 0, y: 0, z: 0, set(x, y, z) { this.x = x; this.y = y; this.z = z; return this; } };
@@ -48,11 +50,16 @@ export function createFight(ctx, me) {
     offY = bell() * spread;
   }
 
+  /** The Lamp-Snuffer comes at nobody: it is shot at when nobody else is there to shoot at, and nobody backs away from it. */
+  const harmless = (entry) => entry.z.type === 'snuffer';
+
   /** Seconds until this zombie is on the bot, which is what makes it the one to shoot first. */
   function urgency(entry) {
     const z = entry.z;
+    if (sparesTrigger(z)) return RINGING;
     // One that lobs hurts from where it stands: it counts as if it ran.
     const speed = z.def.spit ? 6 : Math.max(0.5, z.speed);
+    if (harmless(entry)) return 1000 + entry.d;
     return entry.d / speed;
   }
 
@@ -102,9 +109,9 @@ export function createFight(ctx, me) {
       const t = urgency(e);
       if (t < bestT) { bestT = t; best = e; }
     }
-    const nearest = awake[0];
+    const nearest = awake.find((e) => !harmless(e)) || awake[0];
     const keep = loaded ? BACK_OFF : BACK_OFF_EMPTY;
-    const crowded = nearest.d < keep || (nearest.z.def.explode && nearest.d < BURSTER_CLEAR + 2);
+    const crowded = !harmless(nearest) && (nearest.d < keep || (nearest.z.def.explode && nearest.d < BURSTER_CLEAR + 2));
     // Nothing to shoot and nothing close (one is heard behind a wall, or seen far off): walk on.
     if (!best && !crowded) { target = null; return false; }
 
@@ -114,6 +121,7 @@ export function createFight(ctx, me) {
       let az = 0;
       for (const e of awake) {
         if (e.d > keep + 3) break;
+        if (harmless(e)) continue;
         const w = 1 / Math.max(0.5, e.d);
         ax += (player.pos.x - e.z.pos.x) * w;
         az += (player.pos.z - e.z.pos.z) * w;
@@ -130,7 +138,9 @@ export function createFight(ctx, me) {
     const dx = head.x - eye.x;
     const dz = head.z - eye.z;
     const flat = Math.hypot(dx, dz);
-    const aimY = target.speed < HEAD_BELOW_SPEED ? head.y : target.pos.y + target.height * CHEST;
+    // (Of one that stands in the ground, the Mole, there is no chest to aim at.)
+    const sunk = target.mind && target.mind.depth > 0;
+    const aimY = sunk || target.speed < HEAD_BELOW_SPEED ? head.y : target.pos.y + target.height * CHEST;
     const yaw = Math.atan2(-dx, -dz) + offX;
     const pitch = Math.atan2(aimY - eye.y, flat) + offY;
     me.turn(yaw, pitch, dt, target);

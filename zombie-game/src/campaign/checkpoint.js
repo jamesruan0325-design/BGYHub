@@ -41,7 +41,7 @@
 // This part is the first of the run's parts, so that in enter() the others find `resume` set:
 // each restores what is its own (the survivor part health, medicine, bar and guns; the squad's
 // part the companions; the items part what lies and what was taken; the road part the director's
-// draws).
+// draws; the part of the journey's own infected their plans).
 //
 // The end of a run: a failed one adds a retry to the stored checkpoint; a finished one clears
 // the checkpoint and records the chapter as done with its time. The run's result carries
@@ -208,6 +208,8 @@ export function createCheckpoint(ctx, host) {
     const items = host.part('items');
     const company = host.part('squad');
     const squad = company && typeof company.store === 'function' ? company.store() : null;
+    const three = host.part('specials');
+    const specials = three ? three.store() : null;
     // Without the guns' own stored form there is no checkpoint to write (a stage of a test that has no guns).
     if (!cp || !road || !road.draws || !survivor || !ctx.weapons || typeof ctx.weapons.snapshot !== 'function') return false;
     const doors = {};
@@ -224,6 +226,7 @@ export function createCheckpoint(ctx, host) {
       draws: { guns: draws.guns, standers: draws.standers, items: items ? items.laid : draws.items },
       survivors: survivor.store(),
       ...(squad ? { squad } : null),
+      ...(specials ? { specials } : null),
       weapons,
       taken: items ? items.taken.slice().sort((a, b) => a - b) : [],
       doors,

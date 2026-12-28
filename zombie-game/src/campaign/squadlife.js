@@ -18,6 +18,10 @@
 //               goes on (the owner's decision I-1); it is broken, and begins again, when the one
 //               on the ground is out of reach. With blowBack at rules.liftTime or more a blow
 //               breaks it, as before that decision
+//   the Mole    (src/campaign/special/mole.js) has somebody by the legs: the nearest companion within
+//               specials.mole.mates.kick metres of way who is on their feet and free runs there and
+//               kicks it off (rules.kickTime seconds within reach). A companion under whom the ground
+//               cracks, when the Mole's event says they saw it, runs out of the ring mates.after seconds later
 //   the player  their USE lifts a companion (a thing of src/campaign/use.js, kind 'mate'); their
 //               medicine box goes to a companion under the aim who is worse off than they are (the rules' boxTarget)
 //   dead        until the player passes the next checkpoint: there they stand again with
@@ -33,10 +37,12 @@
 import { CONFIG } from '../config.js';
 import { explosionFalloff, blastCoverHeight, blastSheltered } from '../mathutil.js';
 import { createSurvivorRules } from './survivors.js';
+import { isShy } from '../minds.js';
 
 const ERRAND_AT = 0.15;         // metres from where it wants to stand at which it stands
 const FAR = 1e6;                // metres: a way the field does not know is longer than any it knows
 const LEFT_BEHIND = 4;          // metres short of squad.placeBeyond: nobody sets out for somebody that far from the player
+const KICK_FROM = [70, -70];     // degrees round the Mole, from straight beyond it as whom it has sees it, at which a companion stands to kick it
 const OFF_YOU = 0.45;           // metres beyond squad.keep from the player at which a place beside a companion is free of them
 const ROUND = [30, -30, 60, -60, 90, -90, 120, -120, 150, -150, 180];   // degrees round the one on the ground a place is looked for, from the body's own side
 
@@ -72,11 +78,16 @@ export function createSquadLife(ctx, host, squad) {
   let downAt = -1;                // run time from which the player, on the ground, has had somebody on their feet; -1: not so
   let counted = false;            // the wait of this time on the ground has been written down
   let ringOn = null;              // the companion the player's ring is filling on
+  let kicker = null;              // the companion who kicks the Mole off whom it has
 
   const on = () => !!S.armed && mates.length > 0;
   const human = () => host.part('survivor');
   const youRec = () => { const h = human(); return h && h.records ? h.records[0] : null; };
   const able = (m) => m.body.alive !== false && !m.body.downed && !m.lost;
+  /** Able, and free to go somewhere: the Mole does not have them by the legs. */
+  const goes = (m) => able(m) && m.body.held !== true;
+  /** The Mole that has somebody, and whom: {k, who, z, t}, or null (src/campaign/special/mole.js). */
+  const grip = () => { const b = ctx.zombieBrains; return b && b.mole ? b.mole.grip : null; };
   const idOf = (m) => m.body.id;
 
   // ---- the records --------------------------------------------------------------------------------
@@ -89,8 +100,8 @@ export function createSquadLife(ctx, host, squad) {
       const rec = rules.makeSurvivor({ id, human: false });
       m.care = {
         rec, act: null, errand: null, way: { x: 0, z: 0, k: 0, run: false, body: null }, coming: null, told: 0, said: -1, downFor: 0, lifter: null, mate: null,
-        struck: 0, hurtNow: 0, kneel: false, faceX: 0, faceZ: 0, facing: false, threat: Infinity, box: null,
-        ring: 0, eased: false, count: newCount(),
+        struck: 0, hurtNow: 0, kneel: false, kicks: 0, faceX: 0, faceZ: 0, facing: false, threat: Infinity, box: null,
+        ring: 0, eased: false, count: newCount(), crack: null,
       };
       recs.push(rec);
       const b = m.body;
@@ -108,6 +119,7 @@ export function createSquadLife(ctx, host, squad) {
     downAt = -1;
     counted = false;
     ringOn = null;
+    kicker = null;
     for (const m of mates) {
       const c = m.care;
       const b = m.body;
@@ -117,7 +129,7 @@ export function createSquadLife(ctx, host, squad) {
       c.rec.maxHealth = b.maxHealth;
       c.rec.health = b.health;
       c.act = null; c.errand = null; c.coming = null; c.told = 0; c.said = -1; c.downFor = 0; c.lifter = null; c.mate = null;
-      c.struck = 0; c.hurtNow = 0; c.kneel = false; c.facing = false; c.threat = Infinity; c.box = null; c.ring = 0; c.eased = false;
+      c.struck = 0; c.hurtNow = 0; c.kneel = false; c.kicks = 0; c.facing = false; c.threat = Infinity; c.box = null; c.ring = 0; c.eased = false; c.crack = null;
       c.count = newCount();
       b.downed = false;
       b.spared = 0;
@@ -214,6 +226,116 @@ export function createSquadLife(ctx, host, squad) {
     }
   });
 
+  // ---- the Mole (src/campaign/special/mole.js) ----------------------------------------------------
+
+  // The ground cracks under a companion. Whether they see it in time is the Mole's draw (`sees`);
+  // then they run out of the ring, mates.after seconds later, and until it has closed.
+  events.on('campaign:special:mole', (e) => {
+    if (e.phase !== 'crack' || !e.sees || !host.playing || !on()) return;
+    const m = byId(e.whom);
+    if (m) m.care.crack = { x: e.x, z: e.z, after: CONFIG.campaign.specials.mole.mates.after, left: e.seconds, reach: e.escape };
+  });
+
+  /** Who kicks it off: the nearest by the way of those who can go, kept while they can and are not much farther. */
+  function chooseKicker() {
+    const g = grip();
+    if (!g) { kicker = null; return; }
+    const N = CONFIG.campaign.specials.mole.mates;
+    const within = g.t >= N.late ? N.come : N.kick;
+    const near = (m) => (m && goes(m) && m.body !== host.squad[g.k] && !(m === toYou && g.k !== 0) && !m.care.crack ? wayTo(g.k, m.body) : Infinity);
+    if (kicker && near(kicker) <= within + 2) return;
+    kicker = null;
+    let least = within;
+    for (const m of mates) {
+      const d = near(m);
+      if (d <= least) { least = d; kicker = m; }
+    }
+  }
+
+  /** Out of the ring: straight away from its middle, or the nearest open ground to either side of that. */
+  function dodge(m) {
+    const c = m.care;
+    const b = m.body;
+    if (!c.act || c.act.kind !== 'dodge') {
+      quit(m, true);
+      let ux = b.pos.x - c.crack.x;
+      let uz = b.pos.z - c.crack.z;
+      let d = Math.hypot(ux, uz);
+      // The ring opened under them: away from the player, so that they run neither into them nor into their aim.
+      if (d < 0.3) { ux = b.pos.x - player.pos.x; uz = b.pos.z - player.pos.z; d = Math.hypot(ux, uz) || 1; }
+      ux /= d;
+      uz /= d;
+      const nav = squad.grid();
+      const out = c.crack.reach + 1;
+      const e = c.way;
+      e.x = b.pos.x; e.z = b.pos.z;
+      for (const deg of [0, ...ROUND]) {
+        const a = (deg * Math.PI) / 180;
+        const x = c.crack.x + (ux * Math.cos(a) - uz * Math.sin(a)) * out;
+        const z = c.crack.z + (ux * Math.sin(a) + uz * Math.cos(a)) * out;
+        if (!nav.isWalkable(x, z) || !nav.hasLineOfSight(b.pos.x, b.pos.z, x, z) || left(x, z)) continue;
+        e.x = x;
+        e.z = z;
+        break;
+      }
+      c.act = { kind: 'dodge', whom: null, t: 0, begun: false };
+    }
+    const e = c.errand = c.way;
+    e.k = -1; e.run = true; e.body = null;
+  }
+
+  /**
+   * Where the kick is given from: squad.beside metres from the Mole at `at`, to one side of the line from
+   * whom it has (`tb`) to it and a little beyond. There whoever is held sees the kick at the side of
+   * their view and can go on shooting at what is before their feet: nobody stands in the way of that, and
+   * nobody's back fills their screen. The side that is nearer to the one who comes, or the other. False:
+   * neither is free (against a wall), and any place beside it will do.
+   */
+  function besideMole(m, at, tb, k) {
+    const c = m.care;
+    const b = m.body;
+    const d = Math.hypot(at.x - tb.pos.x, at.z - tb.pos.z) || 1;
+    const ux = (at.x - tb.pos.x) / d;
+    const uz = (at.z - tb.pos.z) / d;
+    let least = Infinity;
+    for (const deg of KICK_FROM) {
+      const a = (deg * Math.PI) / 180;
+      const x = at.x + (ux * Math.cos(a) - uz * Math.sin(a)) * S.beside;
+      const z = at.z + (ux * Math.sin(a) + uz * Math.cos(a)) * S.beside;
+      const far = Math.hypot(b.pos.x - x, b.pos.z - z);
+      if (far >= least || !placeFree(m, k, x, z)) continue;
+      least = far;
+      c.way.x = x;
+      c.way.z = z;
+    }
+    if (least === Infinity) return false;
+    const e = c.errand = c.way;
+    e.k = k; e.run = true; e.body = tb;
+    c.faceX = at.x;
+    c.faceZ = at.z;
+    return true;
+  }
+
+  /** To the Mole that has somebody, and the kick: rules.kickTime seconds beside it. */
+  function kickOff(m, dt) {
+    const c = m.care;
+    const g = grip();
+    if (!g) { quit(m, true); return; }
+    if (!c.act || c.act.kind !== 'free') { quit(m, true); c.act = { kind: 'free', whom: g.who, t: 0, begun: false }; }
+    const tb = host.squad[g.k];
+    const b = m.body;
+    const at = g.z.pos;
+    const near = besideMole(m, at, tb, g.k) ? Math.hypot(b.pos.x - at.x, b.pos.z - at.z)
+      : Math.min(beside(m, at.x, at.z, g.k, true), Math.hypot(b.pos.x - tb.pos.x, b.pos.z - tb.pos.z));
+    if (near > R.useRange) { c.act.t = 0; return; }
+    c.facing = true;
+    c.act.t += dt;
+    c.kicks = Math.min(1, c.act.t / R.kickTime);
+    if (c.act.t < R.kickTime - 1e-9) return;
+    c.act = null;
+    ctx.zombieBrains.mole.kick(idOf(m));
+  }
+
   // ---- what is known before anybody decides -----------------------------------------------------
 
   /** Metres of the way from a body to survivor k, by the field that leads to them; FAR and the straight line where it does not know. */
@@ -231,7 +353,7 @@ export function createSquadLife(ctx, host, squad) {
     if (!list) return best;
     for (let i = 0; i < list.length; i++) {
       const z = list[i];
-      if (!z.alive || z.dormant) continue;
+      if (!z.alive || z.dormant || isShy(z)) continue;
       const d = Math.hypot(z.pos.x - b.pos.x, z.pos.z - b.pos.z);
       if (d < best) best = d;
     }
@@ -275,8 +397,14 @@ export function createSquadLife(ctx, host, squad) {
       c.hurtNow = c.struck;
       c.struck = 0;
       c.kneel = false;
+      c.kicks = 0;
       c.facing = false;
       c.errand = null;
+      if (c.crack) {
+        c.crack.after -= dt;
+        c.crack.left -= dt;
+        if (c.crack.left <= 1e-9 || b.held === true) c.crack = null;
+      }
       if (b.spared > 0) { b.spared -= dt; if (b.spared < 1e-9) b.spared = 0; }
       if (r.down) { c.downFor += dt; c.count.secondsDown += dt; }
     }
@@ -285,11 +413,11 @@ export function createSquadLife(ctx, host, squad) {
     // Who lifts the player: the one on their feet with the shortest way, kept while they can.
     const youDown = !!you && you.down && !you.dead && player.alive;
     if (!youDown) toYou = null;
-    else if (!toYou || !able(toYou)) {
+    else if (!toYou || !goes(toYou)) {
       toYou = null;
       let least = Infinity;
       for (const m of mates) {
-        if (!able(m)) continue;
+        if (!goes(m)) continue;
         const d = wayTo(0, m.body);
         if (d < least) { least = d; toYou = m; }
       }
@@ -311,7 +439,7 @@ export function createSquadLife(ctx, host, squad) {
     for (const d of mates) {
       const c = d.care;
       if (!c.rec.down) { c.lifter = null; continue; }
-      if (c.lifter && (!able(c.lifter) || c.lifter === toYou || c.lifter.care.mate)) c.lifter = null;
+      if (c.lifter && (!goes(c.lifter) || c.lifter === toYou || c.lifter.care.mate)) c.lifter = null;
       const behind = nav.distanceTo(d.body.pos.x, d.body.pos.z);
       if (!(behind < S.placeBeyond - LEFT_BEHIND) || left(d.body.pos.x, d.body.pos.z)) { c.lifter = null; continue; }
       if (!c.lifter || !may(c.lifter)) {
@@ -319,7 +447,7 @@ export function createSquadLife(ctx, host, squad) {
         let free = null;
         let least = Infinity;
         for (const m of mates) {
-          if (m === d || m === toYou || m.care.mate || !able(m) || !may(m)) continue;
+          if (m === d || m === toYou || m.care.mate || !goes(m) || !may(m)) continue;
           const metres = wayTo(k, m.body);
           if (metres < least) { least = metres; free = m; }
         }
@@ -333,14 +461,15 @@ export function createSquadLife(ctx, host, squad) {
     giver = null;
     let near = Infinity;
     for (const m of mates) {
-      if (!able(m) || m.care.rec.boxes <= 0) continue;
+      if (!goes(m) || m.care.rec.boxes <= 0) continue;
       const d = idOf(m) === S.medic ? -1 : Math.hypot(m.body.pos.x - player.pos.x, m.body.pos.z - player.pos.z);
       if (d < near) { near = d; giver = m; }
     }
     for (const m of mates) {
       const c = m.care;
-      c.box = able(m) && c.rec.boxes <= 0 ? boxBy(m) : null;
+      c.box = goes(m) && c.rec.boxes <= 0 ? boxBy(m) : null;
     }
+    chooseKicker();
   }
 
   /** The facts of one companion for the mind, into `f`. */
@@ -358,6 +487,9 @@ export function createSquadLife(ctx, host, squad) {
     f.mateDownFor = live && c.mate ? c.mate.care.downFor : 0;
     f.giver = live && giver === m;
     f.boxNear = live && !!c.box && !f.waiting;
+    f.cracks = live && !!c.crack && c.crack.after <= 1e-9;
+    f.held = m.body.held === true;
+    f.frees = live && kicker === m;
     if (!live) f.health = Infinity;       // unarmed, nothing has harmed it and nothing is used
     return f;
   }
@@ -610,6 +742,8 @@ export function createSquadLife(ctx, host, squad) {
   function act(m, what, dt) {
     if (!on()) return null;
     const c = m.care;
+    if (what === 'dodge') { dodge(m); return 'sprint'; }
+    if (what === 'free') { kickOff(m, dt); return 'free'; }
     if (what === 'liftYou') { lift(m, null, dt); return 'lift'; }
     if (what === 'liftMate' && c.mate) { lift(m, c.mate, dt); return 'lift'; }
     if (what === 'give') { bring(m, dt); return 'give'; }
@@ -790,6 +924,11 @@ export function createSquadLife(ctx, host, squad) {
     };
   }
 
+  /** Survivor i, a companion, has a hand on somebody who is being got up; or a medicine box in its hands. */
+  const ofBody = (i) => mates.find((m) => m.body === host.squad[i]) || null;
+  const handOn = (i) => { const m = ofBody(i); return !!m && lifting(m); };
+  const healing = (i) => { const m = ofBody(i); const a = m && m.care ? m.care.act : null; return !!a && (a.kind === 'heal' || a.kind === 'give'); };
+
   /** What each companion counted in this try, and what the player's rescue took. */
   function tally() {
     return {
@@ -800,6 +939,9 @@ export function createSquadLife(ctx, host, squad) {
 
   return {
     enlist, fresh, records, begin, facts, act, held, gives, thingFor, given, back, store, restore, row, tally,
+    lifting: handOn, healing,
+    /** The companion who goes to kick the Mole off whom it has, by id, or null. */
+    get kicker() { return kicker ? idOf(kicker) : null; },
     /** The field that leads to survivor k. */
     fieldTo: (k) => squad.fieldOf(k),
     get lifter() { return toYou ? idOf(toYou) : null; },

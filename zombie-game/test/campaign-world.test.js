@@ -47,6 +47,7 @@ function horde() {
     get count() { return list.length; },
     spawn(type, x, z, mods, opts) {
       const def = CONFIG.zombies[type];
+      if (!def) return null;                       // this horde does not know the journey's own three
       // radius, height: what a survivor's own collision reads of a zombie (src/player.js).
       const record = { type, def, alive: true, dormant: !!(opts && opts.dormant), state: 'chase', pos: { x, y: 0, z }, yaw: 0, fx: 0, fz: -1, radius: def.radius, height: def.height };
       list.push(record);
@@ -433,7 +434,7 @@ test('level world: every glow is one instance of one mesh and every halo one poi
   assert.equal(glass.count, world.glows.length);
   assert.equal(world.stats.glows, world.glows.length);
   assert.equal(halos.geometry.attributes.position.count, world.glows.filter((g) => g.halo).length);
-  assert.equal(world.stats.halos, 13, 'twelve lamps and the beacon');
+  assert.equal(world.stats.halos, 16, 'twelve lamps, the beacon and three fuse boxes');
   // No lamp post leaves a glowing box of its own in a bucket: a lamp could not be put out.
   assert.ok(!world.stats.buckets.some((b) => b.key === 'glow'));
   const color = new THREE.Color();
@@ -468,6 +469,17 @@ test('level world: every glow is one instance of one mesh and every halo one poi
   assert.equal(world.setSignal('beacon', false), true);
   assert.ok(bright(beacon) < 0.3 && halo(beacon) === 0);
   assert.equal(world.setSignal('nothing', true), false);
+  // The fuse boxes, drawn last and dark: each with a lamp of its own on the wall the level names, and
+  // nothing to walk into.
+  const lamps = world.glows.slice(-level.fuses.length);
+  assert.deepEqual(lamps.map((g) => [g.id, g.lit]), level.fuses.map((f) => [f.id, false]));
+  lamps.forEach((g, i) => {
+    const f = level.fuses[i];
+    assert.ok(Math.hypot(g.x - f.x, g.z - f.z) < 0.2 && g.y > 1.5 && g.y < 2, `${f.id}: ${g.x}, ${g.y}, ${g.z}`);
+    assert.ok(!level.colliders.some((c) => c.minX < f.stand.x + 0.4 && c.maxX > f.stand.x - 0.4 && c.minZ < f.stand.z + 0.4 && c.maxZ > f.stand.z - 0.4), `${f.id}: the ground before it is free`);
+    assert.equal(world.setSignal(f.id, true), true);
+    assert.equal(world.setSignal(f.id, false), true);
+  });
 });
 
 test('signs: the town\'s atlas has a region for every sign, inside its 1 024 pixels, and no two overlap', () => {
@@ -770,6 +782,13 @@ test('dressing: every entry of the level has a builder and a sign, and the shelt
   // The arena's regions the design says to use again.
   const arena = level.dress.filter((d) => d.use === 'sign' && d.atlas === 'arena').map((d) => d.id);
   for (const id of ['quarantine', 'keepShut', 'survivors']) assert.ok(arena.includes(id), id);
+  // The paint on the long container keeps clear of the number at its east end (container() in src/world.js:
+  // 2.2 m wide, its middle 1.5 m from the end), and stays on the container.
+  const line = level.dress.find((d) => d.use === 'sign' && d.id === 'quarantine');
+  const long = level.props.find((p) => p.use === 'container12' && Math.abs(p.z + 1.22 - line.z) < 0.05);
+  const half = 12.19 / 2;
+  assert.ok(line.x + line.w / 2 < long.x + half - 1.5 - 1.1, 'the paint ends before the number begins');
+  assert.ok(line.x - line.w / 2 > long.x - half, 'and begins on the container');
   // Both shelters: a roof, the shutter's frame, a tube, the banner, a table with the flasks, and
   // outside the green plate and the sprayed arrow. The medicine box on that table is the one a
   // survivor can take (an item spot of the level), and no second one is painted beside it.
@@ -1199,4 +1218,19 @@ test('fields: as many fields as survivors were last placed, each on its survivor
   const alone = fields.stats.rebuilds;
   for (let i = 0; i < 4; i++) fields.update(CONFIG.campaign.fields.turn, [four[0]]);
   assert.equal(fields.stats.rebuilds - alone, 1, 'one turn in four is the only survivor\'s');
+});
+
+test('level world: what a chapter had added to it since the runs it is held against moves no number of the page\'s stream: the fuse boxes are built aside', () => {
+  const s = stage();
+  const drawn = (level) => {
+    const page = Math.random;
+    let n = 0;
+    Math.random = () => { n++; return 0.5; };
+    try { createLevelWorld(s.ctx, level); } finally { Math.random = page; }
+    return n;
+  };
+  const level = compileLevel(LEVEL);
+  assert.equal(level.fuses.length, 3);
+  assert.equal(drawn(level), drawn({ ...level, fuses: [] }));
+  assert.equal(typeof Math.random(), 'number', 'and the stream is the page\'s again');
 });

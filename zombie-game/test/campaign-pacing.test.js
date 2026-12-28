@@ -44,7 +44,7 @@ import { CONFIG } from '../src/config.js';
 import { mulberry32 } from '../src/mathutil.js';
 import { compileLevel, createLevelNav, traceWalk } from '../src/campaign/level.js';
 import { LEVEL } from '../src/campaign/levels/c1-oldstreet.js';
-import { createPacing, gateHold, gaugeThreat, strainWeight, STATES } from '../src/campaign/pacing.js';
+import { createPacing, gateHold, gateSize, gaugeThreat, strainWeight, STATES } from '../src/campaign/pacing.js';
 
 // Two sets of numbers. SHIPPED is CONFIG.campaign, the game as it is: the first test holds its
 // director's numbers one by one, and the fight model at the end plays them. C is the same with
@@ -600,8 +600,26 @@ test('the gate\'s hold, as the event describes it to the director', () => {
   // From step 2 the gate can be passed, and the forecourt beyond it sends its share.
   assert.deepEqual(sides(gate(30)), [70, 15, 15]);
   assert.deepEqual(sides(gate(29)), [70, 30, 0]);
-  const squad = gateHold(C, { solo: false, step: 0, elapsed: 0, seconds: 60, notices: 1 });
+  // A squad's, in a run without the three special infected (with them: the test after this one).
+  const without = { ...C, specials: { ...C.specials, on: 0 } };
+  const squad = gateHold(without, { solo: false, step: 0, elapsed: 0, seconds: 60, notices: 1 });
   assert.deepEqual([squad.awake, squad.refill, squad.perNotice, squad.notices], [[10, 16], 4, 3, 1]);
+});
+
+test('the gate\'s hold of a squad that has met the three special infected is smaller; without them, and for a survivor alone, it is what it was', () => {
+  const S = SHIPPED.specials;
+  const Q = SHIPPED.events.gate.squad;
+  const at = (cfg, solo) => { const h = gateHold(cfg, { solo, step: 0, elapsed: 0, seconds: 60, notices: 0 }); return [h.awake, h.refill, h.perNotice, h.runners]; };
+  const off = { ...SHIPPED, specials: { ...S, on: 0 } };
+  assert.equal(S.on, 1);
+  assert.deepEqual(at(off, false), [Q.awake, Q.refill, Q.notice, Q.runners]);
+  assert.deepEqual(at(SHIPPED, false), [S.gate.awake, Q.refill, S.gate.notice, Q.runners], 'its own count and its own runners a notice; the refill and the share of runners are the squad\'s');
+  assert.deepEqual(at(SHIPPED, true), at(off, true), 'who walks alone meets none of the three');
+  assert.equal(gateSize(SHIPPED, true), SHIPPED.events.gate.solo);
+  assert.equal(gateSize({ ...SHIPPED, specials: undefined }, false), Q, 'a configuration that knows none of the three');
+  // It is never the harder one: at no moment more of them than without the three, and fewer at some.
+  assert.ok(S.gate.awake.every((n, i) => n <= Q.awake[i]) && S.gate.notice <= Q.notice);
+  assert.ok(S.gate.awake[0] + S.gate.awake[1] + S.gate.notice < Q.awake[0] + Q.awake[1] + Q.notice);
 });
 
 test('Hold: the awake count is kept at a target that rises from 5 to 8, by up to 3 every 4 s', () => {
@@ -1236,7 +1254,7 @@ test('team strain: 0.6 of the human\'s and 0.4 of the mean of the living teammat
 });
 
 test('what the director is told about the infected around the squad', () => {
-  assert.deepEqual(['walker', 'runner', 'spitter', 'exploder', 'brute', 'tunneler', 'gong'].map((t) => strainWeight(C, t)), [1, 1.5, 1.5, 2, 4, 2, 2]);
+  assert.deepEqual(['walker', 'runner', 'spitter', 'exploder', 'brute', 'mole', 'gong'].map((t) => strainWeight(C, t)), [1, 1.5, 1.5, 2, 4, 2, 2]);
   const survivors = [{ x: 0, z: 0, alive: true }, { x: 30, z: 0, alive: true }, { x: 0, z: 5, alive: false }];
   const zombies = [
     { x: 0, z: 7, type: 'walker', awake: true },          // 7 m from the first: near, hunting, close

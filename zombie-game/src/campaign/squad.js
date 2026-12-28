@@ -97,6 +97,10 @@
 //                companions is entered and given back when the run is left: a wave run has none
 //                in the scene.
 //
+// While the Gong-Beater walks its round (src/campaign/special/gong.js) no goal lies where its light falls
+// or is about to, and nobody leads while it is near and has not turned its back: who waits for it to pass
+// has the squad beside them in the dark. A companion whom the light finds all the same sets nothing off.
+//
 // In the first room, while its shutter is down, the companions wait at the places the level
 // gives them (the start checkpoint's `spawn`), clear of the tables and of the chain. A run begun
 // at a checkpoint farther up the road has them in their slots round the player from the first
@@ -111,7 +115,7 @@
 // never in a run of one, which so finds the page's random stream where it always was.)
 //
 // What leaves this part: host.squad; 'campaign:squad:placed' (src/events.js); snapshot(), which
-// campaign.snapshot() carries as `squad`: [{id, x, z, yaw, health, down, dead, downs, bar, barMax,
+// campaign.snapshot() carries as `squad`: [{id, x, z, yaw, health, down, held, dead, downs, bar, barMax,
 // boxes, coming, slot, doing, hunters, hunted, gun, mag, reloading, target}], the player first
 // with id 'you'. bar, barMax: seconds left on the ground and what the bar began with (0 on the
 // feet); boxes: medicine boxes carried; coming: the id of whom it has set out to lift ('you' or
@@ -134,6 +138,7 @@ import { createSquadLook } from './squadlook.js';
 import { createSquadGuns } from './squadguns.js';
 import { decide } from './squadmind.js';
 import { createSquadLife } from './squadlife.js';
+import { isShy } from '../minds.js';
 
 /**
  * The companions in the order they stand in the list after the player, each with its slot and,
@@ -285,6 +290,8 @@ export function figurePose(F, was, speed, downed, alive, kept = Infinity) {
 
 /** The poses of somebody who stands: what the gun does is told by one of them. */
 const STANDS = { stand: true, aim: true, fire: true, reload: true };
+/** Metres a second below which somebody who has run to the Mole is drawn kicking it: the last step of the run is the first of the kick. */
+const KICK_BELOW = 2.5;
 /** The poses that are kept `hold` seconds at least. A fall, a death and the kneel of a lift are told at once. */
 const HELD = { ...STANDS, walk: true, sprint: true };
 
@@ -389,6 +396,7 @@ export function createSquad(ctx, host) {
   let chapter = null;
   let own = null;                 // what build() made for the chapter being played
   let shelter = null;             // the shelter the player stands in now, or null
+  let gong = null;                // the Gong-Beater's brain while no goal may lie in its light (walk), or null
   let hold = null;                // the gate whose hold runs with the player on this side of it (holdHere), or null
   let stood = false;              // everybody was stood somewhere and nobody has taken a step since
   let look = null;                // the companions' figures, while a run with companions is on
@@ -489,6 +497,7 @@ export function createSquad(ctx, host) {
   /** What a goal must be besides open ground with a free line to the player. */
   function fit(x, z) {
     if (kept(x, z) || !roomFor(x, z) || beyondHold(x, z)) return false;
+    if (gong && gong.dodge(x, z)) return false;
     if (shelter && !whollyIn(shelter, x, z)) return false;
     const apart = S.keep + SOFT;
     for (let i = 0; i < taken.length; i++) {
@@ -552,7 +561,7 @@ export function createSquad(ctx, host) {
 
   function newTally() {
     return {
-      seconds: { slot: 0, sprint: 0, placed: 0, fight: 0, lift: 0, give: 0, heal: 0, fetch: 0, down: 0, dead: 0 },
+      seconds: { slot: 0, sprint: 0, placed: 0, fight: 0, lift: 0, give: 0, heal: 0, fetch: 0, free: 0, held: 0, down: 0, dead: 0 },
       placed: 0, why: { far: 0, lost: 0 }, brought: 0, farthest: 0, shortened: 0,
       lane: 0, walled: 0, close: 0, crowd: 0, nearest: Infinity, miss: 0, time: 0, poses: 0, briefest: Infinity,
     };
@@ -1090,6 +1099,19 @@ export function createSquad(ctx, host) {
       return;
     }
 
+    // The Mole has it by the legs: it stays where it is, however far the player goes, and fires or
+    // uses a box where it stands. (Nor is it put beside the player for being far: it has not lost its way.)
+    if (b.held === true) {
+      d.moveX = 0; d.moveY = 0; d.sprint = false;
+      b.update(dt);
+      m.sprint = false;
+      m.lost = null;
+      m.settled = false;
+      m.doing = 'held';
+      t.seconds.held += dt;
+      return;
+    }
+
     // How far it is from the player by the way, and whether it has lost the squad.
     const metres = nav.distanceTo(bx, bz);
     const way = Number.isFinite(metres);
@@ -1324,7 +1346,12 @@ export function createSquad(ctx, host) {
     // Nobody walks JUMP metres in a step: the player has been put somewhere (a tool does that; in
     // play only a start at a checkpoint, which calls fallIn). The squad is put there with them.
     if (jumped && !wait) { stand(false); chapter.fields.place(host.squad); return; }
-    const quiet = !wait && quietNow();
+    // The Gong-Beater walks its round (src/campaign/special/gong.js): while it is near and has not turned
+    // its back nobody goes ahead of the player, and no place is taken that its light falls on.
+    // (With the player in its light themselves nobody is hidden any more, and everybody keeps their place.)
+    const brain = ctx.zombieBrains ? ctx.zombieBrains.gong : null;
+    gong = brain && brain.dodge && !brain.dodge(px, pz) ? brain : null;       // (a test's own brain knows of no light)
+    const quiet = !wait && !(brain && brain.near && brain.near()) && quietNow();
     taken.length = 0;
     const running = Math.hypot(hvx, hvz) > P.walkSpeed + 0.3;
     // The first step after everybody was stood somewhere (a start from a checkpoint up the road,
@@ -1507,7 +1534,7 @@ export function createSquad(ctx, host) {
     const b = m.body;
     const w = m.watch;
     // The horde hands a record out again: the id tells whether it is still the one that was seen.
-    if (w && (!w.alive || w.dormant || w.id !== m.watchId)) m.watch = null;
+    if (w && (!w.alive || w.dormant || isShy(w) || w.id !== m.watchId)) m.watch = null;
     m.watchT -= dt;
     if (m.watchT > 0) return m.watch;
     m.watchT = F.watchEvery;
@@ -1518,7 +1545,7 @@ export function createSquad(ctx, host) {
     let best = F.watch * F.watch;
     for (let i = 0; i < list.length; i++) {
       const z = list[i];
-      if (!z.alive || z.dormant) continue;
+      if (!z.alive || z.dormant || isShy(z)) continue;
       const dx = z.pos.x - b.pos.x;
       const dz = z.pos.z - b.pos.z;
       const d = dx * dx + dz * dz;
@@ -1568,12 +1595,12 @@ export function createSquad(ctx, host) {
       // Its legs say whether it stands, walks or sprints; standing, its gun says the rest.
       const g = guns ? guns.of(i) : null;
       const was = m.fresh ? 'stand' : m.pose;
-      const legs = figurePose(F, STANDS[was] ? 'stand' : was, pace, !!b.downed, b.alive, m.kept);
+      const legs = figurePose(F, STANDS[was] || was === 'kick' ? 'stand' : was, pace, !!b.downed, b.alive, m.kept);
       const care = m.care;
       const stands = STANDS[legs] === true;
-      // Beside somebody it lifts it kneels, for as long as the lift lasts.
-      const pose = care && care.kneel && stands ? 'kneel'
-        : g ? gunPose(F, was === 'kneel' ? 'stand' : was, legs, m.kept, g.reloading > 0, m.fires || (was === 'fire' && g.fired < G.show), m.fight) : legs;
+      // Beside somebody it lifts it kneels, for as long as the lift lasts; the Mole that has somebody it kicks.
+      const pose = care && care.kneel && stands ? 'kneel' : care && care.kicks > 0 && speed < KICK_BELOW ? 'kick'
+        : g ? gunPose(F, was === 'kneel' || was === 'kick' ? 'stand' : was, legs, m.kept, g.reloading > 0, m.fires || (was === 'fire' && g.fired < G.show), m.fight) : legs;
       if (pose !== m.pose) {
         // Counted for the tools: how often a figure changes its pose, and the shortest time one was kept
         // before another that waits its turn (not one a fall or a lift cut short: those are told at once).
@@ -1586,8 +1613,8 @@ export function createSquad(ctx, host) {
       if (g && m.fight && g.target && pose === 'walk') {
         // Walking, a companion that fights looks at what it shoots, not where it goes.
         want = Math.atan2(b.pos.x - g.target.pos.x, b.pos.z - g.target.pos.z);
-      } else if (care && care.facing && (stands || pose === 'kneel')) {
-        // Beside whom it lifts, or whom it hands a box: turned to them.
+      } else if (care && care.facing && (stands || pose === 'kneel' || pose === 'kick')) {
+        // Beside whom it lifts, whom it hands a box, or what it kicks: turned to them.
         want = Math.atan2(b.pos.x - care.faceX, b.pos.z - care.faceZ);
       } else if (b.alive === false || b.downed) {
         want = b.alive === false ? m.face : b.yaw;
@@ -1604,6 +1631,7 @@ export function createSquad(ctx, host) {
       s.aim = g && (pose === 'aim' || pose === 'fire') ? g.pitch : 0;
       s.firing = m.fires;
       s.lamp = b.alive !== false;                // the lamp of somebody dead is out
+      s.work = pose === 'kick' ? care.kicks : 0;
       if (look) look.set(i, s);
       m.pose = pose;
       m.fresh = false;
@@ -1655,7 +1683,7 @@ export function createSquad(ctx, host) {
       if (i === 0) {
         out.push({
           id: 'you', x: b.pos.x, z: b.pos.z, yaw: b.yaw, health: b.health,
-          down: !!b.downed, dead: !b.alive, downs: me ? me.downs : 0, bar: me ? me.bar : 0, barMax: me && me.down ? me.barMax : 0,
+          down: !!b.downed, held: b.held === true, dead: !b.alive, downs: me ? me.downs : 0, bar: me ? me.bar : 0, barMax: me && me.down ? me.barMax : 0,
           boxes: me ? me.boxes : 0, coming: null,
           slot: null, doing: 'free', hunters: hunters[0] || 0, hunted: hunted[0] || 0,
           gun: null, mag: 0, reloading: false, target: null,
@@ -1665,7 +1693,7 @@ export function createSquad(ctx, host) {
         const g = guns && m ? guns.of(i - 1) : null;
         out.push({
           id: b.id, x: b.pos.x, z: b.pos.z, yaw: b.yaw, health: b.health,
-          down: !!b.downed, dead: !b.alive, ...(m ? life.row(m) : { downs: 0, bar: 0, barMax: 0, boxes: 0, coming: null }),
+          down: !!b.downed, held: b.held === true, dead: !b.alive, ...(m ? life.row(m) : { downs: 0, bar: 0, barMax: 0, boxes: 0, coming: null }),
           slot: b.slot, doing: m ? m.doing : 'slot', hunters: hunters[i] || 0, hunted: hunted[i] || 0,
           gun: g ? g.gun : null, mag: g ? g.mag : 0, reloading: !!g && g.reloading > 0, target: g && g.target ? g.targetId : null,
         });

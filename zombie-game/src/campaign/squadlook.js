@@ -44,7 +44,7 @@ const HALF_PI = Math.PI / 2;
 /** The companions in the order the game knows them by, after the human (brief, section 4). */
 export const SQUAD_IDS = ['zhou', 'hui', 'shitou'];
 /** What set() can be told a companion does. `away` is not drawn. */
-export const SQUAD_POSES = ['stand', 'walk', 'sprint', 'aim', 'fire', 'reload', 'kneel', 'down', 'dead', 'away'];
+export const SQUAD_POSES = ['stand', 'walk', 'sprint', 'aim', 'fire', 'reload', 'kneel', 'kick', 'down', 'dead', 'away'];
 
 const POSE_STAND = 0;
 const POSE_WALK = 1;
@@ -56,7 +56,8 @@ const POSE_KNEEL = 6;
 const POSE_DOWN = 7;
 const POSE_DEAD = 8;
 const POSE_AWAY = 9;
-const POSE_INDEX = { stand: 0, walk: 1, sprint: 2, aim: 3, fire: 4, reload: 5, kneel: 6, down: 7, dead: 8, away: 9 };
+const POSE_KICK = 10;
+const POSE_INDEX = { stand: 0, walk: 1, sprint: 2, aim: 3, fire: 4, reload: 5, kneel: 6, down: 7, dead: 8, away: 9, kick: 10 };
 
 // =============================================================================================
 // 1. Bones
@@ -419,6 +420,7 @@ const I_PHASE = 7;      // the gait's cycle, radians
 const I_CRAWL = 8;      // the crawl's cycle
 const I_SEED = 9;       // a figure's own offset in every idle sway
 const I_SCALE = 10;
+const I_WORK = 11;      // how much of what they do is done, 0 to 1 (the kick)
 const IN = new Float64Array(12);
 
 // A figure's memory between two calls of set().
@@ -504,6 +506,16 @@ function poseOf(f, kind) {
     T[P_LH_ON] = 0;
     T[P_LHX] = -0.06; T[P_LHY] = 0.3 + 0.03 * Math.sin(t * 4); T[P_LHZ] = -0.6;
     T[P_POLE_L] = 0.4; T[P_POLE_R] = 0.5;
+  } else if (kind === POSE_KICK) {
+    // At something at their feet that will not let go: the right knee comes up, and the heel goes down on it,
+    // twice while the work lasts, the second as it is done. The gun is held across the chest meanwhile.
+    const u = (IN[I_WORK] * 2) % 1;
+    const up = u < 0.6 ? 0.5 - 0.5 * Math.cos(Math.PI * u / 0.6) : u < 0.72 ? 1 - (u - 0.6) / 0.12 : 0;
+    T[P_LEG_L] = -0.1; T[P_KNEE_L] = 0.2; T[P_LEG_L_OUT] = 0.08;
+    T[P_LEG_R] = 0.72 + 0.6 * up; T[P_KNEE_R] = 0.12 + 1.6 * up; T[P_LEG_R_OUT] = 0.05;
+    T[P_LEAN] = 0.02 - 0.16 * up; T[P_TWIST] = 0.12 * up; T[P_NOD] = 0.42;
+    gunAt(T, f.port);
+    T[P_POLE_L] = 0.7; T[P_POLE_R] = 0.8;
   } else if (kind === POSE_DOWN) {
     // On the ground, face down, dragging forward on the elbows; the gun is pulled along in the right hand.
     const s = Math.sin(IN[I_CRAWL]);
@@ -837,7 +849,8 @@ function makeGlowMaterial(cfg) {
  *                     cycles and the blend from the last pose are read from it), firing (true in
  *                     the frame a shot leaves: a recoil and a flash at the muzzle), lamp (false or
  *                     0 to put the lamp out, a number up to 1 to dim it; lit when absent), snap
- *                     (true: take the pose at once, for somebody who was put somewhere else)}.
+ *                     (true: take the pose at once, for somebody who was put somewhere else), work
+ *                     (0 to 1: how much of a kick is done; absent in every other pose)}.
  *                     A pose passes into the next in `blend` seconds; the first call, a call after
  *                     'away' and a call whose t is not within `snap` seconds after the last take
  *                     the pose at once
@@ -991,7 +1004,7 @@ export function createSquadLook(target, options = {}) {
     const m = f.mem;
     IN[I_X] = +state.x || 0; IN[I_Y] = +state.y || 0; IN[I_Z] = +state.z || 0;
     IN[I_YAW] = +state.yaw || 0; IN[I_SPEED] = +state.speed || 0; IN[I_AIM] = +state.aim || 0; IN[I_T] = +state.t || 0;
-    IN[I_SEED] = f.seed; IN[I_SCALE] = f.scale;
+    IN[I_SEED] = f.seed; IN[I_SCALE] = f.scale; IN[I_WORK] = +state.work || 0;
     let dt = IN[I_T] - m[M_T];
     const snap = m[M_SEEN] === 0 || state.snap === true || !(dt >= 0) || dt > cfg.snap;
     if (snap) dt = 0;

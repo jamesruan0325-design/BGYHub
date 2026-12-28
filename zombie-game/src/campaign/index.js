@@ -87,6 +87,7 @@ import { createGateEvent } from './events.js';
 import { createSquad } from './squad.js';
 import { createRoad } from './road.js';
 import { createCheckpoint } from './checkpoint.js';
+import { createSpecials } from './specials.js';
 import { createItems } from './items.js';
 import { createSurvivor } from './survivor.js';
 import { createGuide } from './guide.js';
@@ -122,6 +123,9 @@ export const FIRST_CHAPTER = 'c1';
  *   road        the director, the infected it orders, the Standers, who is left behind. After
  *               the three above: a shutter that opens or a hold that begins in a step is heard
  *               in it
+ *   specials    the journey's own infected, the Mole, the Gong-Beater and the Lamp-Snuffer: when
+ *               each is made and what becomes of it. After the road, whose draws it begins its own
+ *               random streams from and whose records of the survivors it reads
  *   items       what lies on the road and how it is taken: guns, medicine, ammunition, grenades
  *   survivor    the player's rules: the health cap, medicine, going down, the bar, standing
  *               up alone, and dying, which fails the chapter
@@ -142,7 +146,7 @@ export const FIRST_CHAPTER = 'c1';
  *   tidy        last: when the run is left, the play HUD goes back to what a fresh page has
  */
 export const PARTS = [
-  createCheckpoint, createUse, createDoors, createGateEvent, createSquad, createRoad, createItems, createSurvivor,
+  createCheckpoint, createUse, createDoors, createGateEvent, createSquad, createRoad, createSpecials, createItems, createSurvivor,
   createTouch, createGuide, createOmens, createSound, createCoach,
   createSquadTalk, createSquadBlip,
   createTidy,

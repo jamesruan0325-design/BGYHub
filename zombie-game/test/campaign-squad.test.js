@@ -96,14 +96,14 @@ test('squad: a run has four survivors, the player first, then zhou at the rear, 
   s.run(0.1);
   const snap = s.campaign.snapshot().squad;
   assert.deepEqual(snap.map((m) => m.id), ['you', 'zhou', 'hui', 'shitou']);
-  assert.deepEqual(Object.keys(snap[1]), ['id', 'x', 'z', 'yaw', 'health', 'down', 'dead', 'downs', 'bar', 'barMax', 'boxes', 'coming', 'slot', 'doing', 'hunters', 'hunted', 'gun', 'mag', 'reloading', 'target']);
+  assert.deepEqual(Object.keys(snap[1]), ['id', 'x', 'z', 'yaw', 'health', 'down', 'held', 'dead', 'downs', 'bar', 'barMax', 'boxes', 'coming', 'slot', 'doing', 'hunters', 'hunted', 'gun', 'mag', 'reloading', 'target']);
   assert.deepEqual(Object.keys(snap[0]), Object.keys(snap[1]));
   assert.deepEqual(snap.map((m) => [m.slot, m.doing]), [[null, 'free'], ['rear', 'slot'], ['left', 'slot'], ['right', 'slot']]);
   const tally = s.squad().tally();
   assert.deepEqual(tally.map((t) => t.id), ['zhou', 'hui', 'shitou']);
   assert.deepEqual(Object.keys(tally[0]), ['id', 'seconds', 'placed', 'why', 'farthest', 'shortened', 'lane', 'walled', 'close', 'crowd', 'nearest', 'off', 'poses', 'briefest', 'brought', 'shots', 'hits', 'kills', 'damage', 'cone', 'mate', 'held', 'spared', 'bursts', 'reloads', 'care']);
   assert.deepEqual(tally.map((t) => [t.poses, t.briefest]), [[0, null], [0, null], [0, null]], 'nobody has changed a pose yet');
-  assert.deepEqual([Object.keys(tally[0].seconds), Object.keys(tally[0].why)], [['slot', 'sprint', 'placed', 'fight', 'lift', 'give', 'heal', 'fetch', 'down', 'dead'], ['far', 'lost']]);
+  assert.deepEqual([Object.keys(tally[0].seconds), Object.keys(tally[0].why)], [['slot', 'sprint', 'placed', 'fight', 'lift', 'give', 'heal', 'fetch', 'free', 'held', 'down', 'dead'], ['far', 'lost']]);
   assert.ok(Math.abs(tally[0].seconds.slot - 0.1) < 1e-9 && tally[0].seconds.sprint === 0 && tally[0].seconds.placed === 0);
   // The director and the gate use the squad's numbers; with the companions unarmed (a tool's
   // switch) they keep those of a survivor alone, for the run that begins so.
@@ -1278,7 +1278,11 @@ test('squad: a start from a stored checkpoint up the road begins with everybody 
 function objectsIn(root) {
   let n = 0;
   const squad = [];
-  root.traverse((o) => { n += 1; if (typeof o.name === 'string' && o.name.startsWith('squad:')) squad.push(o.name); });
+  root.traverse((o) => {
+    if (o.name === 'gong:light') return;      // comes and goes with a run too: test/campaign-gong.test.js has it
+    n += 1;
+    if (typeof o.name === 'string' && o.name.startsWith('squad:')) squad.push(o.name);
+  });
   return { n, squad };
 }
 /** The unit vector a figure drawn with `yaw` faces along, seen from above. */

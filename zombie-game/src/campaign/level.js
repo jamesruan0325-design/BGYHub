@@ -16,7 +16,10 @@
 //   dress   [{use, ...}]                          signs, banners, tables, roofs: no collider. Each entry is
 //                                                 read by the builder its `use` names (src/campaign/dress.js)
 //   lamps   [{x, z, zone, arm?, dead?}]           arm: 'n' | 'e' | 's' | 'w'
-//   fuses   [{id, at, zone}]
+//   fuses   [{id, at, face, zone}]                a fuse box on a wall: `at` the point of the wall's face it
+//            hangs on, `face` the way it looks ('n', 'e', 's', 'w'); it lights the lamps of `zone` again
+//   snuff   [zone, ...]                           the zones whose lamps a Lamp-Snuffer may put out; each
+//            has a fuse box
 //   spots   {dormant [[x, z]], item [{at, tier, kind?, gear?}], weapon [{at, pick, alone?, gear?}], drum [[x, z]],
 //            hold [[x, z]], entry [{at, zone}]}
 //            alone: the gun of `pick` that lies at a weapon spot for somebody who walks alone,
@@ -30,7 +33,8 @@
 //            without one it is the start's own view
 //   events  [{id, kind, at, door?, seconds, posts?}]   kind: 'gate' | 'bus'; posts {left, right}: the
 //            places [x, z] the companions of those slots keep while the event's hold runs
-//   rounds  [[[x, z], ...]]                       loops a creature walks
+//   rounds  [{id, zone, path: [[x, z], ...]}]     loops the Gong-Beater walks, from each corner straight to
+//            the next and from the last to the first; it walks one of them, either way about
 //   variants [{id, solids, props}]                added to the level; each must pass the lint too
 //   lint    {sightMax?, sight?, narrow?}          what the lint lets this chapter keep:
 //            sightMax  the longest line of sight, in metres (80 when absent)
@@ -101,6 +105,14 @@ const SIGHT_MAX_DEFAULT = 80;
 // corner: going by the point costs a few metres more (2.8 m at most in chapter 1). A way round
 // a route point that saves more than this is a short cut.
 const SHORT_CUT_SLACK = 6;
+const FUSE_STAND = 0.9;             // metres before its wall at which somebody stands to work a fuse box
+const FUSE_WALL = 0.15;             // the wall a fuse box hangs on is no farther behind it than this ...
+const FUSE_WALL_HIGH = 2;           // ... and at least this high
+const LAMP_STAND = 0.95;            // metres before a lamp's post, under its arm, at which somebody stands to work it
+const ROUND_LENGTH = [40, 120];     // metres once round
+const ROUND_BEAT = 1;               // metres the walker of a round goes between two looks of the lint
+const PASS_SPEED = 5.2;             // m/s a squad walks (CONFIG.player.walkSpeed) while it slips past
+const PASS_MARGIN = 2;              // metres more than it sees that a squad keeps from the walker of a round
 const ERRORS_NAMED = 6;             // places named in one message before "and N more"
 
 // ---- small helpers ---------------------------------------------------------------------------
@@ -180,9 +192,14 @@ function withVariant(data, variantId) {
  *   legs       [{from, to, metres}] between the route points that are not optional
  *   spots      {dormant, item, weapon, drum, hold, entry}: [{x, z, zone, metres, ...own fields}];
  *              an item spot and a weapon spot carry `gear` (true: a thing of the first room)
- *   lamps      [{x, z, zone, arm, dirX, dirZ, dead, sector, collider}]
+ *   lamps      [{x, z, zone, arm, dirX, dirZ, dead, sector, collider, stand: {x, z}}]  stand: under its
+ *              arm, where somebody stands to work it
  *   props      [{...own fields, angle, sector, colliders}]: `angle` is what the builder takes, in radians
- *   dress, fuses, rounds: as given, with {x, z} positions
+ *   dress: as given, with {x, z} positions
+ *   fuses [{id, x, z, face, zone, stand: {x, z}}]  stand: where somebody stands to work it
+ *   snuff [{zone, lamps: [index into lamps], fuse: index into fuses or -1}]
+ *   rounds [{id, zone, path: [{x, z}], length, metres: [from, to] | null}]  length: metres once
+ *      round; metres: how far along the way it begins and ends
  *   checkpoints [{id, x, z, yaw (a number or null), door, zh, en, zone, metres, spawn [{x, z}]}]
  *   events     [{...own fields, x, z, zone, metres, posts: {slot: {x, z}}}]
  *   sectors    [{index, minZ, maxZ}], counted from the start;  sectorAt(z): the index
@@ -349,6 +366,7 @@ export function compileLevel(data, options = {}) {
     return {
       x: lamp.x, z: lamp.z, zone: needZone(lamp.zone, `lamp ${index}`), arm, dirX: ARMS[arm][0], dirZ: ARMS[arm][1],
       dead: lamp.dead === true, sector: sectorAt(lamp.z), collider: record,
+      stand: { x: lamp.x + ARMS[arm][0] * LAMP_STAND, z: lamp.z + ARMS[arm][1] * LAMP_STAND },
     };
   });
 
@@ -430,8 +448,29 @@ export function compileLevel(data, options = {}) {
   });
 
   const fuses = (src.fuses || []).map((f, i) => {
-    checkPoint(src, f.at, `fuse box ${i}`);
-    return { id: f.id, x: f.at[0], z: f.at[1], zone: needZone(f.zone, `fuse box ${i}`) };
+    if (!f.id) fail(src, `fuse box ${i} has no id`);
+    checkPoint(src, f.at, `fuse box "${f.id}"`);
+    const out = ARMS[f.face];
+    if (!out) fail(src, `fuse box "${f.id}" has a face that is none of ${Object.keys(ARMS).join(', ')}`);
+    return {
+      id: f.id, x: f.at[0], z: f.at[1], face: f.face, zone: needZone(f.zone, `fuse box "${f.id}"`),
+      stand: { x: f.at[0] + out[0] * FUSE_STAND, z: f.at[1] + out[1] * FUSE_STAND },
+    };
+  });
+
+  const snuff = (src.snuff || []).map((id, i) => {
+    const zone = needZone(id, `snuff ${i}`);
+    return { zone, lamps: lamps.map((l, k) => (l.zone === zone ? k : -1)).filter((k) => k >= 0), fuse: fuses.findIndex((f) => f.zone === zone) };
+  });
+
+  const rounds = (src.rounds || []).map((r, i) => {
+    if (!r.id) fail(src, `round ${i} has no id`);
+    if (!Array.isArray(r.path) || r.path.length < 3) fail(src, `round "${r.id}" needs a path of three corners or more`);
+    r.path.forEach((p, k) => checkPoint(src, p, `round "${r.id}" corner ${k}`));
+    const path = r.path.map((p) => ({ x: p[0], z: p[1] }));
+    const length = path.reduce((sum, p, k) => sum + Math.hypot(path[(k + 1) % path.length].x - p.x, path[(k + 1) % path.length].z - p.z), 0);
+    const along = path.map((p) => metresAt(p.x, p.z)).filter((m) => m !== null);
+    return { id: r.id, zone: needZone(r.zone, `round "${r.id}"`), path, length, metres: along.length ? [Math.min(...along), Math.max(...along)] : null };
   });
 
   // ---- the first room's things (spots marked gear) ----
@@ -474,8 +513,7 @@ export function compileLevel(data, options = {}) {
     route, legs, length: Number.isFinite(whole) ? whole : null,
     spots, lamps, props,
     dress: (src.dress || []).map((d) => ({ ...d })),
-    fuses,
-    rounds: (src.rounds || []).map((loop) => loop.map((p) => ({ x: p[0], z: p[1] }))),
+    fuses, snuff, rounds,
     checkpoints, events,
     sectors, sectorAt,
   };
@@ -508,46 +546,14 @@ export function traceWalk(level, nav) {
   return { points, arrived };
 }
 
-/**
- * The longest straight line of sight between two walkable cells, at the height of the eye: only
- * solids that rise above it end a line (a car or a counter does not). Doors count as they stand.
- * `limit` is the longest line allowed; `waivers` (the level's lint.sight: [{between: [zone,
- * zone], max}]) allow a longer one between a cell of one zone and a cell of the other.
- * Returns {metres, from, to, over, worst, waivers}: the longest line of all; `over` counts the
- * sampled pairs that see each other over more than they may; `worst` is the longest of those,
- * {metres, from, to, limit}, or null; `waivers[k]` is the longest line over `limit` that waiver k
- * covered, 0 when it covered none.
- */
-export function longestSight(level, nav, limit = Infinity, waivers = []) {
-  const B = level.bounds;
+/** Whether a line between two places at an eye's height is free of every solid that rises above it: clear(ax, az, bx, bz). */
+function sightTest(level) {
   const tall = level.colliders.filter((c) => c.solid && c.active !== false && c.minY < SIGHT_HEIGHT && c.maxY >= SIGHT_HEIGHT);
   const n = tall.length;
   const box = new Float64Array(n * 4);
   tall.forEach((c, i) => { box[i * 4] = c.minX; box[i * 4 + 1] = c.maxX; box[i * 4 + 2] = c.minZ; box[i * 4 + 3] = c.maxZ; });
-  const xs = [];
-  const zs = [];
-  const zoneOf = [];                  // the zone of each sampled cell by its index; the last index is "no zone"
-  const zoneCount = level.zones.length + 1;
-  for (let z = B.minZ + 0.5; z < B.maxZ; z += SIGHT_STEP) {
-    for (let x = B.minX + 0.5; x < B.maxX; x += SIGHT_STEP) {
-      if (!nav.isWalkable(x, z)) continue;
-      const zone = level.zoneAt(x, z);
-      xs.push(x); zs.push(z); zoneOf.push(zone ? zone.index : zoneCount - 1);
-    }
-  }
-  // What a line may measure, by the zones of its two ends, and the waiver that says so.
-  const limit2 = limit * limit;
-  const allowed2 = new Float64Array(zoneCount * zoneCount).fill(limit2);
-  const waiverOf = new Int32Array(zoneCount * zoneCount).fill(-1);
-  const covered2 = new Float64Array(waivers.length);
-  waivers.forEach((w, k) => {
-    const a = level.zones.findIndex((zone) => zone.id === w.between[0]);
-    const b = level.zones.findIndex((zone) => zone.id === w.between[1]);
-    if (a < 0 || b < 0) return;
-    for (const i of [a * zoneCount + b, b * zoneCount + a]) { allowed2[i] = w.max * w.max; waiverOf[i] = k; }
-  });
   // The segment against every tall box, by slabs. Touching a box's face is not crossing it.
-  function clear(ax, az, bx, bz) {
+  return function clear(ax, az, bx, bz) {
     const dx = bx - ax;
     const dz = bz - az;
     for (let i = 0; i < n * 4; i += 4) {
@@ -570,7 +576,44 @@ export function longestSight(level, nav, limit = Infinity, waivers = []) {
       if (near < far) return false;
     }
     return true;
+  };
+}
+
+/**
+ * The longest straight line of sight between two walkable cells, at the height of the eye: only
+ * solids that rise above it end a line (a car or a counter does not). Doors count as they stand.
+ * `limit` is the longest line allowed; `waivers` (the level's lint.sight: [{between: [zone,
+ * zone], max}]) allow a longer one between a cell of one zone and a cell of the other.
+ * Returns {metres, from, to, over, worst, waivers}: the longest line of all; `over` counts the
+ * sampled pairs that see each other over more than they may; `worst` is the longest of those,
+ * {metres, from, to, limit}, or null; `waivers[k]` is the longest line over `limit` that waiver k
+ * covered, 0 when it covered none.
+ */
+export function longestSight(level, nav, limit = Infinity, waivers = []) {
+  const B = level.bounds;
+  const xs = [];
+  const zs = [];
+  const zoneOf = [];                  // the zone of each sampled cell by its index; the last index is "no zone"
+  const zoneCount = level.zones.length + 1;
+  for (let z = B.minZ + 0.5; z < B.maxZ; z += SIGHT_STEP) {
+    for (let x = B.minX + 0.5; x < B.maxX; x += SIGHT_STEP) {
+      if (!nav.isWalkable(x, z)) continue;
+      const zone = level.zoneAt(x, z);
+      xs.push(x); zs.push(z); zoneOf.push(zone ? zone.index : zoneCount - 1);
+    }
   }
+  // What a line may measure, by the zones of its two ends, and the waiver that says so.
+  const limit2 = limit * limit;
+  const allowed2 = new Float64Array(zoneCount * zoneCount).fill(limit2);
+  const waiverOf = new Int32Array(zoneCount * zoneCount).fill(-1);
+  const covered2 = new Float64Array(waivers.length);
+  waivers.forEach((w, k) => {
+    const a = level.zones.findIndex((zone) => zone.id === w.between[0]);
+    const b = level.zones.findIndex((zone) => zone.id === w.between[1]);
+    if (a < 0 || b < 0) return;
+    for (const i of [a * zoneCount + b, b * zoneCount + a]) { allowed2[i] = w.max * w.max; waiverOf[i] = k; }
+  });
+  const clear = sightTest(level);
   let best2 = 0;
   let a = -1;
   let b = -1;
@@ -608,7 +651,7 @@ export function longestSight(level, nav, limit = Infinity, waivers = []) {
 // ---- lintLevel -------------------------------------------------------------------------------
 
 /**
- * Checks a chapter against the six rules a level must keep, on the game's own path grid with
+ * Checks a chapter against the eight rules a level must keep, on the game's own path grid with
  * every door open (rule 6 alone shuts them). A rule that fails adds one message to `errors`;
  * each message starts with its rule and names the place.
  *
@@ -636,6 +679,14 @@ export function longestSight(level, nav, limit = Infinity, waivers = []) {
  *      shutter with a chain inside it, and every such spot can be walked to from the start
  *      with every door shut: the shutter stays down until the room's gun is taken, so a gun
  *      that could not be reached would shut the player in.
+ *   7. Lamps. Every zone of `snuff` has lamps enough to be dark (CONFIG.campaign.specials.snuffer
+ *      .dark), each with open ground before it, and one fuse box. Every fuse box hangs on a wall at
+ *      least 2 m high, is reached from the way, stands clear of whatever else is worked with USE
+ *      (a chain, a control box, a thing of the first room), and lights a zone that has lamps.
+ *   8. Rounds. Every round is a closed loop of 40 to 120 m that leads from corner to corner over
+ *      open ground in its zone, and a squad gets past it: whenever they come, walking and waiting,
+ *      four survivors find a way from the route point before the round to the one after it on which
+ *      its walker never has a free line to them within what it sees and 2 m more, whichever way it looks.
  *
  * Every variant of the chapter is checked as a level of its own; its messages start with its id.
  *
@@ -645,7 +696,9 @@ export function longestSight(level, nav, limit = Infinity, waivers = []) {
  *   counts, variants). `narrow` counts the cells in a gap under 3 m that no waiver covers; `gaps`
  *   lists every such gap, waived or not: {axis, from, to, width, cells, between, waived}. `gear`:
  *   null, or {spots, door, farthest}: how many spots are marked gear, the first room's shutter,
- *   and the longest way from the start to one of them with the doors shut, in metres.
+ *   and the longest way from the start to one of them with the doors shut, in metres. `snuff`: for each
+ *   zone its lamps and its fuse box's farthest lamp; `rounds`: for each its metres once round, and the
+ *   seconds the quickest and the slowest way past it unseen take over all the places its walker may be.
  */
 export function lintLevel(data) {
   const errors = [];
@@ -928,6 +981,9 @@ function lintOne(data, variant, errors) {
     gear = { spots: gearSpots.length, door: shutter ? shutter.id : null, farthest };
   }
 
+  const snuff = lintLamps(level, nav, errors, where);
+  const rounds = lintRounds(level, nav, errors, where);
+
   const count = (key) => inner.filter((p) => p[key] < HIDDEN_MIN).length;
   const least = (key) => (inner.length ? Math.min(...inner.map((p) => p[key])) : null);
   return {
@@ -942,7 +998,7 @@ function lintOne(data, variant, errors) {
     spawnRoom: inner.map((p) => ({ walked: p.walked, x: p.x, z: p.z, ahead: p.ahead, behind: p.behind })),
     sight: { ...sight, max: sightMax, allowed: level.lint.sight.map((w, i) => ({ between: w.between, max: w.max, metres: sight.waivers[i] })) },
     shortCut: { worstLeg, entryDetour: Number.isFinite(entryDetour) ? entryDetour : null },
-    gear,
+    gear, snuff, rounds,
     counts: {
       zones: level.zones.length, sectors: level.sectors.length, solids: level.solids.length, doors: Object.keys(level.doors).length,
       props: level.props.length, lamps: level.lamps.length, colliders: level.colliders.length,
@@ -950,4 +1006,162 @@ function lintOne(data, variant, errors) {
       drum: level.spots.drum.length, hold: level.spots.hold.length, entry: level.spots.entry.length,
     },
   };
+}
+
+// ---- rule 7: the lamps that can be put out, and the fuse boxes ----
+
+function lintLamps(level, nav, errors, where) {
+  const needs = CONFIG.campaign.specials.snuffer.dark;
+  const uses = [
+    ...Object.values(level.doors).filter((d) => d.chain).map((d) => [d.chain.stand || d.chain, `the chain of "${d.id}"`]),
+    ...level.events.map((e) => [e, `the event "${e.id}"`]),
+    ...[...level.spots.weapon, ...level.spots.item].filter((p) => p.gear).map((p) => [p, 'a thing of the first room']),
+  ];
+  const clearOf = 2 * CONFIG.campaign.rules.useRange;
+  for (const f of level.fuses) {
+    const [ox, oz] = ARMS[f.face];
+    const wall = level.solids.some((s) => {
+      if (s.h < FUSE_WALL_HIGH) return false;
+      const [x0, z0, x1, z1] = s.r;
+      if (ox !== 0) return Math.abs((ox > 0 ? x1 : x0) - f.x) <= FUSE_WALL && f.z >= z0 + 0.2 && f.z <= z1 - 0.2;
+      return Math.abs((oz > 0 ? z1 : z0) - f.z) <= FUSE_WALL && f.x >= x0 + 0.2 && f.x <= x1 - 0.2;
+    });
+    if (!wall) errors.push(`rule 7: the fuse box "${f.id}" at ${where(f.x, f.z)} hangs on no wall that is ${FUSE_WALL_HIGH} m high and faces "${f.face}"`);
+    if (!nav.isWalkable(f.stand.x, f.stand.z) || !Number.isFinite(nav.distanceTo(f.stand.x, f.stand.z))) {
+      errors.push(`rule 7: nobody can stand before the fuse box "${f.id}", at ${where(f.stand.x, f.stand.z)}`);
+    }
+    for (const [p, what] of uses) {
+      const d = Math.hypot(p.x - f.stand.x, p.z - f.stand.z);
+      if (d < clearOf) errors.push(`rule 7: the fuse box "${f.id}" stands ${fmt(d)} m from ${what}: whoever works one is offered the other (${fmt(clearOf)} m at least)`);
+    }
+    if (!level.lamps.some((l) => l.zone === f.zone)) errors.push(`rule 7: the fuse box "${f.id}" is for the zone "${f.zone}", which has no lamp`);
+  }
+  return level.snuff.map((s) => {
+    if (s.lamps.length < needs) errors.push(`rule 7: the zone "${s.zone}" has ${s.lamps.length} lamp${s.lamps.length === 1 ? '' : 's'}: a zone is dark from ${needs} on`);
+    for (const i of s.lamps) {
+      const l = level.lamps[i];
+      const open = nav.isWalkable(l.stand.x, l.stand.z) && Number.isFinite(nav.distanceTo(l.stand.x, l.stand.z));
+      if (!open) errors.push(`rule 7: no open ground before the lamp at ${where(l.x, l.z)}, under its arm: nothing on foot reaches it`);
+    }
+    const boxes = level.fuses.filter((f) => f.zone === s.zone);
+    if (boxes.length !== 1) errors.push(`rule 7: the zone "${s.zone}" can be put out and has ${boxes.length} fuse boxes; it needs one`);
+    const f = boxes[0];
+    const far = f ? Math.max(...s.lamps.map((i) => Math.hypot(level.lamps[i].x - f.x, level.lamps[i].z - f.z))) : null;
+    return { zone: s.zone, lamps: s.lamps.length, fuse: f ? f.id : null, farthest: far };
+  });
+}
+
+// ---- rule 8: the rounds ----
+
+/** The place `metres` along a closed loop of corners. */
+export function placeOnRound(path, metres, out = { x: 0, z: 0 }) {
+  let left = metres;
+  for (let k = 0; k < path.length; k++) {
+    const a = path[k];
+    const b = path[(k + 1) % path.length];
+    const d = Math.hypot(b.x - a.x, b.z - a.z);
+    if (left <= d || k === path.length - 1) {
+      const u = d > 0 ? Math.min(1, left / d) : 0;
+      out.x = a.x + (b.x - a.x) * u;
+      out.z = a.z + (b.z - a.z) * u;
+      return out;
+    }
+    left -= d;
+  }
+  return out;
+}
+
+function lintRounds(level, nav, errors, where) {
+  if (!level.rounds.length) return [];
+  const clear = sightTest(level);
+  const G = CONFIG.campaign.specials.gong;
+  const speed = CONFIG.campaign.zombies.gong.speed;
+  const required = level.route.filter((p) => !p.optional);
+  const { cols, rows } = nav;
+  const size = level.grid.cellSize;
+  const cx = (c) => level.bounds.minX + ((c % cols) + 0.5) * size;
+  const cz = (c) => level.bounds.minZ + (Math.floor(c / cols) + 0.5) * size;
+  const cellAt = (x, z) => Math.floor((z - level.bounds.minZ) / size) * cols + Math.floor((x - level.bounds.minX) / size);
+  const sides = [1, -1, cols, -cols];
+  const open = new Uint8Array(cols * rows);
+  for (let c = 0; c < open.length; c++) open[c] = nav.isWalkable(cx(c), cz(c)) ? 1 : 0;
+  return level.rounds.map((r) => {
+    const n = r.path.length;
+    const zone = level.zones.find((z) => z.id === r.zone);
+    if (r.length < ROUND_LENGTH[0] || r.length > ROUND_LENGTH[1]) errors.push(`rule 8: the round "${r.id}" is ${fmt(r.length)} m long; it must be ${ROUND_LENGTH[0]} to ${ROUND_LENGTH[1]} m`);
+    r.path.forEach((p, k) => {
+      const q = r.path[(k + 1) % n];
+      const inside = p.x >= zone.r[0] && p.x <= zone.r[2] && p.z >= zone.r[1] && p.z <= zone.r[3];
+      if (!nav.isWalkable(p.x, p.z) || !inside) errors.push(`rule 8: corner ${k} of the round "${r.id}", at ${where(p.x, p.z)}, is not on open ground of its zone`);
+      else if (!nav.hasLineOfSight(p.x, p.z, q.x, q.z)) errors.push(`rule 8: the round "${r.id}" does not lead over open ground from corner ${k}, at ${where(p.x, p.z)}, to the next, at ${where(q.x, q.z)}`);
+    });
+    // Where a squad comes from and where it goes: the route points on either side of the round.
+    const from = r.metres && required.filter((p) => p.metres < r.metres[0]).pop();
+    const to = r.metres && required.find((p) => p.metres > r.metres[1]);
+    if (!from || !to) { errors.push(`rule 8: the round "${r.id}" has no route point before it and after it`); return { id: r.id, metres: r.length, quickest: null, slowest: null }; }
+    // Which cells the walker of the round sees from each metre of it, all the way about.
+    const beats = Math.max(1, Math.round(r.length / ROUND_BEAT));
+    const reach = G.sees + PASS_MARGIN;
+    const span = Math.ceil(reach / size);
+    const seen = [];
+    const at = { x: 0, z: 0 };
+    for (let b = 0; b < beats; b++) {
+      placeOnRound(r.path, (b * r.length) / beats, at);
+      const hit = new Uint8Array(cols * rows);
+      const c0 = Math.floor((at.x - level.bounds.minX) / size);
+      const r0 = Math.floor((at.z - level.bounds.minZ) / size);
+      for (let gz = Math.max(0, r0 - span); gz <= Math.min(rows - 1, r0 + span); gz++) {
+        for (let gx = Math.max(0, c0 - span); gx <= Math.min(cols - 1, c0 + span); gx++) {
+          const c = gz * cols + gx;
+          if (open[c] === 0) continue;
+          const x = cx(c);
+          const z = cz(c);
+          if ((x - at.x) ** 2 + (z - at.z) ** 2 > reach * reach) continue;
+          if (clear(at.x, at.z, x, z)) hit[c] = 1;
+        }
+      }
+      seen.push(hit);
+    }
+    // In each beat the squad spreads over whatever it can walk to unseen; whoever is seen is gone.
+    const steps = Math.max(1, Math.round((r.length / beats / speed) * PASS_SPEED / size));
+    const goal = cellAt(to.x, to.z);
+    const start = cellAt(from.x, from.z);
+    let quickest = Infinity;
+    let slowest = 0;
+    const starts = Math.min(beats, 12);
+    for (const about of [1, -1]) {
+      for (let k = 0; k < starts; k++) {
+        const first = Math.floor((k * beats) / starts);
+        const live = new Uint8Array(cols * rows);
+        let here = [];                 // every cell somebody of the squad may stand on by now
+        let took = Infinity;
+        for (let b = 0; b < beats * 3; b++) {
+          const now = seen[(((first + about * b) % beats) + beats) % beats];
+          if (live[start] === 0) { live[start] = 1; here.push(start); }
+          let left = 0;
+          for (const c of here) { if (now[c]) live[c] = 0; else here[left++] = c; }
+          here.length = left;
+          if (live[goal]) { took = (b * r.length) / beats / speed; break; }
+          let edge = here;
+          for (let step = 0; step < steps; step++) {
+            const next = [];
+            for (const c of edge) {
+              for (const d of sides) {
+                const e = c + d;
+                if (e < 0 || e >= live.length || live[e] || now[e] || open[e] === 0) continue;
+                live[e] = 1;
+                next.push(e);
+              }
+            }
+            here = here.concat(next);
+            edge = next;
+          }
+        }
+        if (took < quickest) quickest = took;
+        if (took > slowest) slowest = took;
+      }
+    }
+    if (!Number.isFinite(slowest)) errors.push(`rule 8: nobody gets past the round "${r.id}" unseen from "${from.id}" to "${to.id}", however long they wait`);
+    return { id: r.id, metres: r.length, quickest: Number.isFinite(quickest) ? quickest : null, slowest: Number.isFinite(slowest) ? slowest : null };
+  });
 }

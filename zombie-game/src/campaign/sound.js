@@ -16,6 +16,13 @@
 //   the heart     while the player is down the heartbeat is this part's: slow with a full bar,
 //                 racing with an empty one. The wave game's rule (by health) is held off for
 //                 that time, or a player with 1 health would hear it race from the first second
+//   the Mole      while its heap travels something is heard digging, from where the heap is; the ground
+//                 cracks where the ring opens, for as long as it stands open; it comes up with somebody or
+//                 with nothing, snarls while it holds them, and squeals when it lets go
+//                 (src/campaign/special/mole.js)
+//   the gong      each stroke of the Gong-Beater that is near enough to be heard, from where it
+//                 stands (src/campaign/special/gong.js). The next stroke damps the one before it,
+//                 its death and a pause do so too
 //   places        an event of the mode names a door, a chain or an event, not a place
 //                 (b-interface, point 12): the places are read from the level when a run begins
 //
@@ -39,13 +46,15 @@ export const GUN_SOUNDS = { smg: 'squadSmg', rifle: 'squadRifle', shotgun: 'squa
  *   cues, peak, played, dropped, heart, held}: the sound system has the mode's sound open; the
  *   bed asked for; cues sounding now and the most at once in this run; cues played and left
  *   out; the part beats the heart; which held cues run ('work', 'motor', 'notice', 'hands',
- *   'warning'); guns {now, peak, played, dropped, own, live}: the voices the companions' guns
- *   hold now and the most they held in this run, their rounds played and left out, the most
- *   voices companions and cues held together, and the most one-shot voices of the whole pool
- *   that sounded at once in this run
+ *   'warning', of the Mole 'dig', 'crack', 'hold', and of the Lamp-Snuffer 'hook'); guns {now,
+ *   peak, played, dropped, own, live}: the voices the companions' guns hold now and the most they
+ *   held in this run, their rounds played and left out, the most voices companions and cues held
+ *   together, and the most one-shot voices of the whole pool that sounded at once in this run
  */
 export function createSound(ctx, host) {
   const S = CONFIG.campaign.sound;
+  const gong = CONFIG.campaign.specials.gong;
+  const GONG_Y = 1.3;             // metres above the ground at which its gong hangs
   const events = ctx.events;
   const player = ctx.player;
   const offs = [];                // what takes this run's listeners off the bus again
@@ -61,8 +70,10 @@ export function createSound(ctx, host) {
   let bed = '';
   let ended = false;
   // The cues that are held until something ends, by what they are: null, or {handle, id, pos, total, left, voice}.
-  const held = { work: null, motor: null, notice: null, hands: null, warning: null };
+  const held = { work: null, motor: null, notice: null, hands: null, warning: null, dig: null, crack: null, hold: null, hook: null };
   const SLOTS = Object.keys(held);
+  const heap = { x: 0, y: 0.1, z: 0 };       // where the Mole's heap is now: what is heard of it follows it
+  let rings = null;               // the handle of the gong's last stroke
   let down = false;
   let beatIn = 0;
   let creakIn = 0;
@@ -89,8 +100,15 @@ export function createSound(ctx, host) {
     held[slot] = { handle, id, pos: pos || null, total: seconds, left: seconds + lead };
   }
 
+  /** A hand on the gong: what its last stroke left ringing dies away. */
+  function damp(fade) {
+    if (road && rings) road.stop(rings, fade);
+    rings = null;
+  }
+
   /** A pause: the held cues stop where they are. What is left of each waits for the game to go on. */
   function onPause() {
+    damp(0.05);
     for (const slot of SLOTS) {
       const h = held[slot];
       if (!h) continue;
@@ -116,6 +134,9 @@ export function createSound(ctx, host) {
       if (door.chain) found.chains[id] = { x: door.chain.x, y: S.chainY, z: door.chain.z };
       if (door.kind === 'gate') found.gates[id] = { x: (door.r[0] + door.r[2]) / 2, y: S.gateY, z: (door.r[1] + door.r[3]) / 2 };
     }
+    // The fuse boxes, and the heads of the lamps by their number in the level.
+    found.fuses = Object.fromEntries((level.fuses || []).map((f) => [f.id, { x: f.x, y: S.chainY, z: f.z }]));
+    found.lamps = (level.lamps || []).map((l) => ({ x: l.x, y: S.lampY, z: l.z }));
     for (const e of level.events) {
       found.boxes[e.id] = { x: e.x, y: S.chainY, z: e.z };
       if (e.door && found.gates[e.door]) found.gates[e.id] = found.gates[e.door];
@@ -155,9 +176,25 @@ export function createSound(ctx, host) {
   }
 
   function onRing(p) {
+    if (p.kind === 'fuse') {
+      if (p.state === 'begin') hold('work', 'fuseWork', CONFIG.campaign.rules.fuseTime, places.fuses[p.id]);
+      else drop('work', 0.03);
+      if (p.state === 'done') cue('fuseOn', null, places.fuses[p.id]);
+      return;
+    }
     if (p.kind !== 'chain') return;
     if (p.state === 'begin') hold('work', 'shutterWork', CONFIG.campaign.rules.chainTime, places.chains[p.id]);
     else drop('work', 0.03);                  // broken off, or done: the door says the rest
+  }
+
+  /** The Lamp-Snuffer's hook is on a lamp until that lamp is out, or until it is shot down or pushed off. */
+  function onLamp(p) {
+    if (p.phase === 'strike') hold('hook', 'lampHook', CONFIG.campaign.specials.snuffer.strike, places.lamps[p.lamp]);
+    else if (p.phase === 'lit') cue('lampLit', null, places.lamps[p.lamp]);
+    else {
+      drop('hook', 0.03);
+      if (p.phase === 'out') cue('lampOut', null, places.lamps[p.lamp]);
+    }
   }
 
   function onDoor(p) {
@@ -221,6 +258,46 @@ export function createSound(ctx, host) {
     cue('wakeStart', { type: p.type, pitch: 0.94 + 0.12 * random() }, { x: p.x, y: S.wakeY, z: p.z });
   }
 
+  const moleNow = () => { const three = host.part('specials'); return three && typeof three.alive === 'function' ? three.alive('mole') : null; };
+
+  function onMole(p) {
+    if (p.phase === 'dig') return;             // heard while the heap travels (step)
+    if (p.phase === 'dead') { drop('hold', 0.03); drop('crack', 0.03); return; }
+    const z = moleNow();
+    if (p.phase === 'crack') { hold('crack', 'moleCrack', p.seconds, { x: p.x, y: 0.1, z: p.z }); return; }
+    drop('crack', 0.02);
+    const at = z ? { x: z.pos.x, y: 0.4, z: z.pos.z } : null;
+    if (p.phase === 'hold') {
+      cue('moleGrab', null, at);
+      hold('hold', 'moleHold', p.seconds, at);
+    } else if (p.phase === 'miss') cue('moleUp', null, at);
+    else if (p.phase === 'free') {
+      drop('hold', 0.03);
+      cue('moleOff', { kick: p.by === 'kick' }, { x: p.x, y: 0.4, z: p.z });
+    }
+  }
+
+  /** The digging goes on for as long as the heap travels, and stands where it is. */
+  function listenToHeap() {
+    const z = moleNow();
+    const digs = !!z && !!z.mind && z.mind.own.phase === 'dig' && z.mind.heap > 0;
+    if (!digs) { if (held.dig) drop('dig', 0.15); return; }
+    heap.x = z.pos.x;
+    heap.z = z.pos.z;
+    if (!held.dig) hold('dig', 'moleDig', CONFIG.campaign.specials.mole.chase, heap);
+  }
+
+  function onGong(p) {
+    if (p.phase === 'dead') { damp(0.04); return; }
+    if (Math.hypot(p.x - player.pos.x, p.z - player.pos.z) > gong.heard) return;
+    const at = { x: p.x, y: GONG_Y, z: p.z };
+    if (p.phase === 'stroke') {
+      damp(0.06);
+      rings = cue(p.alarm ? 'gongAlarm' : 'gong', { hard: p.alarm === true }, at);
+    } else if (p.phase === 'brass') cue('gongBrass', null, at);
+    else if (p.phase === 'look') cue('gongLook', null, at);
+  }
+
   // A companion's gun (src/campaign/squadguns.js): every round it fires is told as the round's
   // streak, 'weapon:trace' with source 'squad', which names the gun, whose it is and the muzzle.
   // The sound is the gun's own, from that place; the sound system keeps the companions quieter
@@ -242,6 +319,7 @@ export function createSound(ctx, host) {
     offs.length = 0;
     on = false;
     for (const slot of SLOTS) held[slot] = null;       // close() below stops every cue there is
+    rings = null;
     down = false;
     bed = '';
     if (road) road.close();
@@ -281,6 +359,9 @@ export function createSound(ctx, host) {
     hear('campaign:checkpoint', onCheckpoint);
     hear('campaign:take', onTake);
     hear('campaign:wake', onWake);
+    hear('campaign:special:mole', onMole);
+    hear('campaign:special:gong', onGong);
+    hear('campaign:special:lamp', onLamp);
     hear('weapon:trace', onRound);
     hear('campaign:squad:reload', onReload);
     hear('game:pause', onPause);
@@ -301,6 +382,7 @@ export function createSound(ctx, host) {
       const h = held[slot];
       if (h && (h.left -= dt) <= 0) held[slot] = null;         // it has run its length
     }
+    listenToHeap();
     if (director) {
       const want = director.resting ? 'room' : director.state;
       if (want !== bed) setBed(want, want === 'lull' ? S.lullFade : S.cross);
@@ -330,6 +412,7 @@ export function createSound(ctx, host) {
   function end(result) {
     ended = true;
     letGo();
+    damp(0.3);
     heartOff();
     setBed(result && result.done ? 'shut' : 'none', S.cross);
   }

@@ -271,7 +271,7 @@ export const LEVEL = {
     { use: 'wires', from: [-13.2, 7.5, -4], to: [-7, 4.3, 8], count: 2, sag: 0.4 },              // the shop's own supply
 
     // ---- 镇口封控, the quarantine line, and 牌坊, the town arch ----
-    { use: 'sign', atlas: 'arena', id: 'quarantine', x: -6.4, z: -48.78, y: 1.75, w: 9, h: 1.1, face: 's' },
+    { use: 'sign', atlas: 'arena', id: 'quarantine', x: -7.7, z: -48.78, y: 1.75, w: 9, h: 1.1, face: 's' },   // left of the container's own number
     { use: 'waterBarriers', x: -6.4, z: -48.4, axis: 'x', count: 6 },
     { use: 'cones', at: [[6.2, -49.6], [8.3, -50.3], [10.4, -49.7]] },
     { use: 'sandbags', x: 2, z: -64.5, len: 4.2, axis: 'x', rows: 2 },
@@ -369,7 +369,14 @@ export const LEVEL = {
     { x: -19.6, z: -240, zone: 'forecourt', arm: 'e' },
     { x: 19.6, z: -264, zone: 'forecourt', arm: 'w' },
   ],
-  fuses: [],                 // fuse boxes that relight a zone's lamps (milestone 3)
+  // The zones whose lamps a Lamp-Snuffer may put out: one of them is drawn for a run. Each has a fuse
+  // box that lights them again, on a wall about the middle of its lamps.
+  snuff: ['road', 'oldstreet', 'forecourt'],
+  fuses: [
+    { id: 'fuseRoad', at: [-12.5, -35.5], face: 'e', zone: 'road' },            // on the west yard's wall, by its gap
+    { id: 'fuseStreet', at: [5, -98.6], face: 'w', zone: 'oldstreet' },         // between two shop fronts, across from the clinic
+    { id: 'fuseForecourt', at: [10.1, -270], face: 's', zone: 'forecourt' },    // on the waiting hall's front, at its east end
+  ],
 
   // Where things may be. The director decides at run time which of them are used.
   spots: {
@@ -460,7 +467,17 @@ export const LEVEL = {
     { id: 'gate', kind: 'gate', at: [5.5, -230.5], door: 'gate', seconds: 60, speaker: { at: [9, -229], height: 5.5 }, posts: { left: [-6, -230.8], right: [7.5, -230.8] } },
   ],
 
-  rounds: [],                // the Gong-Beater's loops (milestone 3)
+  // The Gong-Beater's rounds in Old Street: one of them is drawn for a run. The street is 10 m wide
+  // between two rows of houses; two alleys lead through both rows to the lanes behind them, and the
+  // east lane runs on into the market's forecourt.
+  rounds: [
+    // Up the street between the alleys and back by the west lane: the squad passes by the east lane.
+    { id: 'west', zone: 'oldstreet', path: [[-3, -84.7], [-3, -108.7], [-19.5, -108.7], [-19.5, -84.7]] },
+    // The same on the other side: the squad passes by the west lane, or waits until the street is free.
+    { id: 'east', zone: 'oldstreet', path: [[-2.6, -84.7], [-2.6, -108.7], [19, -108.7], [19, -84.7]] },
+    // Up and down the street itself: the lanes behind the houses are free on both sides.
+    { id: 'street', zone: 'oldstreet', path: [[-3, -87.5], [-3, -113.7], [1.7, -113.7], [1.7, -92.5], [-2.2, -92.2], [-2.2, -87.5]] },
+  ],
   variants: [],              // other forms of the street, each a list of added solids and props (milestone 3)
 
   // What the lint lets this chapter keep (src/campaign/level.js, rules 1 and 4). Every entry is a

@@ -187,6 +187,10 @@ export const STRINGS = {
     'campaign.squad.line.gate': '{who}：这门慢，守住！',
     'campaign.squad.line.lull': '{who}：歇口气。',
     'campaign.squad.line.inside': '{who}：都进来了，拉门。',
+    // The Gong-Beater: heard, seen, and once it has rung.
+    'campaign.squad.line.gong': '{who}：听，锣声。',
+    'campaign.squad.line.gongSeen': '{who}：敲锣的。别乱开枪。',
+    'campaign.squad.line.gongAlarm': '{who}：糟了，全醒了。',
     // ---- squad: first-time lines (src/campaign/coach.js; owner's decision I-5) ----
     // The medicine box in a run with companions: it can be given, and it is not what gets the player up.
     'campaign.coach.squadBox': '药箱只能带一个 · 按住 F 回血 · 对着比你伤得重的队友按住，就给对方用',
@@ -197,6 +201,32 @@ export const STRINGS = {
     'campaign.coach.touchLift': '队友倒了 · 站到身边别动，或按住「用」',
     'campaign.coach.down': '倒地了 · 手枪还能打 · 队友会来扶你',
     'campaign.coach.rejoin': '{name} 没撑住 · 到下一个存档点会归队',
+    // ---- the Mole ----
+    // At the player's own feet: the ground cracks in a ring, and then it has them by the legs (with companions on
+    // their feet, and with none). What it is called is said here and nowhere before.
+    'campaign.mole.crack': '脚下裂开了',
+    'campaign.mole.crackHow': '快跑出红圈',
+    'campaign.mole.hold': '地鼠抓住了你的腿',
+    'campaign.mole.holdHow': '往脚下开枪，或等队友踢开',
+    'campaign.mole.holdAlone': '往脚下开枪',
+    // The prompt beside the companion it has, and what a screen reader is told the USE button does then.
+    'campaign.squad.use.kick': '帮 {name} 踢开地鼠',
+    'campaign.squad.touch.kick': '踢开地鼠',
+    // The companions: its heap comes, it has the player and the speaker aims at it, it has one of them.
+    'campaign.squad.line.mole': '{who}：地下有东西！',
+    'campaign.squad.line.moleYou': '{who}：别动，我打它！',
+    'campaign.squad.line.moleMate': '{who}：{name}被抓住腿了！',
+    // The first time: what it does, and how it is got away from.
+    'campaign.coach.mole': '地鼠会从地下抓人的腿 · 脚下一裂开就快跑',
+    // The Gong-Beater, the first time it is in view: what it does, and the two ways past it.
+    'campaign.coach.gong': '敲锣人的灯照到你，整条街都会醒 · 绕开，或者一枪打头',
+    // ---- the Lamp-Snuffer: the fuse box of a zone, its line of a first run, and a companion's four wordings ----
+    'campaign.use.fuse': '重启配电箱',
+    'campaign.coach.lamps': '灭灯人会打灭路灯 · 开枪打它；重启配电箱，灯就又亮了',
+    'campaign.squad.line.lampAhead': '{who}：灯灭了！电箱在前面！',
+    'campaign.squad.line.lampBehind': '{who}：灯灭了！电箱在你后面！',
+    'campaign.squad.line.lampLeft': '{who}：灯灭了！电箱在你左边！',
+    'campaign.squad.line.lampRight': '{who}：灯灭了！电箱在你右边！',
   },
   en: {
     'campaign.mode': 'The Road by Night',
@@ -348,6 +378,9 @@ export const STRINGS = {
     'campaign.squad.line.gate': '{who}: This gate\'s slow. Hold them off!',
     'campaign.squad.line.lull': '{who}: Breathe.',
     'campaign.squad.line.inside': '{who}: All in. Pull it down.',
+    'campaign.squad.line.gong': '{who}: Listen. A gong.',
+    'campaign.squad.line.gongSeen': "{who}: Gong-Beater. Don't spray it.",
+    'campaign.squad.line.gongAlarm': "{who}: That's the whole street awake.",
     // ---- squad: first-time lines ----
     'campaign.coach.squadBox': 'One box at a time. Hold F to heal. Aim at a companion worse hurt than you to heal them',
     'campaign.coach.squadTouchBox': 'One box at a time. Hold MED to heal. Aim at a companion worse hurt than you to heal them',
@@ -355,5 +388,25 @@ export const STRINGS = {
     'campaign.coach.touchLift': 'A companion is down. Stand still beside them, or hold USE',
     'campaign.coach.down': 'You are down. The pistol still fires. A companion will come',
     'campaign.coach.rejoin': '{name} is out for now. They rejoin at the next checkpoint',
+    // ---- the Mole ----
+    'campaign.mole.crack': 'The ground cracks',
+    'campaign.mole.crackHow': 'Get out of the red ring',
+    'campaign.mole.hold': 'The Mole has you',
+    'campaign.mole.holdHow': 'Shoot at your feet or wait for help',
+    'campaign.mole.holdAlone': 'Shoot at your feet',
+    'campaign.squad.use.kick': 'Free {name}',
+    'campaign.squad.touch.kick': 'Kick the Mole off',
+    'campaign.squad.line.mole': '{who}: Something under the road!',
+    'campaign.squad.line.moleYou': "{who}: Hold still, I'll shoot it!",
+    'campaign.squad.line.moleMate': "{who}: It's got {name} by the legs!",
+    'campaign.coach.mole': 'The Mole grabs legs from below. When the ground cracks, run',
+    'campaign.coach.gong': "If the Gong-Beater's light finds you, the street wakes. Slip by, or one shot to the head",
+    // ---- the Lamp-Snuffer ----
+    'campaign.use.fuse': 'Reset the fuse box',
+    'campaign.coach.lamps': 'The Lamp-Snuffer puts lamps out. Shoot it, or reset the fuse box to relight them',
+    'campaign.squad.line.lampAhead': "{who}: Lamp's out! Fuse box ahead!",
+    'campaign.squad.line.lampBehind': "{who}: Lamp's out! Fuse box behind you!",
+    'campaign.squad.line.lampLeft': "{who}: Lamp's out! Fuse box on your left!",
+    'campaign.squad.line.lampRight': "{who}: Lamp's out! Fuse box on your right!",
   },
 };

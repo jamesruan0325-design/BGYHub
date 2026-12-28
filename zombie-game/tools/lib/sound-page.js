@@ -134,6 +134,23 @@ function warningBehind(ac, dest) {
   return def.build(ac, back, 0.02, { seconds: CONFIG.campaign.director.tide.warn }) + 0.02;
 }
 
+/** A stroke of the gong as far off as it is heard: what locate() does to a sound `metres` ahead. */
+function gongFar(metres) {
+  return (ac, dest) => {
+    const def = SOUNDS.gong;
+    const x = (metres - def.near) / (def.far - def.near);
+    const level = ac.createGain();
+    level.gain.value = def.gain * MIX_LEVELS[def.bus] * Math.max(def.floor, (1 - x) * (1 - x) / (1 + 3 * x));
+    const air = ac.createBiquadFilter();
+    air.type = 'lowpass';
+    air.frequency.value = 18000 * Math.exp(-metres / 24);
+    air.Q.value = 0.5;
+    air.connect(level);
+    level.connect(dest);
+    return def.build(ac, air, 0.02, { hard: false }) + 0.02;
+  };
+}
+
 const WARN = CONFIG.campaign.director.tide.warn;
 const A = 'the mode';
 const W = 'the wave game';
@@ -176,12 +193,30 @@ const LIST = [
   { name: 'take-box', of: A, kind: 'cue', scene: cue('take', { kind: 'box' }) },
   { name: 'take-ammo', of: A, kind: 'cue', scene: cue('take', { kind: 'ammo' }) },
   { name: 'take-grenade', of: A, kind: 'cue', scene: cue('take', { kind: 'grenade' }) },
+  { name: 'mole-dig', of: A, kind: 'cue', scene: cue('moleDig', { seconds: 4 }) },
+  { name: 'mole-crack', of: A, kind: 'cue', scene: cue('moleCrack', { seconds: CONFIG.campaign.specials.mole.crack }) },
+  { name: 'mole-grab', of: A, kind: 'cue', scene: cue('moleGrab') },
+  { name: 'mole-up', of: A, kind: 'cue', scene: cue('moleUp') },
+  { name: 'mole-hold', of: A, kind: 'cue', scene: cue('moleHold', { seconds: 4 }) },
+  { name: 'mole-kick', of: A, kind: 'cue', scene: cue('moleOff', { kick: true }) },
+  { name: 'mole-off', of: A, kind: 'cue', scene: cue('moleOff', { kick: false }) },
   ...Object.keys(VOICES).filter((type) => type !== 'boss').map((type) => (
     { name: `wake-${type}`, of: A, kind: 'cue', scene: cue('wakeStart', { type, pitch: 1 }) }
   )),
+  { name: 'gong', of: A, kind: 'cue', scene: cue('gong'), marks: [180, 266, 364] },
+  { name: 'gong-far', of: A, kind: 'cue', scene: gongFar(CONFIG.campaign.specials.gong.heard), marks: [180, 266, 364] },
+  { name: 'gong-alarm', of: A, kind: 'cue', scene: cue('gongAlarm'), marks: [180, 266, 364] },
+  { name: 'gong-brass', of: A, kind: 'cue', scene: cue('gongBrass'), marks: [488, 972] },
+  { name: 'gong-look', of: A, kind: 'cue', scene: cue('gongLook') },
   { name: 'wave-pistol', of: W, kind: 'cue', scene: cue('pistol', { pitch: 1 }), role: 'pistol' },
   { name: 'wave-groan', of: W, kind: 'cue', scene: cue('groan') },
   { name: 'wave-start', of: W, kind: 'cue', scene: cue('waveStart', { boss: false }) },
+  // The Lamp-Snuffer's hook at a lamp, the lamp that breaks, and the fuse box that lights them again.
+  { name: 'lamp-hook', of: A, kind: 'cue', scene: cue('lampHook', { seconds: CONFIG.campaign.specials.snuffer.strike }), marks: [100] },
+  { name: 'lamp-out', of: A, kind: 'cue', scene: cue('lampOut') },
+  { name: 'fuse-work', of: A, kind: 'cue', scene: cue('fuseWork', { seconds: CONFIG.campaign.rules.fuseTime }), marks: [100] },
+  { name: 'fuse-on', of: A, kind: 'cue', scene: cue('fuseOn'), marks: [100] },
+  { name: 'lamp-lit', of: A, kind: 'cue', scene: cue('lampLit'), marks: [100, 880] },
   // The other guns are measured for the loudest shot there is; they are not written or drawn.
   ...['shotgun', 'rifle', 'smg', 'sniper', 'launcher'].map((id) => (
     { name: `gun-${id}`, of: W, kind: 'cue', scene: cue(id, { pitch: 1 }), role: 'gun', quiet: true }

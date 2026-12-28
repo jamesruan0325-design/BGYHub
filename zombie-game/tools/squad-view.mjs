@@ -142,7 +142,7 @@ const STAGE = ({ scene, lamps }) => {
     const f = (scene.figures || []).find((each) => each.i === i);
     if (!f) { V.look.set(i, { pose: 'away' }); continue; }
     // A stride is shown in the middle of a step: the figure is walked on the spot for `lead` seconds first.
-    const state = { x: f.x, y: 0, z: f.z, yaw: f.yaw, pose: f.fire ? 'aim' : f.pose, speed: f.speed || 0, aim: f.aim || 0, t: V.t, snap: true };
+    const state = { x: f.x, y: 0, z: f.z, yaw: f.yaw, pose: f.fire ? 'aim' : f.pose, speed: f.speed || 0, aim: f.aim || 0, t: V.t, snap: true, work: f.work || 0 };
     V.look.set(i, state);
     state.snap = false;
     const steps = Math.round((f.lead || 0) * 60);
@@ -228,6 +228,7 @@ const POSE_SCENES = [
   { pose: 'fire', fire: true },
   { pose: 'reload', lead: 0.3 },
   { pose: 'kneel' },
+  { pose: 'kick', work: 0.3 },
   { pose: 'down', speed: 0.8, lead: 0.5 },
   { pose: 'dead' },
 ];
