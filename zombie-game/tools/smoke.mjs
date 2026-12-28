@@ -1845,13 +1845,15 @@ async function roadStage(page, pass) {
     check('road: the line is on screen in the page\'s language', lineOn && line === tidied(wording(lang, coachKey('box', pass.touch, FOUR))), quote(line));
     // A toast counts as told for its 2.8 s on the run's clock and fades on the real one, and this wait ran the run's
     // clock at four times its pace: a toast of the wait is given the rest of its real seconds (the line stays up
-    // 6 s of the run's clock, which now runs at its own pace), and then nothing may be up beside the line.
-    const faded = await until(page, () => Array.from(document.querySelectorAll('#hud-toasts .toast-body')).every((el) => el.textContent.trim() === '' || !(getComputedStyle(el).opacity > 0.05) || !(el.getBoundingClientRect().height > 1)), null, 3200);
+    // 6 s of the run's clock, which now runs at its own pace), and then nothing may be up beside the line. A
+    // companion's words stand in the same rows and are no toast: somebody may speak while a line is up (they bear
+    // the companion's shape before them).
+    const faded = await until(page, () => Array.from(document.querySelectorAll('#hud-toasts .toast-body')).every((el) => el.textContent.trim() === '' || el.querySelector('.toast-icon .cg-shape') || !(getComputedStyle(el).opacity > 0.05) || !(el.getBoundingClientRect().height > 1)), null, 3200);
     const alone = await page.evaluate(() => ({ telling: window.__game.ctx.hud.telling(), covered: document.querySelector('#hud-coach').classList.contains('is-covered'),
       still: document.querySelector('#hud-coach').classList.contains('is-on') && window.__game.campaign.snapshot().coach.line === 'box',
-      toasts: Array.from(document.querySelectorAll('#hud-toasts .toast-body')).filter((el) => el.textContent.trim() !== '' && getComputedStyle(el).opacity > 0.05 && el.getBoundingClientRect().height > 1).length }));
-    check('road: ... with no toast and no new-weapon plate up beside it', faded && alone.telling === false && !alone.covered && alone.toasts === 0 && alone.still,
-      `something else is being told: ${alone.telling}; toasts on screen: ${alone.toasts}; the line still up: ${alone.still}`);
+      toasts: Array.from(document.querySelectorAll('#hud-toasts .toast-body')).filter((el) => el.textContent.trim() !== '' && !el.querySelector('.toast-icon .cg-shape') && getComputedStyle(el).opacity > 0.05 && el.getBoundingClientRect().height > 1).map((el) => el.textContent.replace(/\s+/g, ' ').trim()) }));
+    check('road: ... with no toast and no new-weapon plate up beside it', faded && alone.telling === false && !alone.covered && alone.toasts.length === 0 && alone.still,
+      `something else is being told: ${alone.telling}; toasts on screen: ${alone.toasts.length ? JSON.stringify(alone.toasts) : 0}; the line still up: ${alone.still}`);
   }
 
   // --- a checkpoint beyond the start ---------------------------------------------------------
