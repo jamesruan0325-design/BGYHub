@@ -22,7 +22,7 @@ import { createEvents } from '../src/events.js';
 import { createGames } from '../src/games.js';
 import { createZombies } from '../src/zombies.js';
 import { mulberry32 } from '../src/mathutil.js';
-import { USE_ORDER, createRing, inReach, resetRing, stepRing } from '../src/campaign/use.js';
+import { USE_ORDER, createRing, inReach, namesNew, resetRing, stepRing } from '../src/campaign/use.js';
 import { createGateClock, gateRemaining, silenceSpeaker, startGate, stepGateClock } from '../src/campaign/events.js';
 import { withTargets, squareOn, rayThroughSquare } from '../src/campaign/targets.js';
 import { compileLevel } from '../src/campaign/level.js';
@@ -49,6 +49,16 @@ function alone(scene) {
   const size = S.size;
   S.size = 1;
   try { return scene(); } finally { S.size = size; }
+}
+/**
+ * The chapter in its form that ends in the waiting hall (CONFIG.campaign.yard 0): what a last shutter does when the
+ * chapter ends behind it. The form the game ships goes on to the bus: test/campaign-yard.test.js, test/campaign-bus.test.js.
+ */
+function endsInTheHall(scene) {
+  const C = CONFIG.campaign;
+  const was = C.yard;
+  C.yard = 0;
+  try { return scene(); } finally { C.yard = was; }
 }
 const G = CONFIG.campaign.events.gate;
 const MATERIALS = ['concrete', 'metal', 'wood', 'paint', 'matte', 'glow', 'signGlow', 'signLit', 'signFlicker'];
@@ -221,6 +231,32 @@ test('ring: a table of cases for how the ring begins, fills, breaks and is full'
   stepRing(R, ring, [BOX], me, 0.5);
   assert.equal(stepRing(R, ring, [BOX], me, 0).progress, 0.5);
   assert.equal(stepRing(R, ring, [BOX], me, -1).progress, 0.5);
+});
+
+test('ring: a thing that names somebody new while its ring runs begins it again from nothing; a name less, the same names or none change nothing', () => {
+  const news = [[null, null, false], [null, 'hui', true], ['hui', 'hui', false], ['hui', null, false], ['hui', 'hui,shitou', true], ['hui,shitou', 'shitou', false], ['hui', 'shitou', true], ['hui,shitou', 'shitou,hui', false]];
+  for (const [was, who, expected] of news) assert.equal(namesNew(was, who), expected, `${was} -> ${who}`);
+  const me = { x: 0, z: 0, speed: 0, use: true };
+  const named = (who) => [{ ...BOX, who }];
+  /** Held for half its time under one name, then under the other until it is done: the seconds after the change. */
+  const after = (was, who) => {
+    const ring = createRing();
+    for (let i = 0; i < 30; i++) stepRing(R, ring, named(was), me, STEP);
+    let again = 0;
+    for (let i = 1; i < 200; i++) {
+      const r = stepRing(R, ring, named(who), me, STEP);
+      again += r.again ? 1 : 0;
+      if (r.done) return [again, i];
+    }
+    return null;
+  };
+  const whole = Math.round(R.eventUseTime / STEP);
+  for (const [was, who, expected] of news) assert.deepEqual(after(was, who), expected ? [1, whole] : [0, whole - 30], `${was} -> ${who}`);
+  // Two things that name different people are two rings, as they were.
+  const ring = createRing();
+  stepRing(R, ring, [{ id: 'a', kind: 'mate', x: 1, z: 0, time: 3, still: true, who: 'hui' }], me, 1);
+  const r = stepRing(R, ring, [{ id: 'b', kind: 'mate', x: 1, z: 0, time: 3, still: true, who: 'shitou' }], me, STEP);
+  assert.deepEqual([r.thing.id, r.again, Math.abs(r.progress - STEP / 3) < 1e-9], ['b', false, true]);
 });
 
 // ---- the gate's clock ------------------------------------------------------------------------------------
@@ -655,16 +691,16 @@ function atTheGate(options) {
   return s;
 }
 
-test('parts: the list of a run is checkpoint, use, doors, gate, squad, road, specials, items, survivor, touch, guide, omens, sound, coach, squadtalk, squadblip, tidy', () => {
+test('parts: the list of a run is checkpoint, use, doors, gate, bus, squad, road, specials, items, survivor, touch, guide, omens, sound, coach, squadtalk, squadblip, tidy', () => {
   const s = stage();
-  assert.deepEqual(s.campaign.parts.map((p) => p.name), ['checkpoint', 'use', 'doors', 'gate', 'squad', 'road', 'specials', 'items', 'survivor', 'touch', 'guide', 'omens', 'sound', 'coach', 'squadtalk', 'squadblip', 'tidy']);
+  assert.deepEqual(s.campaign.parts.map((p) => p.name), ['checkpoint', 'use', 'doors', 'gate', 'bus', 'squad', 'road', 'specials', 'items', 'survivor', 'touch', 'guide', 'omens', 'sound', 'coach', 'squadtalk', 'squadblip', 'tidy']);
   assert.deepEqual(s.snap().gate, { id: null, state: 'none' }, 'no chapter yet');
 });
 
 test('doors: a chapter begins shut in: shutter A down, the gate shut, shutter B open; the director rests and the clock stands', () => {
   const s = stage();
   s.start();
-  assert.deepEqual(s.snap().doors, { steps: { shutterA: 0, gate: 0, shutterB: 1 }, opened: false, closed: false, working: null });
+  assert.deepEqual(s.snap().doors, { steps: { shutterA: 0, gate: 0, shutterB: 1, shutterC: 0 }, opened: false, closed: false, working: null });
   s.run(8);
   const snap = s.snap();
   assert.deepEqual([snap.doors.opened, snap.road.resting, snap.clock, snap.use.id], [false, true, 0, null]);
@@ -777,7 +813,7 @@ test('doors: a run that begins beyond the first shutter has it open, the clock r
   assert.deepEqual([t.snap().doors.steps.shutterA, t.snap().doors.opened, t.snap().road.resting, t.snap().clock], [0, false, true, 0]);
 });
 
-test('doors: the last shutter refuses while the player is not inside ("step further inside"); pulled down from inside in 3 s it finishes the chapter', () => alone(() => {
+test('doors: the last shutter refuses while the player is not inside ("step further inside"); pulled down from inside in 3 s it finishes the chapter', () => endsInTheHall(() => alone(() => {
   const s = onTheRoad();
   const p = places(s);
   const r = s.player.radius;
@@ -829,7 +865,7 @@ test('doors: the last shutter refuses while the player is not inside ("step furt
   t.player.pos.set(0, 0, -277);
   t.run(6);
   assert.deepEqual([t.snap().state, t.snap().zone, t.snap().use.id], ['playing', 'shelterB', null]);
-}));
+})));
 
 test('doors: the last shutter says "not everyone is inside" only when another living survivor is still outside', () => alone(() => {
   const s = onTheRoad();
@@ -1171,7 +1207,7 @@ test('gate: failing and finishing work in every state of the doors: shut in, on 
       assert.equal(s.ended.length, 1, name);
       // And the next run begins as a first one does.
       s.start();
-      assert.deepEqual([s.snap().doors.steps, s.snap().gate.state, s.snap().gate.sliding, s.snap().use.id], [{ shutterA: 0, gate: 0, shutterB: 1 }, 'idle', false, null], name);
+      assert.deepEqual([s.snap().doors.steps, s.snap().gate.state, s.snap().gate.sliding, s.snap().use.id], [{ shutterA: 0, gate: 0, shutterB: 1, shutterC: 0 }, 'idle', false, null], name);
     }
   }
 });
@@ -1291,7 +1327,7 @@ test('gate: its leaves stop a body and hide nobody; a shutter does both', async 
   assert.equal(body(0, 0, 0, 10), true);
 });
 
-test('bot: the idle bot works the first chain within seconds, starts the gate with the use control, goes through at step 2 and pulls the last shutter, and never fires', () => {
+test('bot: the idle bot works the first chain within seconds, starts the gate with the use control, goes through at step 2 and pulls the last shutter, and never fires', () => endsInTheHall(() => {
   const { s, log, seconds } = botRun('idle');
   const snap = s.snap();
   assert.equal(snap.state, 'done', `the chapter was finished after ${seconds.toFixed(0)} s (at ${snap.metres.toFixed(0)} m, ${snap.zone})`);
@@ -1315,9 +1351,9 @@ test('bot: the idle bot works the first chain within seconds, starts the gate wi
   assert.equal(log.offGround, 0, 'and never left the open ground');
   for (const habit of ['chain', 'gate', 'walk']) assert.ok(log.habits.has(habit), `the habit ${habit} had steps`);
   assert.deepEqual(doorAt('shutterB', 0).e, { id: 'shutterB', kind: 'shutter', step: 0, open: false });
-});
+}));
 
-test('bot: the shooter does the same, fighting; it leaves the loudspeaker alone unless its number says otherwise', () => {
+test('bot: the shooter does the same, fighting; it leaves the loudspeaker alone unless its number says otherwise', () => endsInTheHall(() => {
   const { s, log, seconds } = botRun('shooter', { seed: 2 });
   assert.equal(s.snap().state, 'done', `finished after ${seconds.toFixed(0)} s (at ${s.snap().metres.toFixed(0)} m, ${s.snap().zone})`);
   // (The fuse box of a street whose lamps are out is on nobody's way: test/campaign-snuffer.test.js.)
@@ -1347,4 +1383,4 @@ test('bot: the shooter does the same, fighting; it leaves the loudspeaker alone 
   // (Read at the gate itself, not at the bot's walking through it: when it goes is a matter of its fight.)
   const opened = (run, from) => run.heard.find((h) => h.name === 'campaign:door' && h.e.id === 'gate' && h.e.step === G.passFrom).time - from;
   assert.ok(Math.abs(opened(s, t0) - opened(on.s, start) - out.e.saved) < 0.1, `the gate could be passed after ${opened(on.s, start).toFixed(1)} s against ${opened(s, t0).toFixed(1)} s`);
-});
+}));

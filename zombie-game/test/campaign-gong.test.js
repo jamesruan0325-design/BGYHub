@@ -720,6 +720,37 @@ test('the words: three lines of the companions and one first-time line, in both 
   assert.deepEqual([o.of('campaign:squad:say').filter((e) => e.key.startsWith(`${LINE_KEY}gong`)).length, o.of('campaign:coach').filter((e) => e.id === 'gong').length], [0, 0]);
 }));
 
+test('its first-time line comes in the very step in which its light finds a player who was never told: in a fight, beside a toast, in the place of the line that is up; it stands on when the alarm has rung, goes when it is dead, and is said once for a save', () => unarmed(() => {
+  const told = (s) => s.of('campaign:coach').map((e) => e.id);
+  const coach = (s) => s.campaign.snapshot().coach;
+  const storage = storageStandIn();
+  // Behind the houses it is out of sight, and nobody has been told. A walker stands at arm's length.
+  const s = street({ px: 14, pz: -62, storage });
+  s.ctx.hud = { telling: (what) => what !== 'plate' };        // a toast is up all the time
+  s.calling = true;
+  s.run(1);
+  s.put(0, -88);
+  const z = s.ctx.zombies.spawn('walker', 1.5, -88);
+  assert.ok(z && Math.hypot(z.pos.x - s.player.pos.x, z.pos.z - s.player.pos.z) < C.coach.fight, 'a fight at arm\'s length');
+  assert.deepEqual([s.said('look').length, told(s), coach(s).line, coach(s).urgent], [0, [], 'take', false], 'the first room\'s line is still up');
+  while (!s.said('look').length) s.step();
+  assert.deepEqual([told(s), coach(s).line, coach(s).urgent], [['gong'], 'gong', true], 'in the step of the look');
+  const left = coach(s).left;
+  s.run(0.5);
+  assert.ok(Math.abs(left - coach(s).left - 0.5) < 2 * STEP, 'its seconds run beside the toast');
+  until(s, () => s.said('alarm').length > 0);
+  s.run(1);
+  assert.equal(coach(s).line, 'gong', 'it says why the street is awake, and what still helps');
+  s.ctx.zombies.damage(s.gong, 1000, { source: 'bullet', headshot: true });
+  s.run(0.2);
+  assert.equal(coach(s).line, null, 'and goes with it');
+  // The save has it: the next run on it is told nothing.
+  const t = street({ px: 14, pz: -62, storage });
+  t.put(0, -88);
+  t.run(0.5);
+  assert.deepEqual([t.said('look').length > 0, told(t).includes('gong')], [true, false]);
+}));
+
 // ---- the bots ----------------------------------------------------------------------------------------------------------------
 
 /** The mouse player's bot at the controls, its legs moved as the player's would be. */

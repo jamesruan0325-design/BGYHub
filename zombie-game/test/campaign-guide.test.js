@@ -4,7 +4,7 @@
 // and the part in the real campaign with the real chapter, walked from the first shelter to the
 // last by a player whom the test puts where it wants them.
 //
-// What it pins: the nine goals and what changes one into the next; that a line never reads
+// What it pins: the goals (nine, and the bus yard's two) and what changes one into the next; that a line never reads
 // "0 m" and does not flicker on a threshold; the numbers each line is given; that the arrow points
 // straight at a chain or the control box within 30 m and along the way anywhere else; that
 // 'campaign:goal' is said once for every change; that every line exists in both languages
@@ -43,6 +43,13 @@ function alone(scene) {
   S.size = 1;
   try { return scene(); } finally { S.size = size; }
 }
+/** The chapter in its form that ends in the waiting hall (CONFIG.campaign.yard 0). The goals from there to the bus: test/campaign-yard.test.js. */
+function endsInTheHall(scene) {
+  const C = CONFIG.campaign;
+  const was = C.yard;
+  C.yard = 0;
+  try { return scene(); } finally { C.yard = was; }
+}
 
 const H = CONFIG.campaign.hud;
 const G = CONFIG.campaign.events.gate;
@@ -73,11 +80,16 @@ test('goal: the rows of the objective table, in the order a chapter comes past t
     ['the gate open, the player beyond it',                    { ...road, gate: 'over', passable: true, beyond: true },         'end'],
     ['inside the last shelter, its shutter up',                { ...road, gate: 'over', passable: true, beyond: true, inEnd: true }, 'close'],
     ['the last shutter is down',                               { ...road, gate: 'over', passable: true, beyond: true, inEnd: true, lastUp: false, closed: true }, 'none'],
+    // A chapter that goes on to the bus yard (CONFIG.campaign.yard): that shutter is not the last.
+    ['the hall is shut behind the squad, the way goes on',     { ...road, gate: 'over', passable: true, beyond: true, inEnd: true, lastUp: false, closed: true, onward: 'shut' }, 'north'],
+    ['the hall\'s other shutter is up',                        { ...road, gate: 'over', passable: true, beyond: true, inEnd: true, lastUp: false, closed: true, onward: 'open' }, 'bus'],
+    ['out in the yard',                                        { ...road, gate: 'over', passable: true, beyond: true, lastUp: false, closed: true, onward: 'open' }, 'bus'],
+    ['a run that begins shut in the hall',                     { opened: true, gate: 'over', passable: true, beyond: true, inEnd: true, lastUp: false, closed: true, onward: 'shut' }, 'north'],
   ];
   for (const [what, change, goal] of rows) assert.equal(goalOf(facts(change)), goal, what);
   // Every row of the owner's table is in the list, and nothing else but the end of it all.
-  assert.deepEqual([...new Set(rows.map((r) => r[2]))], ['gear', 'raise', 'go', 'start', 'hold', 'pass', 'end', 'close', 'none']);
-  assert.deepEqual(Object.keys(GOALS).sort(), ['close', 'end', 'gear', 'go', 'hold', 'none', 'pass', 'raise', 'start']);
+  assert.deepEqual([...new Set(rows.map((r) => r[2]))], ['gear', 'raise', 'go', 'start', 'hold', 'pass', 'end', 'close', 'none', 'north', 'bus']);
+  assert.deepEqual(Object.keys(GOALS).sort(), ['back', 'board', 'bus', 'close', 'door', 'driver', 'end', 'engine', 'gear', 'go', 'hold', 'none', 'north', 'pass', 'raise', 'start', 'wheel']);
 });
 
 test('goal: what each fact decides, one at a time', () => {
@@ -86,6 +98,9 @@ test('goal: what each fact decides, one at a time', () => {
   for (const change of [{}, road, { ...road, hold: true, gate: 'running' }, { ...road, inEnd: true }]) {
     assert.equal(goalOf(facts({ ...change, dead: true })), 'none');
     assert.equal(goalOf(facts({ ...change, closed: true })), 'none');
+    assert.equal(goalOf(facts({ ...change, dead: true, closed: true, onward: 'open' })), 'none');
+    // While the way in stands open the room's other shutter is nobody's goal.
+    assert.equal(goalOf(facts({ ...change, onward: 'shut' })), goalOf(facts(change)));
   }
   // Behind the first shutter nothing else is asked.
   assert.equal(goalOf(facts({ atGate: true, inEnd: true, beyond: true, gate: 'over' })), 'raise');
@@ -258,7 +273,7 @@ test('part: guide stands in the list after every part it reads and before tidy, 
   assert.deepEqual(s.campaign.snapshot().guide, { id: 'none', key: null, args: {}, place: null, metres: 0, bearing: null, way: null, target: null });
 });
 
-test('part: a chapter from the first shelter to the last, line by line', () => alone(() => {
+test('part: a chapter from the first shelter to the last, line by line', () => endsInTheHall(() => alone(() => {
   const s = stage();
   s.start();
   const level = s.campaign.chapter.level;
@@ -371,7 +386,7 @@ test('part: a chapter from the first shelter to the last, line by line', () => a
   }
   assert.deepEqual(s.goals.map((e) => e.id).filter((id, i, all) => id !== all[i - 1]),
     ['gear', 'raise', 'go', 'start', 'go', 'start', 'hold', 'pass', 'end', 'close']);
-}));
+})));
 
 test('part: within thirty metres the arrow points at the goal\'s own thing, farther off along the way', () => {
   const s = stage();

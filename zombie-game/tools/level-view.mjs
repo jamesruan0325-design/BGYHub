@@ -1,7 +1,10 @@
 // Prints a campaign level from above, as text, and the numbers of its lint.
 //
-//   node tools/level-view.mjs <level id>          e.g. node tools/level-view.mjs c1-oldstreet
+//   node tools/level-view.mjs <level id> [--yard]     e.g. node tools/level-view.mjs c1-oldstreet
 //
+// --yard: the level's form with the bus yard (the module's LEVEL_YARD), the one the game plays; without
+// it the form that ends in the waiting hall (CONFIG.campaign.yard says which form a run plays). With
+// --tracks the form is the one the run was played on, by its own settings: the flag is not needed.
 // The level is src/campaign/levels/<id>.js. The view is 2 m to a character with north to the
 // right, so the way through reads from left to right; x runs down the page, west at the top.
 //   #  solid          .  open ground       ~  water        :  the walk from the start to the end
@@ -11,7 +14,7 @@
 //
 // And a run drawn over the level, as a picture:
 //
-//   node tools/level-view.mjs <level id> --tracks <run.json> --out <file.svg|file.png>
+//   node tools/level-view.mjs <level id> [--yard] --tracks <run.json> --out <file.svg|file.png>
 //        [--z <from>,<to>] [--x <from>,<to>] [--from <s>] [--to <s>] [--every <s>] [--scale <px a metre>]
 //
 //   --tracks  a run file of tools/campaign-sim.mjs: its `squad` holds where the player and each
@@ -32,13 +35,14 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { CONFIG } from '../src/config.js';
 import { compileLevel, createLevelNav, lintLevel, longestSight, traceWalk } from '../src/campaign/level.js';
 
-const USAGE = 'usage: node tools/level-view.mjs <level id> [--tracks <run.json> --out <file.svg|file.png> [--z a,b] [--x a,b] [--from s] [--to s] [--every s] [--scale px]]';
+const USAGE = 'usage: node tools/level-view.mjs <level id> [--yard] [--tracks <run.json> --out <file.svg|file.png> [--z a,b] [--x a,b] [--from s] [--to s] [--every s] [--scale px]]';
 const LEVELS = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'src', 'campaign', 'levels');
 const refuse = (message) => { console.error(`${message}\n${USAGE}`); process.exit(2); };
 
-const args = process.argv.slice(2);
+const args = process.argv.slice(2).filter((a) => a !== '--yard');
 const FLAGS = ['--tracks', '--out', '--z', '--x', '--from', '--to', '--every', '--scale'];
 const opt = {};
 for (let i = 1; i < args.length; i += 2) {
@@ -54,7 +58,12 @@ if (!fs.existsSync(file)) {
   const known = fs.readdirSync(LEVELS).filter((name) => name.endsWith('.js')).map((name) => name.slice(0, -3));
   refuse(`no level "${args[0]}"; there ${known.length === 1 ? 'is' : 'are'}: ${known.join(', ')}`);
 }
-const { LEVEL } = await import(pathToFileURL(file).href);
+const forms = await import(pathToFileURL(file).href);
+const played = opt.tracks && fs.existsSync(opt.tracks) ? JSON.parse(fs.readFileSync(opt.tracks, 'utf8')) : null;
+const asked = played ? (played.set || []).find(([what]) => what.endsWith('.yard')) : null;
+const inYard = played ? Number(asked ? asked[1] : CONFIG.campaign.yard) > 0 : process.argv.includes('--yard');
+const LEVEL = inYard ? forms.LEVEL_YARD : forms.LEVEL;
+if (!LEVEL) refuse(`the level "${args[0]}" has no form with a bus yard`);
 
 const CHAR = 2;         // metres to a character
 const RULER = 20;       // a tick on the z ruler every 20 m

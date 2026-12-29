@@ -321,7 +321,7 @@ test('data: a thing marked for the first room lies in the zone the chapter start
 
 test('variants are linted as levels of their own, and their messages carry their id', () => {
   const result = planted((d) => {
-    d.rounds = d.rounds.filter((r) => r.id === 'street');      // the two others go through the alleys
+    d.rounds = d.rounds.filter((r) => r.id === 'west');        // the two others go through the east alley
     d.variants.push({ id: 'east-alley-shut', solids: [{ r: [5, -86, 17, -83], h: 2.59, kind: 'building' }] });      // a container closes an alley
     d.variants.push({ id: 'cut-in-two', solids: [{ r: [-30, -100, 30, -99], h: 3, kind: 'wall' }] });
   });
@@ -698,17 +698,30 @@ test('CONFIG.campaign: 24 alive at most on every preset, and the lint reads the 
 test('chapter 1: three zones a Lamp-Snuffer may put out, each with its lamps and one fuse box; three rounds in Old Street that a squad passes unseen, whichever way the walker goes and wherever it is', () => {
   const { snuff, rounds } = clean.stats;
   assert.deepEqual(snuff.map((s) => [s.zone, s.lamps, s.fuse, Math.round(s.farthest)]), [['road', 3, 'fuseRoad', 28], ['oldstreet', 3, 'fuseStreet', 34], ['forecourt', 2, 'fuseForecourt', 42]]);
-  assert.deepEqual(rounds.map((r) => [r.id, Math.round(r.metres)]), [['west', 81], ['east', 91], ['street', 62]]);
+  assert.deepEqual(rounds.map((r) => [r.id, Math.round(r.metres)]), [['west', 81], ['east', 91], ['street', 86]]);
   for (const r of rounds) {
     assert.ok(r.quickest >= 13 && r.quickest < 20, `${r.id}: ${r.quickest}`);
-    assert.ok(r.slowest < 60, `${r.id}: nobody waits longer than a minute (${r.slowest})`);
+    assert.ok(r.slowest < 40, `${r.id}: nobody waits longer than that (${r.slowest})`);
   }
   const level = compileLevel(LEVEL);
   assert.deepEqual(level.snuff, [{ zone: 'road', lamps: [0, 1, 2], fuse: 0 }, { zone: 'oldstreet', lamps: [3, 4, 5], fuse: 1 }, { zone: 'forecourt', lamps: [10, 11], fuse: 2 }]);
   assert.deepEqual(level.fuses.map((f) => [f.id, +f.stand.x.toFixed(2), +f.stand.z.toFixed(2)]), [['fuseRoad', -11.6, -35.5], ['fuseStreet', 4.1, -98.6], ['fuseForecourt', 10.1, -269.1]]);
   for (const r of level.rounds) {
-    const lane = r.path.some((p) => Math.abs(p.x) > 10);
-    assert.equal(lane, r.id !== 'street', `${r.id}: which rounds go by a lane behind the houses`);
+    // A choice for whoever stays in the street: every round leaves it for a lane behind the houses, and
+    // walks less than half of its way in it.
+    const inStreet = { west: 0.35, east: 0.43, street: 0.37 };
+    const p = { x: 0, z: 0 };
+    let n = 0;
+    let nearest = -Infinity;
+    for (let m = 0; m < r.length; m += 0.1) if (Math.abs(placeOnRound(r.path, m, p).x) < 5) { n++; nearest = Math.max(nearest, p.z); }
+    // The one that comes down the street a little way never lights the street before the near alley, nor that
+    // alley: there a squad stands and looks at it for as long as it likes. Nor the lane behind the west houses.
+    const { sees } = CONFIG.campaign.specials.gong;
+    if (r.id === 'street') {
+      assert.ok(nearest + sees <= -86 + 1e-6, `${nearest}: its light ends before z -86`);
+      assert.ok(Math.min(...r.path.map((q) => q.x)) - sees >= -17 - 1e-6, 'and before x -17');
+    }
+    assert.ok(Math.abs(n * 0.1 / r.length - inStreet[r.id]) < 0.02, `${r.id}: ${(n * 0.1 / r.length).toFixed(3)} of it in the street`);
     assert.ok(r.metres[0] > 85 && r.metres[1] < 136, `${r.id}: how far along the way it lies (${r.metres})`);
   }
 });
@@ -742,7 +755,7 @@ test('rule 8: a round through a wall, one out of its zone, one too long, and a s
   assert.match(said((d) => { d.rounds[0].path.length = 2; }), /data: .* round "west" needs a path of three corners or more/);
   // With both alleys walled up on both sides the street is all there is, and its walker sees all of it.
   const shut = said((d) => {
-    d.rounds = [d.rounds[2]];
+    d.rounds = [{ id: 'street', zone: 'oldstreet', path: [[-3, -87.5], [-3, -113.7], [1.7, -113.7], [1.7, -92.5], [-2.2, -92.2], [-2.2, -87.5]] }];
     for (const [x0, x1] of [[-17, -5], [5, 17]]) for (const [z0, z1] of [[-86, -83], [-110, -107]]) d.solids.push({ r: [x0, z0, x1, z1], h: 7, kind: 'building' });
   });
   assert.match(shut, /rule 8: nobody gets past the round "street" unseen from "arch" to "marketIn", however long they wait/);

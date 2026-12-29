@@ -53,7 +53,7 @@
 // rectangles and controls, the corner parts, the objective and the plates. A squad state says how many
 // plates and arcs it shows, and a state with the companions' lines how many rows the notice lane
 // holds (three; on an upright touch page two): another number is a fault. The result has two forms
-// more: a run of four with its lamps, and a run of one without.
+// more: a run of four with its lamps, and a run of one without. (The chapter that ends at the bus: four more.)
 // What the Mole puts on the player's own screen (the states named mole*): the ring at the feet and the
 // arc are marks like the tide's; what to do about it stands in the prompt's place, a part; the leg on the
 // health bar is within the health's part. A state says whether each is up (`feet`, `burrow`).
@@ -109,6 +109,8 @@ const MENU_RESET = () => {
   G.debug.noSpawn = true;
   G.debug.god = true;
   window.localStorage.removeItem('zombie-night:campaign');
+  if (window.__yard === undefined) window.__yard = G.ctx.config.campaign.yard;
+  G.ctx.config.campaign.yard = window.__yard;  // (a form of the chapter that ends at the bus turns it on)
   G.ctx.events.emit('ui:quit', {});            // the title reads storage each time it is shown
 };
 
@@ -136,9 +138,23 @@ const SQUAD_RESULT = (alone) => {
   G.campaign.finish();
   G.ctx.hud.showScreen('chapterend', { chapter: 'c1', done: true, failed: false, time: 5999, downs: 2, downsAll: 12, retries: 12, metres: 1318, arrived: ['you', 'zhou', 'shitou'] });
 };
+// The chapter that ends at the Route 13 bus: with so many on it, the player among them, and those who are not
+// named in one line (three names are the longest it gets).
+const BUS_RESULT = (aboard) => {
+  const G = window.__game;
+  const all = ['you', 'zhou', 'hui', 'shitou'];
+  G.campaign.finish();
+  G.ctx.hud.showScreen('chapterend', { chapter: 'c1', done: true, failed: false, view: 'bus', time: 5999, downs: 2, downsAll: 12, retries: 12, metres: 1362, arrived: all.slice(0, aboard), aboard: all.slice(0, aboard), left: all.slice(aboard) });
+};
+/** The title of that chapter, never walked to its end, or finished with all four. */
+const YARD_TITLE = (finished) => {
+  window.__game.ctx.config.campaign.yard = 1;
+  if (finished) window.localStorage.setItem('zombie-night:campaign', JSON.stringify({ v: 1, chapters: { c1: { done: true, lamps: 4, time: 5999, best: 5999, end: 'bus' } }, checkpoint: null, taught: [] }));
+  window.__game.ctx.events.emit('ui:quit', {});
+};
 // A chapter that was finished, with nothing stored past its start: the title's third form, under the longest time.
 const FINISHED = () => {
-  window.localStorage.setItem('zombie-night:campaign', JSON.stringify({ v: 1, chapters: { c1: { done: true, lamps: 0, time: 5999, best: 5999 } }, checkpoint: null, taught: [] }));
+  window.localStorage.setItem('zombie-night:campaign', JSON.stringify({ v: 1, chapters: { c1: { done: true, lamps: 0, time: 5999, best: 5999, end: 'bus' } }, checkpoint: null, taught: [] }));
 };
 // The failed screen as a result that says where the next try begins shows it (campaign:end's `next`): at the
 // checkpoint with the longest name, with three figures of health and the longest time; and at the start.
@@ -172,6 +188,8 @@ export const SCREENS = {
       { name: 'stored-record', steps: [[AT_MARKET], [QUIT], [RECORD]] },
       { name: 'sure-record', steps: [[AT_MARKET], [QUIT], [RECORD], [PRESS, 'btn-fresh']] },
       { name: 'done-record', steps: [[FINISHED], [QUIT], [RECORD]] },
+      { name: 'yard', steps: [[YARD_TITLE, false]] },
+      { name: 'yard-done', steps: [[YARD_TITLE, true]] },
     ],
   },
   pause: {
@@ -194,6 +212,10 @@ export const SCREENS = {
       { name: 'done', steps: [[ROAD], [LONG_RESULT]] },
       { name: 'done-four', steps: [[ROAD], [SQUAD_RESULT, false]], lamps: 4 },
       { name: 'done-alone', steps: [[ROAD], [SQUAD_RESULT, true]], lamps: 0 },
+      { name: 'bus-4', steps: [[ROAD], [BUS_RESULT, 4]], lamps: 4, lit: 4 },
+      { name: 'bus-3', steps: [[ROAD], [BUS_RESULT, 3]], lamps: 4, lit: 3 },
+      { name: 'bus-2', steps: [[ROAD], [BUS_RESULT, 2]], lamps: 4, lit: 2 },
+      { name: 'bus-1', steps: [[ROAD], [BUS_RESULT, 1]], lamps: 4, lit: 1 },
     ],
   },
 };
@@ -245,6 +267,11 @@ for (const lang of Object.keys(TABLES)) {
 const MOLE = (phase, whom, dx, dz, more = {}) => ({ toCome: 2, next: 0, phase, whom, left: 0.6, all: 1, dx, dz, ...more });
 const HELD = { held: true, health: 74 };
 const MOLE_USE = { ...MATE_USE, id: 'kick:mole', kind: 'kick', verb: 'kick', time: 1, still: true, by: 'still' };
+// The door of the Route 13 bus: its objectives, its prompt, and the plate of whoever is at the wheel.
+const BUS_PLACE = { id: 'busDoor', zh: '13路车门', en: 'Route 13 door' };
+const BUS = (id, args) => ({ id, key: `campaign.goal.${id}`, args, place: BUS_PLACE, metres: 0, bearing: 0.6, way: 0.6, target: null });
+const BUS_USE = { id: 'bus', kind: 'event', verb: 'campaign.use.bus', who: null, time: 1, still: false, blocked: null, refused: null, by: 'key', progress: 0.5, speed: 0 };
+const IN_BUS = MATE('zhou', 0, -3, { aboard: true, doing: 'aboard' });
 const SAY = (i, who, about = null) => ['campaign:squad:say', { who, line: i, about }];
 
 export const PLAY_STATES = [
@@ -255,6 +282,30 @@ export const PLAY_STATES = [
   // the prompt says 'campaign.use.<refused>'): another survivor is outside, or the player stands in the doorway.
   { name: 'prompt-blocked', stage: { guide: END, use: { ...SHUTTER, blocked: 'campaign.use.outside', refused: 'outside', progress: 0 } } },
   { name: 'prompt-doorway', stage: { guide: END, use: { ...SHUTTER, blocked: 'campaign.use.doorway', refused: 'doorway', progress: 0 } } },
+  // The bus yard (CONFIG.campaign.yard): the waiting hall's other shutter while the way in still stands open, that
+  // shutter's objective with the mark on its chain, and the bus with its prompt and the hall's checkpoint.
+  { name: 'yard-refused', stage: { guide: END, use: { ...SHUTTER, id: 'shutterC', verb: 'campaign.use.open', blocked: 'campaign.use.south', refused: 'south', progress: 0 } } },
+  { name: 'yard-north', stage: { guide: { ...RAISE, id: 'north', key: 'campaign.goal.north' } }, mark: 'chain', coach: true,
+    events: [['campaign:checkpoint', { id: 'hall', zh: '候车室', en: 'Waiting hall', time: 420, stored: true, how: 'passed' }]] },
+  { name: 'yard-bus', stage: { guide: { ...END, id: 'bus', key: 'campaign.goal.bus', args: { n: 24 } }, use: { ...SHUTTER, id: 'bus', kind: 'event', verb: 'campaign.use.bus', still: false, by: 'key' } }, tip: true },
+  // The event at the bus (src/campaign/bus.js), state by state, at its longest wording: who will drive; the refusal
+  // while they lie on the ground; the hold with the count of the tries, the driver's plate saying where they are
+  // and a companion down; the clock waiting for the driver on the way, for the driver on the ground, for a player
+  // who went away; the engine running; and the open door with two still on the ground.
+  { name: 'bus-start', stage: { guide: BUS('bus', { n: 24 }), use: { ...BUS_USE, verb: 'campaign.use.start', who: 'zhou' } }, plates: 3, tip: true },
+  { name: 'bus-refused', stage: { guide: BUS('bus', { n: 24 }), use: { ...BUS_USE, verb: 'campaign.use.start', who: 'zhou', blocked: 'campaign.use.driver', refused: 'driver', progress: 0 },
+    squad: [MATE('zhou', -4, -2, ON_GROUND), MATE('hui', 1.6, 1.8), MATE('shitou', 0.3, 2.9)] }, plates: 3, arcs: 1 },
+  { name: 'bus-alone', stage: { guide: BUS('bus', { n: 24 }), use: { ...BUS_USE, verb: 'campaign.use.key' }, squad: [] }, plates: 0 },
+  { name: 'bus-engine', stage: { guide: BUS('engine', { step: 4, steps: 5, seconds: 20 }), squad: [IN_BUS, MATE('hui', -9, 2, ON_GROUND), MATE('shitou', 0.3, 2.9)] }, plates: 3, arcs: 1,
+    events: [['campaign:squad:down', { who: 'hui', count: 1, bar: 30, x: 0, z: 0 }]] },
+  { name: 'bus-you-down', stage: { guide: BUS('engine', { step: 4, steps: 5, seconds: 20 }), survivor: { ...DOWN, boxes: 0 }, squad: [IN_BUS, MATE('hui', 1.6, 1.8), MATE('shitou', 0.3, 2.9)] }, plates: 3,
+    events: [['campaign:squad:coming', { who: 'hui', whom: 'you', metres: 6 }]] },
+  { name: 'bus-wheel', stage: { guide: BUS('wheel', { who: 'zhou' }) }, plates: 3 },
+  { name: 'bus-driver', stage: { guide: BUS('driver', { who: 'zhou' }), squad: [MATE('zhou', -4, -2, ON_GROUND), MATE('hui', 1.6, 1.8), MATE('shitou', 0.3, 2.9)] }, plates: 3, arcs: 1 },
+  { name: 'bus-back', stage: { guide: { ...BUS('back', { step: 4, steps: 5 }), bearing: 2.4 }, squad: [IN_BUS, SQUAD[1], SQUAD[2]] }, plates: 3, arcs: 0, tip: true },
+  { name: 'bus-door', stage: { guide: BUS('door', { seconds: 3 }), squad: [IN_BUS, SQUAD[1], SQUAD[2]] }, plates: 3, arcs: 0 },
+  { name: 'bus-open', stage: { guide: BUS('board', {}), use: { ...BUS_USE, verb: 'campaign.use.bus' }, squad: [IN_BUS, SQUAD[1], SQUAD[2]] }, plates: 3, arcs: 0 },
+  { name: 'bus-without', stage: { guide: BUS('board', {}), use: { ...BUS_USE, verb: 'campaign.use.without', who: 'hui,shitou' }, squad: [IN_BUS, MATE('hui', -9, 2, { ...ON_GROUND, bar: 3 }), MATE('shitou', 8, 3, ON_GROUND)] }, plates: 3, arcs: 2 },
   // The three objectives that name their thing, each with the mark on it: the chain in the first shelter, the
   // gate's control box, and the chain again (the last shelter's line is the first's with another verb).
   { name: 'mark-chain', stage: { guide: RAISE }, mark: 'chain', coach: true },
@@ -420,6 +471,15 @@ export const PLAY_STATES = [
     events: [['campaign:squad:dead', { who: 'zhou', x: 0, z: 0 }], SAY(0, 'hui', 'zhou')], names: { '#hud-coach': 'zhou' } },
   // The Mole's one line, while its heap travels in view.
   { name: 'coach-mole', stage: { guide: GO, mole: MOLE('dig', 'zhou', 7, -9), squad: SQUAD, coach: { line: 'mole', args: {} } }, plates: 3, arcs: 0, burrow: false, lines: true, rows: 1, tip: true, events: [SAY(0, 'shitou', 'zhou')] },
+  // The two of the Route 13 bus: on the way to its door, and before the open door with two who cannot walk to it.
+  { name: 'coach-bus', stage: { guide: BUS('bus', { n: 24 }), squad: SQUAD, coach: { line: 'bus', args: { n: 88 } } }, plates: 3, lines: true, rows: 1, tip: true,
+    events: [SAY(0, 'zhou', 'shitou')] },
+  // ... and read at the door already, whose prompt says that the one who drives has to be lifted.
+  { name: 'coach-bus-door', stage: { guide: BUS('driver', { who: 'zhou' }), use: { ...BUS_USE, verb: 'campaign.use.start', who: 'zhou', blocked: 'campaign.use.driver', refused: 'driver', progress: 0 },
+    squad: [MATE('zhou', -4, -2, ON_GROUND), MATE('hui', 1.6, 1.8), MATE('shitou', 0.3, 2.9)], coach: { line: 'bus', args: { n: 88 } } }, plates: 3, arcs: 1 },
+  { name: 'coach-board', stage: { guide: BUS('board', {}), use: { ...BUS_USE, verb: 'campaign.use.without', who: 'hui,shitou' }, squad: [IN_BUS, MATE('hui', -9, 2, { ...ON_GROUND, bar: 3 }), MATE('shitou', 8, 3, ON_GROUND)],
+    coach: { line: 'board', args: {} } }, plates: 3, arcs: 2, lines: true, rows: 2,
+    events: [SAY(0, 'zhou', 'hui'), SAY(1, 'zhou', 'shitou')] },
 ];
 for (const state of PLAY_STATES) if (!state.stage.squad) state.stage.squad = SQUAD;
 
@@ -437,6 +497,9 @@ PLAY_STATES.push(
   { name: 'gong-far', stage: { guide: GO, gong: GONG(2, -48, { aimed: 'head' }), squad: SQUAD }, plates: 3, arcs: 0, toll: true, bell: 'head', tip: true, events: [STROKE(2, -48)] },
   // Its one line, with a companion's beside it.
   { name: 'coach-gong', stage: { guide: GO, gong: GONG(1, -22, { aimed: 'body' }), squad: SQUAD, coach: { line: 'gong', args: {} } }, plates: 3, arcs: 0, toll: true, bell: 'body', lines: true, rows: 1, events: [STROKE(1, -22), SAY(0, 'shitou', 'zhou')] },
+  // ... and read in a fight, because its light has found the player (`urgent`): a tide is announced, a box was just taken, the lane is full.
+  { name: 'coach-gong-lit', stage: { guide: GO, gong: GONG(-7, -6, { doing: 'look', seen: 0.4 }), squad: SQUAD, coach: { line: 'gong', args: {}, urgent: true } }, plates: 3, arcs: 0, toll: true, lines: true, tip: true,
+    events: [['campaign:tide', { index: 1, side: 'ahead', seconds: 6 }], ['campaign:take', { id: 'a', kind: 'box' }], SAY(0, 'zhou', 'shitou'), SAY(1, 'hui', 'zhou')] },
 );
 for (const state of PLAY_STATES) if (!state.stage.squad) state.stage.squad = SQUAD;
 
@@ -467,6 +530,20 @@ PLAY_STATES.push(
     events: [STROKE(-2, 14, true), SAY(0, 'zhou', 'shitou'), LAMP_SAYS('shitou', 'moleYou')] },
 );
 
+// The Lamp-Snuffer in the yard while the driver is at the wheel (src/campaign/bus.js, special/snuffer.js): two lamps
+// out in the third try, the driver's words and the line that says where the box is in the lane, the first-time line
+// at the foot and the box's mark on the radar; the hand at that box, one of the squad on the ground before it and
+// another on the way to them; and the open door with the lamps still out.
+const YARD_OUT = { snuffer: { alive: true, box: { id: 'fuseYard', x: -12.5, z: -35.5, zone: 'yard', out: 2 } } };
+PLAY_STATES.push(
+  { name: 'bus-dark', stage: { guide: BUS('engine', { step: 3, steps: 5, seconds: 14 }), squad: [IN_BUS, SQUAD[1], SQUAD[2]], specials: YARD_OUT, coach: { line: 'lamps', args: {} } }, plates: 3, arcs: 0, lines: true, tip: true,
+    events: [LAMP_SAYS('zhou', 'busTry.zhou.2'), LAMP_SAYS('hui', 'lampRight')] },
+  { name: 'bus-fuse', stage: { guide: BUS('engine', { step: 4, steps: 5, seconds: 20 }), use: { ...FUSE_USE, id: 'fuseYard' }, squad: [IN_BUS, MATE('hui', -9, 2, { ...ON_GROUND, bar: 3 }), MATE('shitou', 0.3, 2.9)], specials: YARD_OUT, coach: { line: 'bus', args: { n: 88 } } }, plates: 3, arcs: 1, lines: true, tip: true,
+    events: [LAMP_SAYS('zhou', 'busTry.zhou.8'), LAMP_SAYS('shitou', 'lampBehind')] },
+  { name: 'bus-open-dark', stage: { guide: BUS('board', {}), use: { ...BUS_USE, verb: 'campaign.use.without', who: 'hui' }, squad: [IN_BUS, MATE('hui', -9, 2, { ...ON_GROUND, bar: 3 }), SQUAD[2]], specials: YARD_OUT, coach: { line: 'board', args: {} } }, plates: 3, arcs: 1, lines: true, tip: true,
+    events: [LAMP_SAYS('zhou', 'busDoor.zhou.2'), ['campaign:squad:say', { who: 'zhou', about: 'hui', key: 'campaign.squad.line.busWait.2' }]] },
+);
+
 /** Runs in the page, once: a campaign run is begun and then held where it is. */
 const PLAY_OPEN = () => {
   const G = window.__game;
@@ -474,7 +551,7 @@ const PLAY_OPEN = () => {
   G.debug.god = true;
   // The run's own coach has said everything already (src/campaign/coach.js, the save's list): the lines that
   // are measured are the stand-in snapshot's, each in its state, and the first-run hint stands where no line is.
-  window.localStorage.setItem('zombie-night:campaign', JSON.stringify({ v: 1, chapters: {}, checkpoint: null, taught: ['take', 'box', 'cap', 'sleeper', 'saved', 'gate', 'speaker', 'lift', 'down', 'rejoin', 'mole', 'gong', 'lamps'] }));
+  window.localStorage.setItem('zombie-night:campaign', JSON.stringify({ v: 1, chapters: {}, checkpoint: null, taught: ['take', 'box', 'cap', 'sleeper', 'saved', 'gate', 'speaker', 'lift', 'down', 'rejoin', 'mole', 'gong', 'lamps', 'bus', 'board'] }));
   G.start({ game: 'campaign' });
   // The states stand the player at the start and before the gate. What the run itself says on the way there
   // (the checkpoint between the two) is said now, before the first state, and not in the middle of one.
@@ -994,7 +1071,8 @@ export async function fitCase({ root, screen = 'title', width, height, touch, la
         if (form.lamps !== undefined) {
           const lamps = await g.page.evaluate(() => [...document.querySelectorAll('#end-lamps .end-lamp')].filter((el) => !el.hidden && el.getBoundingClientRect().width > 0).map((el) => el.classList.contains('is-lit')));
           if (lamps.length !== form.lamps) sum.crossings.push(`[${form.name}] ${lamps.length} lamps are up, ${form.lamps} expected`);
-          if (form.lamps && lamps.filter(Boolean).length !== 3) sum.crossings.push(`[${form.name}] ${lamps.filter(Boolean).length} lamps are lit, 3 expected`);
+          const lit = form.lit === undefined ? 3 : form.lit;
+          if (form.lamps && lamps.filter(Boolean).length !== lit) sum.crossings.push(`[${form.name}] ${lamps.filter(Boolean).length} lamps are lit, ${lit} expected`);
         }
         for (const line of m.crossings) sum.crossings.push(`[${form.name}] ${line}`);
         for (const line of m.cuts) sum.cuts.push(`[${form.name}] ${line}`);

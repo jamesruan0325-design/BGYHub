@@ -390,6 +390,7 @@ kbd {
 .report > .sub { font-size: var(--fs-small); }
 #end-checkpoint { color: var(--bone); }
 #end-from > span { white-space: nowrap; }
+#end-from.is-names > span { white-space: normal; }   /* who is not on the bus: three names may take a second line, each of them whole */
 /* The report of a chapter is read over the place the chapter ended in, signs and lamps and all: it stands on a
    ground of its own, so that nothing painted there shows through a label. */
 .report[data-for="chapterend"] { padding: .8rem 1rem .9rem; background: rgb(10 14 18 / .95); }
@@ -543,6 +544,7 @@ input[type="checkbox"]:focus-visible { outline: 2px solid var(--sodium); outline
 [data-screen="title"] .hud, [data-screen="title"] .fx, [data-screen="gameover"] .hud, [data-screen="chapterend"] .hud {
   visibility: hidden; opacity: 0; transition: opacity .3s ease, visibility 0s .3s;
 }
+[data-screen="scene"] :is(.hud, .fx) { visibility: hidden; opacity: 0; transition: opacity .3s ease, visibility 0s .3s; }   /* the bus leaves: no words over it but its board's */
 [data-screen="pause"] .hud { opacity: .3; }
 /* A campaign counts no waves and keeps no score: the plate, the score, the combo and the points that rise from a
    kill are the wave game's (src/hud.js writes the game that is on into data-game). */
@@ -1702,6 +1704,16 @@ html:lang(en) #fatal { text-wrap: balance; }
    stick: the left 30%, the lower half; the buttons: the right 28%, from 35% of the height down), or where a
    campaign's longer lines would not fit it. The wave game's own HUD is not touched: every rule here needs
    data-game="campaign", which src/hud.js sets on a campaign run alone. */
+/* The weapon's block is read against whatever lies at the player's feet, and the road's last light is a bus's
+   headlamps on the ground: white. Its pale marks (the grenades, what is left, the slots' pictures) carry a dark
+   edge there, or a darker ground, as the prompt does. */
+[data-game="campaign"] :is(.nades, .ammo-res) .icon { filter: drop-shadow(0 0 1px rgb(0 0 0 / .95)) drop-shadow(0 0 2px rgb(0 0 0 / .9)) drop-shadow(0 0 4px rgb(0 0 0 / .7)); }
+[data-game="campaign"] .nade { background: rgb(10 14 18 / .62); box-shadow: 0 0 0 1px rgb(0 0 0 / .8), 0 0 4px rgb(0 0 0 / .6); }
+[data-game="campaign"] .nade.is-lit { background: var(--bone); }
+[data-game="campaign"] :is(.ammo-res, .ammo-name) { text-shadow: 0 0 1px rgb(0 0 0 / .95), 0 0 2px rgb(0 0 0 / .95), 0 0 3px rgb(0 0 0 / .95), 0 0 5px rgb(0 0 0 / .8); }
+[data-game="campaign"] .ammo-res i { color: var(--bone); }
+[data-game="campaign"] .slot:not(.is-active) { background: rgb(10 14 18 / .8); }
+[data-game="campaign"] .slot.is-locked { opacity: .78; }
 /* Touch, on its side: the stack under the radar ends at half the height, where the stick's part begins, and
    begins clear of the weapons' row; the plate stands left of the buttons' part, over the crosshair's height. */
 .is-touch[data-game="campaign"] .toasts { top: calc(var(--pad) + var(--radar) + .85rem); }
@@ -1807,6 +1819,10 @@ html:lang(en) #fatal { text-wrap: balance; }
 .cg-mate[data-state="down"] .cg-mate-help:not(:empty) { display: block; }
 .cg-mate-box { display: none; width: .36rem; height: .36rem; border-radius: 50%; background: var(--bone); box-shadow: 0 1px 1px rgb(0 0 0 / .8); }
 .cg-mate.has-box .cg-mate-box { display: block; }
+/* In the Route 13 bus: where they are stands in the bar's place. */
+.cg-mate-word { display: none; flex: 1; color: var(--bone); font-size: var(--fs-micro); font-weight: 700; line-height: 1; white-space: nowrap; }
+.cg-mate[data-state="aboard"] .cg-mate-word { display: block; }
+.cg-mate[data-state="aboard"] :is(.cg-mate-bar, .cg-mate-end) { display: none; }
 .cg-mate-secs { display: none; color: var(--bone); font-size: var(--fs-small); font-weight: 700; line-height: 1; }
 .cg-mate[data-state="hurt"] .bar-fill { background: var(--sodium); }
 .cg-mate[data-state="down"] { background: var(--plate-strong); border-left-color: var(--blood-hot); animation: throb .8s ease-in-out infinite; }

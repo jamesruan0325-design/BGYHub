@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Renders the sounds of the second game, and three of the wave game beside them, offline in
 // headless Chromium through the builders the game itself plays them with (src/audio.js), measures
-// each one, writes it as a WAV with a picture of its spectrum, and checks five things that must
+// each one, writes it as a WAV with a picture of its spectrum, and checks six things that must
 // hold between them. The page that does the rendering is tools/lib/sound-page.js; how a sound is
 // rendered and what each measure means is told there.
 //
@@ -9,7 +9,7 @@
 //
 //   --out        where the WAVs and pictures go (default: .shots/sound under the game's folder)
 //   --only       render only these (names as the table prints them); the checks that lack a row are told as not run
-//   --no-minute  leave out the scripted minute (the fourth and fifth checks are then not run)
+//   --no-minute  leave out the scripted minutes (the checks from the fourth on are then not run)
 //   --json       the table as data
 //
 // What is printed for every sound: its length, its peak, its loudness, the band its energy lies in.
@@ -19,7 +19,7 @@
 //   level    LUFS, beds only: the K-weighted mean over the steady render
 //   energy   Hz: 5 % of the energy lies below the first number and 5 % above the second; then its centre of gravity
 //
-// The five checks:
+// The six checks:
 //   1  no cue of the mode peaks above the loudest shot of the six guns
 //   2  no bed is nearer than 12 dB to a pistol shot: the loudest 50 ms of each ("punch"), the bed with the
 //      night's wind in it. A shot is over in a twentieth of a second, so a 400 ms window reads it
@@ -32,6 +32,9 @@
 //      fires, magazine after magazine): by the sound system's own counts never more than 24
 //      one-shot voices at once, the companions and the cues together never more than 16 of them
 //      (8 are never theirs), every round and reload of theirs asked for; and no sample at full scale
+//   6  the same counts and the same full scale for the end of the chapter in the yard: the bus started,
+//      caught, running and pulling out, with the gun, the companions and the infected at their loudest;
+//      and its engine, which runs under all of it, is at least 10 dB below a pistol shot (loudest 50 ms)
 // Exit code 0 when every check that ran holds.
 import fs from 'node:fs';
 import path from 'node:path';
@@ -101,8 +104,8 @@ try {
 
   if (opt.minute && !opt.only) {
     console.log('');
-    for (const [campaign, squad] of [[true, false], [false, false], [true, true]]) {
-      const m = await h.page.evaluate(([c, files, q]) => window.__sound.minute(c, files, q), [campaign, true, squad]);
+    for (const [campaign, squad, finale] of [[true, false, false], [false, false, false], [true, true, false], [true, true, true]]) {
+      const m = await h.page.evaluate(([c, files, q, f]) => window.__sound.minute(c, files, q, f), [campaign, true, squad, finale]);
       if (m.png) fs.writeFileSync(path.join(opt.out, `${m.name}.png`), Buffer.from(m.png, 'base64'));
       if (m.wav) fs.writeFileSync(path.join(opt.out, `${m.name}.wav`), Buffer.from(m.wav, 'base64'));
       delete m.png;
@@ -114,7 +117,7 @@ try {
     }
   }
 
-  // ---- the four checks ----
+  // ---- the checks ----
   console.log('');
   const say = (n, ok, text) => {
     if (ok === false) failed += 1;
@@ -150,6 +153,12 @@ try {
     say(5, crowd.livePeak <= 24 && crowd.ownPeak <= 16 && crowd.guns + crowd.gunsLeftOut === crowd.squadSent && crowd.guns > 0 && crowd.full === 0 && crowd.peakSample < 1,
       `with the three companions firing through the minute: at most ${crowd.livePeak} one-shot voices at once (24), the companions and the cues together at most ${crowd.ownPeak} (16: ${24 - crowd.ownPeak} never theirs), ${crowd.guns} of their ${crowd.squadSent} rounds and reloads played and ${crowd.gunsLeftOut} left out; the mix peaks at ${fixed(crowd.peak, 2)} dBFS, ${crowd.full} samples at full scale`);
   } else say(5, null, 'the scripted minute was left out');
+  const yard = minutes.find((m) => m.name === 'finale-squad');
+  const idle = rows.find((r) => r.name === 'bus-idle');
+  if (yard && idle && pistol) {
+    say(6, yard.livePeak <= 24 && yard.ownPeak <= 16 && yard.cuePeak <= 4 && yard.full === 0 && yard.peakSample < 1 && pistol.punch - idle.punch >= 10,
+      `the end in the yard, with the three companions firing: at most ${yard.livePeak} one-shot voices at once (24), ${yard.ownPeak} of the companions and the cues together (16), ${yard.cuePeak} cues (4), ${yard.cuesLeftOut} left out and ${yard.cuesGaveWay} given way; the mix peaks at ${fixed(yard.peak, 2)} dBFS, ${yard.full} samples at full scale; the running engine is ${fixed(pistol.punch - idle.punch)} dB under a pistol shot`);
+  } else say(6, null, 'needs the scripted minutes, the pistol and the running engine');
 
   const errors = realErrors(h.errors);
   if (errors.length) {

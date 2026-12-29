@@ -306,6 +306,12 @@ export const CONFIG = {
     // The most infected alive at once. The same on every quality preset, unlike
     // quality.*.maxZombies: a chapter is one game, and a tide must not be smaller on a phone.
     aliveCap: 24,
+    // Where the chapter ends. 0: in the waiting hall, when its shutter comes down behind the squad.
+    // 1: at the Route 13 bus in the yard behind it (LEVEL_YARD of src/campaign/levels/c1-oldstreet.js):
+    // the hall is a checkpoint with a second shutter, the bus's door is the end. Read when the
+    // chapter is built, once a page. With 0 nothing of the yard is built, drawn or drawn at random:
+    // the older form, which the tools still play for comparison.
+    yard: 1,
     // How a chapter is drawn (src/campaign/levelworld.js). A material with more triangles than
     // bucketTriangles in the whole chapter is one mesh for each sector, any other one mesh for the
     // chapter. The number is high on purpose: a frame of a chapter is short of draw calls long
@@ -612,7 +618,71 @@ export const CONFIG = {
       gate: { steps: 4, stepTime: 15, stepWidth: 2, passFrom: 2, noticeEvery: 15, bridgeShare: 0.7, slide: 1.5,
               solo: { awake: [5, 8], refill: 3, notice: 2, runners: 0.35 }, squad: { awake: [14, 12], refill: 4, notice: 3, runners: 0.5 },
               speaker: { health: 60, saves: 15, touchLeast: 20 }, bruteAtStep: 4 },
-      bus:  { seat: 5, tries: [5, 25, 45, 65, 85], open: 88, awake: [8, 16], refill: 4, perTry: 4, bruteAtTry: 4, leaveAfter: 2 },
+    },
+    // The end of the chapter with the yard (src/campaign/bus.js): the Route 13 bus is started, its
+    // starter motor fails four times and catches at the fifth, the door opens, whoever can gets in.
+    // tries: seconds after the hand at the door (rules.eventUseTime) at which the key is turned;
+    //   the last of them is the one that catches. open: the second at which the door opens. The
+    //   clock is the game's own: a pause stops it.
+    // near: metres from the bus's front door within which the clock runs, in the yard: all of it
+    //   with the porch and the fuse box (27 m), not the west pocket's end, the ring road or, as near
+    //   as it is, the hall. Beyond that it stands still: whoever sits the hold out in the hall wins
+    //   nothing by it, and has only to come back. Within it the two who do not drive keep the bus.
+    // seat: how the driver gets to the wheel. reach: metres from the door's leaves at which a
+    //   companion is in (they come past a player who stands there); late: seconds on the way after
+    //   which they are taken in the moment the player does not see them. A try waits for whoever
+    //   drives: nobody turns the key from the yard.
+    // board: with the player in. min: seconds that always pass before the bus leaves; max: the most
+    //   it waits for those who are on their feet; whoever is on their feet then is in.
+    // hold: who comes meanwhile (src/campaign/pacing.js). awake: awake infected the yard is kept
+    //   at, from the first second to the door's opening; refill: the most that come at a time, every
+    //   director.hold.refillEvery seconds; breath: the seconds before the next try in which nobody
+    //   is sent (the howl of the starter calls them; then there is a moment to reload and to look
+    //   round); runners: the share of runners among them; perTry: runners that a try calls; brute:
+    //   the try that calls one brute (0: none). With the door open: openRefill at a time, and no
+    //   more runners. solo: the share of the crowd and of the runners that comes for a survivor who
+    //   is alone.
+    //   Three runners a try were run beside two (24 runs of a first-time player, the same seeds): all
+    //   leave at their first try there with either, and the player loses as much (23 health, 20); but
+    //   three cost the friends: all four are aboard in 12 of the 24 and not in 15.
+    // snuffer: the second of the clock from which the finale asks for the Lamp-Snuffer, which goes for
+    //   all four lamps of the yard (specials.snuffer.lamps is the road's number): by foot from lamp to
+    //   lamp they are out 25 to 35 s later, when nobody stops it.
+    // seatView: where the eyes of a player who is in stand, and which way they look first (yaw).
+    // tryTime: seconds a failing try shakes the bus and dips its lamp, after which whoever drives says
+    //   what became of it; slide: seconds its door takes.
+    // boxes: the medicine boxes a companion starts with in the chapter that ends here, where that is
+    //   not what squad.boxes says: hui has one. In the holds she goes down oftener than the other two,
+    //   and came to them with half her health and nothing to mend it. 24 runs of a first-time player on
+    //   the same seeds: she died in 7 of them and not in 14, and all four were aboard in 20 and not in
+    //   15; how often the player fell did not move. The form that ends in the waiting hall never reads it.
+    // leave: the scene the chapter ends with (src/campaign/busout.js). time: its seconds, of which
+    //   the first `skip` cannot be skipped; inside: seconds of it seen from the player's place in
+    //   the bus, the door folding shut; rolls: the second at which the wheels turn. still, stillAt:
+    //   where the system asks for less motion, the seconds the one picture stays, and the second
+    //   of the scene it shows. The way: `lead` metres straight on, a quarter turn with the rear
+    //   axle on a bend of `radius`, straight on to `metres`; `slow` m/s through the bend, gathered
+    //   and then left behind at `pull` m/s2; lean: radians the body leans out of the bend. room:
+    //   metres round the bus in which nobody who was left lies. eye: where the yard is seen from,
+    //   [x, y, z]; look: metres along the bus the view rests on, at first and at last, and over
+    //   the ground; fov: degrees at first and at last; on a page narrower than `across` (width by
+    //   height) the same is taken from side to side, up to `most` degrees. away, far: behind the
+    //   end screen it drives on at `away` m/s and is out of sight after `far` metres.
+    bus: {
+      tries: [5, 25, 45, 65, 85], open: 88, near: 28,
+      seat: { reach: 1.9, late: 10 },
+      board: { min: 2, max: 6 },
+      hold: { awake: [6, 10], refill: 3, breath: 8, runners: 0.1, perTry: 2, brute: 0, openRefill: 1, solo: 0.5 },
+      snuffer: 30,
+      seatView: { x: 4.4, y: 0.42, z: -311.35, yaw: 180 },
+      tryTime: 1.6, slide: 0.7,
+      boxes: { hui: 1 },
+      leave: {
+        time: 6, skip: 0.5, inside: 0.75, rolls: 0.45, still: 3, stillAt: 5,
+        lead: 0.3, radius: 4.8, metres: 46, slow: 3.8, pull: 2, lean: 0.03, room: 1.1,
+        eye: [6.5, 2.3, -302], look: [2.5, -4, 1.5], fov: [56, 38], across: 1.3, most: 80,
+        away: 4, far: 110,
+      },
     },
     // The squad (src/campaign/squad.js). size: survivors in a run, the player counted (1: the
     // player walks alone, as in the prologue before there were companions; read when a run is
@@ -669,16 +739,17 @@ export const CONFIG = {
     // awake infected is within the other metres; `medic` gives first. selfBelow: under this
     // health it uses a box on itself. fetchWithin, fetchAbove: it picks up a lying box within so
     // many metres of its place when it carries none and the player's health is at least the
-    // other. boxes: what each starts a try with; carry: the most each can carry where that is
-    // not rules.box.carry. beside: metres from somebody at which it stands to lift them or to
-    // hand them a box. crawlTo: metres from the player at which a companion on the ground stops
+    // other. boxes: what each starts a try with (on the way to the bus: bus.boxes over it); carry:
+    // the most each can carry where that is not rules.box.carry. beside: metres from somebody at
+    // which it stands to lift them or to hand them a box. crawlTo: metres from the player at which a companion on the ground stops
     // crawling toward them. coming: seconds between two tellings of how far a companion who has
     // set out to lift somebody still has to go. doorWait: seconds the last shutter and the
     // gate's hold (and so the checkpoint behind a gate) wait for a companion who is on their
     // feet and not yet inside or through; after them the companion is put beside the player.
     // hold: while a gate's hold runs and the player is on this side of it, the slots lie on the
     // gate's side of the player, and the two at the player's sides keep the places the level gives
-    // them (an event's `posts`) while the player is within `within` metres of theirs; once passing
+    // them (an event's `posts`) while the player is within `within` metres of theirs (at the bus:
+    // for as long as its clock runs, bus.near, whatever the metres); once passing
     // counts and the player stands before the opening, nearer to it than `passing` metres, they
     // fall in behind instead and go through with them.
     squad: {
@@ -755,6 +826,8 @@ export const CONFIG = {
     // from which the one who sets out says so ("Hang on, I'm coming!"); from nearer, the hand on
     // the player is what speaks ("Up you get"). after: seconds after a companion's death in which
     // there is no small talk; nor is there any while somebody of the four lies on the ground.
+    // busWait: seconds after which whoever drives says once more that the bus waits for a friend who
+    // lies outside its open door.
     // blip: the two notes before a line, in hertz, low for the first, middle for the second and
     // high for the third companion; note and gap: seconds a note lasts and from one note's
     // start to the next's; gain: how loud, before the page's volume (the guns' bus stands at 0.85).
@@ -769,7 +842,7 @@ export const CONFIG = {
         low: 40, far: 16, farFor: 3, supplies: 8, hangFrom: 3, after: 5,
         mole: 24,
         gong: 45,                        // metres within which somebody says that the Gong-Beater is in sight
-        most: { standers: 2, gong: 1, gongSeen: 1, gongAlarm: 1 },
+        most: { standers: 2, gong: 1, gongSeen: 1, gongAlarm: 1 }, busWait: 16,
       },
       blip: { gain: 0.05, note: 0.07, gap: 0.085, notes: { zhou: [196, 247], hui: [330, 415], shitou: [523, 659] } },
     },
@@ -851,7 +924,7 @@ export const CONFIG = {
         notIn: ['tide', 'lull', 'hold', 'rest'],
         // Never dug under one of these zones: a bridge is stone, a shelter has a floor. Elsewhere it
         // digs where somebody could walk, so round houses, walls, stalls and cars and never under them.
-        notUnder: ['bridge', 'shelterA', 'shelterB'],
+        notUnder: ['bridge', 'shelterA', 'shelterB', 'yard'],
         // (The checkpoint before the gate was tried as well, so that they come to the hold unhurt: they fell
         // in it in 17 % ± 4 of 80 tries where 23 ± 7 % had, and 41 of the 80 met no Mole at all, where 14 did.)
         band: [14, 34],                  // metres of path from the nearest survivor at which its heap first shows, unseen
@@ -904,7 +977,7 @@ export const CONFIG = {
         // where a wall stands. It sees the player alone, on their feet: a companion in its light, or
         // somebody on the ground, sets nothing off.
         // sees: 14, was 18. A squad that waits for its moment gets past the three rounds unseen within 31, 37 and
-        // 36 s, where it took 34, 52 and 42 (lintLevel, stats.rounds, the slowest start), and with `lead`
+        // 21 s, where it took 34, 52 and 30 (lintLevel, stats.rounds, the slowest start), and with `lead`
         // below in step with it the squad is ahead of the player again while they are near it.
         sees: 14, view: 40,
         // Seconds the player may stand in its light: it has stopped, turned and lifted its stick by then,
@@ -944,7 +1017,7 @@ export const CONFIG = {
         band: [14, 34],                  // metres of path from the nearest survivor at which it is made
         reach: 1.2,                      // metres from a lamp post at which its hook reaches the lamp
         strike: 1.5,                     // seconds of a strike; the lamp is out when it lands
-        lamps: 3,                        // lamps it puts out at most before it runs for the next zone or an entry
+        lamps: 3,                        // lamps it puts out at most before it runs home; one that a hold has called (the bus's) puts out all of its zone
         // With so many lamps of a zone out the dark holds there: hidden places in it may be used from
         // director.spawn.darkBandMin metres instead of band[0]. A fuse box (the level's `fuses`)
         // lights them again: rules.fuseTime seconds at it, then one lamp every `relight` seconds.
@@ -1004,7 +1077,7 @@ export const CONFIG = {
     // last there is dropped; `cap`: how long health must have stood at the cap; `least`: a line about
     // companions, whose moment can pass while it is up, goes with it, but no sooner than this. Metres: no line
     // comes up while an infected that is awake is within `fight`; the gate's control box counts
-    // as in view within `gateBox`. viewShare: the part of the view's width, from its middle, in
+    // as in view within `gateBox`, the bus's door within `bus`. viewShare: the part of the view's width, from its middle, in
     // which a thing counts as in view.
     // `take`: a thing to take counts as near within these metres, whichever way the player looks.
     // The sleeper's line shows a sleeper (owner's decision E-8): one that sleeps within `sleeper`
@@ -1014,7 +1087,7 @@ export const CONFIG = {
     // more than this many metres of path from the player: as far as the squad itself goes back for
     // one of its own (squad.placeBeyond less the 4 m of src/campaign/squadlife.js).
     coach: {
-      show: 6, least: 2, gap: 4, drop: 20, fight: 4, cap: 3, gateBox: 20, take: 6, viewShare: 0.8,
+      show: 6, least: 2, gap: 4, drop: 20, fight: 4, cap: 3, gateBox: 20, bus: 26, take: 6, viewShare: 0.8,
       sleeper: 12, sleeperShare: 0.5, sleeperCalm: 15, lift: 26,
       mole: 20,
       gong: 45,                          // metres within which the Gong-Beater is in view while the line about it comes up
@@ -1023,8 +1096,14 @@ export const CONFIG = {
     // chapter looks from and at, each [x, y, z] in the chapter's own metres; the view sways `sway`
     // metres to either side once in `period` seconds, with a field of view of `fov` degrees.
     // c1: from the forecourt at the waiting hall's front, the shutter down under its sign.
+    // bus: from the ring road after the Route 13 bus as it drives away, for a run that ends with it;
+    // it goes to the right of the middle, where the screen's card leaves room on a phone too. tall:
+    // what a page taller than wide looks at instead: there the room is over the card.
     screens: {
-      endView: { c1: { eye: [-7.5, 3.4, -251.5], look: [1.5, 3.1, -270], sway: 1.2, period: 26, fov: 62 } },
+      endView: {
+        c1: { eye: [-7.5, 3.4, -251.5], look: [1.5, 3.1, -270], sway: 1.2, period: 26, fov: 62 },
+        bus: { eye: [-1.8, 2.3, -347], look: [-5.4, 0.1, -362], tall: [1.4, -0.6, -362], sway: 0.5, period: 26, fov: 58 },
+      },
     },
     // How the mode sounds (src/campaign/sound.js; the cues and the beds themselves are in
     // src/audio.js). cueVoices: one-shot voices the mode's cues may hold at once (design 7.5: 4 of
@@ -1037,6 +1116,11 @@ export const CONFIG = {
     // first: seconds from the fall to the first beat. creak: seconds between metal creaks while
     // the director is in Dread. chainY, gateY, wakeY: metres above the ground at which a chain,
     // the gate's motor and a sleeper's throat sound; lampY: a street lamp's head, where it buzzes and breaks.
+    // bus: the Route 13 bus. Its engine sounds `engine` metres before its middle, `y` over the
+    // ground. While it runs it is made of pieces of `piece` seconds, each coming up in the last
+    // `join` seconds of the one before; the first comes up `under` seconds after the engine
+    // caught, in `rise` seconds, as the sound of the catch goes. fade: how the bus is lost once the
+    // end screen is there (a time constant, in seconds).
     // dip: the lamps before a tide (src/campaign/omens.js): every burning lamp within `reach`
     // metres of the player dips once for each entry of `at`. An entry is the share of the
     // warning's seconds at which a dip begins; it lasts `width` of them, falls to `depth` of the
@@ -1045,6 +1129,7 @@ export const CONFIG = {
       cueVoices: 4, cross: 2, lullFade: 6, roomIn: 0.4, warnAt: 25, notice: { lead: 1.15, seconds: 6 },
       heart: { slow: 1.0, fast: 0.36, soft: 0.55, loud: 1, first: 0.7 },
       creak: [6, 13], chainY: 1.5, gateY: 0.6, wakeY: 1.4, lampY: 7,
+      bus: { engine: 4.4, y: 1, piece: 40, join: 0.4, under: 2, rise: 1, fade: 0.6 },
       dip: { reach: 60, at: [0.1, 0.5], width: 0.24, depth: 0.3, fall: 0.2, rise: 0.4 },
     },
   },

@@ -18,7 +18,7 @@ import { CONFIG } from '../src/config.js';
 import { createEvents } from '../src/events.js';
 import { createGames } from '../src/games.js';
 import { compileLevel } from '../src/campaign/level.js';
-import { LEVEL } from '../src/campaign/levels/c1-oldstreet.js';
+import { LEVEL, LEVEL_YARD } from '../src/campaign/levels/c1-oldstreet.js';
 import { createHash } from 'node:crypto';
 import { TOWN_SIGN, SHOP_SIGNS, townSigns, SIGN_WORDS, ARENA_WORDS, arenaInEnglish, putBack } from '../src/campaign/signs.js';
 import { setLanguage, getLanguage } from '../src/i18n.js';
@@ -37,6 +37,16 @@ const { DRESS_USES, SOLID_LOOK_NAMES } = await import('../src/campaign/dress.js'
 const { createCampaign, CHAPTERS } = await import('../src/campaign/index.js');
 
 const W = CONFIG.campaign.world;
+/**
+ * The chapter in its form that ends in the waiting hall (CONFIG.campaign.yard 0): the run is over when the last shutter is down.
+ * The form the game ships goes on to the bus: test/campaign-yard.test.js, test/campaign-bus.test.js.
+ */
+function endsInTheHall(scene) {
+  const C = CONFIG.campaign;
+  const was = C.yard;
+  C.yard = 0;
+  try { return scene(); } finally { C.yard = was; }
+}
 const MATERIALS = ['concrete', 'metal', 'wood', 'paint', 'matte', 'glow', 'signGlow', 'signLit', 'signFlicker'];
 
 /** A horde that only keeps count: what the road part of a run (src/campaign/road.js) asks of src/zombies.js. */
@@ -1017,9 +1027,9 @@ test('campaign: a visit swaps the world, the path field, the drums and the survi
     assert.equal(c.world.group.visible, true);
     assert.equal(c.barrels.list.length, 5);
     assert.equal(c.world.colliders.length, c.level.colliders.length + 5, 'the drums block in the world\'s list, every visit the same five');
-    assert.equal(c.level.colliders.length, 145);
-    // Every visit begins shut in: the first shutter down, the gate shut, the last shutter open for whoever arrives.
-    assert.deepEqual(campaign.snapshot().doors.steps, { shutterA: 0, gate: 0, shutterB: 1 });
+    assert.equal(c.level.colliders.length, compileLevel(LEVEL_YARD).colliders.length, 'the form with the bus yard');
+    // Every visit begins shut in: the first shutter down, the gate shut, the hall's open for whoever arrives, and the one to the yard down.
+    assert.deepEqual(campaign.snapshot().doors.steps, { shutterA: 0, gate: 0, shutterB: 1, shutterC: 0 });
     assert.equal(ctx.nav.isWalkable(0, 7.25), false, 'and the path field of the visit knows it');
     assert.deepEqual([s.player.pos.x, s.player.pos.z], [0, 13]);
     assert.equal(ctx.scene.children.length, children, 'the scene has the children it had');
@@ -1057,7 +1067,7 @@ test('campaign: when a door moves in a run, ctx.nav is the grid that knows the d
   campaign.enter({});
   const c = campaign.chapter;
   // The middle of each door: open ground while the door is open, closed while it is shut.
-  assert.deepEqual(Object.keys(c.level.doors), ['shutterA', 'gate', 'shutterB']);
+  assert.deepEqual(Object.keys(c.level.doors), ['shutterA', 'gate', 'shutterB', 'shutterC']);
   for (const id of Object.keys(c.level.doors)) campaign.setDoor(id, c.level.doors[id].steps);
   for (const id of Object.keys(c.level.doors)) {
     const r = c.level.doors[id].r;
@@ -1099,11 +1109,11 @@ test('campaign: when a door moves in a run, ctx.nav is the grid that knows the d
   games.enter('campaign');
   campaign.enter({});
   assert.equal(ctx.nav, c.fields.bySurvivor[0]);
-  assert.deepEqual([c.level.doors.shutterA.step, c.level.doors.gate.step, c.level.doors.shutterB.step], [0, 0, 1]);
+  assert.deepEqual([c.level.doors.shutterA.step, c.level.doors.gate.step, c.level.doors.shutterB.step, c.level.doors.shutterC.step], [0, 0, 1, 0]);
   assert.deepEqual([ctx.nav.isWalkable(0, 7.25), ctx.nav.isWalkable(0, -232.5), ctx.nav.isWalkable(0, -270.25)], [false, false, true]);
 });
 
-test('campaign: the run follows the player along the way, finishes when the last shutter is pulled down, fails on a death, and ends once', () => {
+test('campaign: the run follows the player along the way, finishes when the last shutter is pulled down, fails on a death, and ends once', () => endsInTheHall(() => {
   const s = stage();
   const ctx = s.ctx;
   const ended = [];
@@ -1181,7 +1191,7 @@ test('campaign: the run follows the player along the way, finishes when the last
   s.events.emit('player:died', {});
   campaign.step(1 / 60);
   assert.equal(ended.length, 3);
-});
+}));
 
 test('fields: as many fields as survivors were last placed, each on its survivor, in one list for good', () => {
   const level = compileLevel(LEVEL);

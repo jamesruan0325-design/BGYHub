@@ -413,6 +413,9 @@ const FOUR_WORDING = {
   'campaign.pause.restart': 'campaign.squad.pause.restart', 'campaign.end.next': 'campaign.squad.end.next',
 };
 const roadKey = (key) => (FOUR ? FOUR_WORDING[key] : key);
+// Whether the chapter goes on to the bus in the yard behind the waiting hall (CONFIG.campaign.yard): the title says
+// so in its own words, and who gets in is what the end is about (src/campaign/bus.js, src/campaign/busout.js).
+const TO_THE_BUS = FOUR && CONFIG.campaign.yard > 0;
 // Controls that read one entry of the tables each, whatever screen is up: [selector, key].
 const MENU_WORDING = [
   ['#btn-start .btn-lines > span:first-child', 'hud.menu.start'], ['#btn-resume span', 'hud.menu.resume'], ['#btn-again span', 'hud.menu.again'],
@@ -427,7 +430,7 @@ const MENU_WORDING = [
 // a lost night, and a finished one its own.
 const SPINE_WORDING = {
   title: 'common.title', settings: 'hud.settings.title', pause: 'hud.title.pause', gameover: 'hud.title.gameover',
-  'road: title': 'common.title', 'road: pause': 'hud.title.pause', 'road: failed': 'hud.title.gameover', 'road: finished': 'campaign.end.done',
+  'road: title': 'common.title', 'road: pause': 'hud.title.pause', 'road: failed': 'hud.title.gameover', 'road: finished': TO_THE_BUS ? 'campaign.squad.end.away' : 'campaign.end.done',
 };
 // Touch buttons: [class, key of the name a screen reader is told, key of the word under the icon].
 const TOUCH_WORDING = [
@@ -1528,6 +1531,48 @@ const road = (page) => page.evaluate((key) => {
 const carried = (kept) => (kept ? `health ${kept.survivors[0].health}, medicine ${kept.survivors[0].boxes}, ${JSON.stringify(kept.weapons)}, time ${kept.time}` : 'nothing stored');
 
 /**
+ * The end of a chapter that goes on to the bus: the run is put into the yard, the hall's south shutter down and
+ * its north one up, and from there the door is worked as a player works it: the hand that sends the driver to
+ * the wheel, the hand that gets in once it stands open (the engine's clock is set forward to its last try in
+ * between), the scene, and a press that goes on from it. Ends as the result screen comes up; leaves who left
+ * with the bus in window.__leftWith.
+ */
+async function leaveWithTheBus(page, pass, holdUse, untilRoad) {
+  await page.evaluate(() => {
+    const G = window.__game; const C = G.campaign;
+    for (const [id, step] of [['gate', 4], ['shutterB', 0], ['shutterC', 1]]) C.setDoor(id, step);
+    const { place } = C.part('bus');
+    G.ctx.survivors.forEach((b, i) => { b.pos.set(place.x + [0, -3, 3, -5][i], 0, place.z + [1.1, 3, 3, 4][i]); });
+    G.ctx.player.vel.set(0, 0, 0); G.ctx.player.yaw = 0; G.ctx.player.pitch = 0;
+    window.__leftWith = null;
+    G.ctx.events.on('campaign:end', (e) => { window.__leftWith = e.aboard || null; });
+  });
+  const atDoor = () => { const s = window.__game.campaign.snapshot(); const act = document.querySelector('#cg-act'); return !!s.use && s.use.id === 'bus' && !s.use.blocked && act.dataset.show === 'use'; };
+  const askedAt = await untilRoad(atDoor);
+  const asks = await page.evaluate(() => { const s = window.__game.campaign.snapshot(); return { key: s.use && s.use.verb, state: s.bus.state, name: s.use && s.use.who ? window.__game.i18n.t(`campaign.squad.name.${s.use.who}`) : '' }; });
+  check('road: at the bus\'s door the prompt says who is to start it', askedAt && asks.state === 'waiting' && asks.name.length > 0 && (await reads(page, '#cg-verb')) === tidied(filled(session.lang, asks.key, { name: asks.name, who: asks.name })),
+    `${quote(await reads(page, '#cg-verb'))}, for ${asks.name || 'nobody'} (${asks.key})`);
+  check(`road: ${pass.touch ? 'the use button' : 'E'} held at the door sends the driver to the wheel`, await holdUse(() => window.__game.campaign.snapshot().bus.state !== 'waiting'));
+  check('road: the driver sits at the wheel and is one of the four', await untilRoad(() => { const b = window.__game.campaign.snapshot().bus; return b.wheel && b.aboard.length === 1 && b.driver === b.aboard[0]; }));
+  await shot(page, pass.touch ? 'mobile-road-bus' : 'desktop-road-bus');
+  await page.evaluate(() => { const c = window.__game.campaign.part('bus').clock; const B = window.__game.ctx.config.campaign.bus; c.n = B.tries.length - 1; c.t = B.tries[c.n] - 0.2; });
+  check('road: the engine catches and the door opens', await untilRoad(() => { const b = window.__game.campaign.snapshot().bus; return b.caught && b.state === 'open'; }));
+  await page.evaluate(() => { const P = window.__game.ctx.player; const { place } = window.__game.campaign.part('bus'); P.pos.set(place.x, 0, place.z + 1.1); P.vel.set(0, 0, 0); });
+  // (A page that draws only now and then goes straight on to the result: from here on every frame is drawn.)
+  await page.evaluate(() => { window.__game.debug.renderEvery = 1; });
+  await untilRoad(atDoor);
+  check(`road: ${pass.touch ? 'the button' : 'the key'} held at the open door gets the player in`, await holdUse(() => window.__game.campaign.part('bus').safe));
+  check('road: when everybody on their feet is in, the bus goes: its scene is up, with no screen over it', await untilRoad(() => document.querySelector('#hud-root').dataset.screen === 'scene'));
+  await frames(page, 4);
+  // (The first half second cannot be skipped.)
+  await untilRoad(() => { const s = window.__game.campaign.scene(); return !!s && s.t > 0.8; });
+  await shot(page, pass.touch ? 'mobile-road-scene' : 'desktop-road-scene');
+  if (pass.touch) await page.touchscreen.tap(200, 200); else await page.keyboard.press('Space');
+  check('road: a press goes on from the scene to the result', await untilRoad(() => document.querySelector('#hud-root').dataset.screen === 'chapterend'));
+  await page.evaluate(() => { window.__game.debug.renderEvery = 8; });
+}
+
+/**
  * The second game on a page that has done its wave checks: from the title's button into the chapter, the
  * first shutter, a checkpoint, the pause screen, a chapter lost and taken up again, a chapter finished, and
  * what the title says after each and after the page is loaded again. The run is placed with the test
@@ -1543,6 +1588,19 @@ async function roadStage(page, pass) {
   const calm = () => page.evaluate(() => { const d = window.__game.debug; d.bot = false; d.god = true; d.noSpawn = true; d.timeScale = 1; d.renderEvery = 8; });
   /** The player stood at a place of the level, looking up the road. */
   const stand = (x, z) => page.evaluate(([px, pz]) => { const P = window.__game.ctx.player; P.pos.set(px, 0, pz); P.vel.set(0, 0, 0); P.yaw = 0; P.pitch = 0; }, [x, z]);
+  /** The use control held, the key or the button under a finger, until `is` is true in the page; whether it came to be. */
+  let cdp = null;
+  const holdUse = async (is) => {
+    if (pass.touch) {
+      const at = await page.evaluate(() => { const b = document.querySelector('#touch-root .tc-use').getBoundingClientRect(); return { x: b.left + b.width / 2, y: b.top + b.height / 2 }; });
+      cdp = cdp || await page.context().newCDPSession(page);
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: at.x, y: at.y, id: 7 }] });
+    } else await page.keyboard.down('KeyE');
+    const came = await untilRoad(is);
+    if (pass.touch) await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    else await page.keyboard.up('KeyE');
+    return came;
+  };
   /** The health a start at a stored checkpoint beyond the chapter's start gives: what was stored, and at least rules.resumeHealth (owner's decision D-2). */
   const least = await page.evaluate(() => window.__game.ctx.config.campaign.rules.resumeHealth);
   const gives = (kept) => Math.max(kept.survivors[0].health, least);
@@ -1578,7 +1636,7 @@ async function roadStage(page, pass) {
   });
   let drawn = await figures();
   check('road: no figure of a companion is in the scene of the wave game and its title', drawn.names.length === 0 && drawn.survivors === 1, `${drawn.names.join(', ') || 'none'}; ${drawn.survivors} in the wave game's list`);
-  check('road: the title offers the second game from its beginning, and says what it is', await visible(page, '#btn-campaign') && (await reads(page, '#btn-campaign-line')) === tidied(wording(lang, roadKey('campaign.title.about')))
+  check('road: the title offers the second game from its beginning, and says what it is', await visible(page, '#btn-campaign') && (await reads(page, '#btn-campaign-line')) === tidied(wording(lang, TO_THE_BUS ? 'campaign.squad.title.aboutBus' : roadKey('campaign.title.about')))
     && await visible(page, '#btn-campaign-line') && !(await visible(page, '#btn-fresh')), `the button's second line reads ${quote(await reads(page, '#btn-campaign-line'))}`);
   // The wave game's record stands in the wave game's own button, under its name; with no record the line is empty.
   const recordLine = await page.evaluate(() => { const el = document.querySelector('#title-best'); return { inside: !!el && el.closest('button') === document.querySelector('#btn-start'), text: el ? el.textContent.trim() : null }; });
@@ -1807,15 +1865,7 @@ async function roadStage(page, pass) {
   await checkWording(page, pass, 'road: play');
   await shot(page, pass.touch ? 'mobile-road' : 'desktop-road');
   await page.evaluate(() => { window.__game.debug.timeScale = 4; });
-  let cdp = null;
-  if (pass.touch) {
-    const at = await page.evaluate(() => { const b = document.querySelector('#touch-root .tc-use').getBoundingClientRect(); return { x: b.left + b.width / 2, y: b.top + b.height / 2 }; });
-    cdp = await page.context().newCDPSession(page);
-    await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: at.x, y: at.y, id: 7 }] });
-  } else await page.keyboard.down('KeyE');
-  const risen = await untilRoad(() => window.__game.campaign.snapshot().doors.steps.shutterA > 0);
-  if (cdp) await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
-  else await page.keyboard.up('KeyE');
+  const risen = await holdUse(() => window.__game.campaign.snapshot().doors.steps.shutterA > 0);
   await page.evaluate(() => { window.__game.debug.timeScale = 1; });
   check(`road: holding ${pass.touch ? 'the use button' : 'E'} raises the first shutter`, risen, `shutterA at step ${(await road(page)).doors.shutterA}`);
   check('road: the chapter\'s clock runs from then', await untilRoad(() => window.__game.campaign.snapshot().clock > 0));
@@ -2045,7 +2095,8 @@ async function roadStage(page, pass) {
 
   // --- a chapter that is finished ----------------------------------------------------------------
   stage = 'road: a finished chapter';
-  await page.evaluate(() => window.__game.campaign.finish());
+  if (TO_THE_BUS) await leaveWithTheBus(page, pass, holdUse, untilRoad);
+  else await page.evaluate(() => window.__game.campaign.finish());
   check('road: a finish shows the finished screen', await untilRoad(() => { const d = document.querySelector('#hud-root').dataset; return d.screen === 'chapterend' && d.end === 'done'; }));
   await until(page, () => !document.querySelector('#menu').classList.contains('is-arming'));
   await frames(page);
@@ -2065,7 +2116,7 @@ async function roadStage(page, pass) {
       return {
         up: lamps.map((el) => el.dataset.who), lit: lamps.filter((el) => el.classList.contains('is-lit')).map((el) => el.dataset.who),
         shapes: lamps.filter((el) => el.querySelector('svg.cg-shape')).length, colours: new Set(lamps.map((el) => getComputedStyle(el).getPropertyValue('--mate').trim())).size,
-        squad: squad.map((m) => m.id), arrived: squad.filter((m) => !m.dead && !m.down).map((m) => m.id), metres: window.__game.campaign.snapshot().metres,
+        squad: squad.map((m) => m.id), arrived: window.__leftWith ? squad.map((m) => m.id).filter((id) => window.__leftWith.includes(id)) : squad.filter((m) => !m.dead && !m.down).map((m) => m.id), metres: window.__game.campaign.snapshot().metres,
       };
     });
     const far = tidied(filled(lang, 'campaign.squad.end.far', { n: Math.round(end.metres) }));
@@ -2083,9 +2134,9 @@ async function roadStage(page, pass) {
   if (pass.touch) await page.tap('#btn-quit'); else await page.keyboard.press('Enter');
   check(`road: ${pass.touch ? 'a tap on quit' : 'Enter'} goes back to the title`, await untilMode(page, 'menu'));
   await frames(page);
-  const best = await page.evaluate((key) => { const c = JSON.parse(window.localStorage.getItem(key)).chapters.c1; return c.best > 0 ? c.best : c.time; }, ROAD_KEY);
+  const { best, lamps } = await page.evaluate((key) => { const c = JSON.parse(window.localStorage.getItem(key)).chapters.c1; return { best: c.best > 0 ? c.best : c.time, lamps: c.lamps }; }, ROAD_KEY);
   check('road: with the chapter finished the title says so, with the best time, and offers it from its beginning',
-    (await reads(page, '#btn-campaign-line')) === tidied(filled(lang, roadKey('campaign.title.done'), { time: clockText(best) })) && !(await visible(page, '#btn-fresh')),
+    (await reads(page, '#btn-campaign-line')) === tidied(filled(lang, TO_THE_BUS ? 'campaign.squad.title.doneBus' : roadKey('campaign.title.done'), { time: clockText(best), n: lamps })) && !(await visible(page, '#btn-fresh')),
     `the button's second line reads ${quote(await reads(page, '#btn-campaign-line'))}, the best time stored is ${fmt(best)} s`);
   check('road: a chapter that has ended leaves the result screen\'s elements as they were', (await resultTree()) === resultBefore, `${await resultTree()} elements, ${resultBefore} before`);
   drawn = await figures();

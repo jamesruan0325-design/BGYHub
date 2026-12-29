@@ -154,7 +154,8 @@ test('plans: drawn from the run\'s draws and the creature\'s name; every round b
     seen.first[n.lamps[0]] = (seen.first[n.lamps[0]] || 0) + 1;
     const m = mole.plan(mulberry32(i), level);
     assert.equal(m.at.length, S.mole.count);
-    const stretch = (level.length - market) / S.mole.count;
+    // (The road's way: in the yard behind the hall there is no Mole.)
+    const stretch = (level.paceLength - market) / S.mole.count;
     m.at.forEach((x, k) => assert.ok(x >= market + k * stretch - 0.1 && x <= market + (k + 1) * stretch + 0.1, `Mole ${k} at ${x} m`));
     assert.ok(mole.fits(m, level));
   }
@@ -262,7 +263,7 @@ test('the Gong-Beater is made on the first place of its round, going its way, th
 
 test('the Lamp-Snuffer of a zone behind a shut gate waits until a way leads there', () => {
   only('snuffer', () => {
-    const s = town({ seed: 4401 });
+    const s = town({ seed: 4404 });
     s.start();
     assert.equal(s.row('snuffer').zone, 'forecourt', 'this seed\'s zone');
     s.open();
@@ -423,16 +424,18 @@ test('the Mole never digs under the bridge or a shelter: at their edge it waits 
   });
 });
 
-test('the Gong-Beater walks its round, every corner of it, either way about, at its own pace', () => {
-  for (const seed of [4412, 4413, 4414, 4415]) only('gong', () => withSquad({ armed: 0 }, () => {
-    const s = town({ seed });
+test('the Gong-Beater walks each of its rounds, every corner of it, either way about, at its own pace, and nothing holds it up', () => {
+  for (const id of ['west', 'east', 'street']) for (const way of [1, -1]) only('gong', () => withSquad({ armed: 0 }, () => {
+    const s = town({ seed: 4412 });
     s.start();
+    s.ctx.zombieBrains.gong.enter({ round: id, from: 40, way, dead: false });
     s.open();
     s.stand(0, -58);
     s.run(1);
     const z = s.specials.alive('gong');
-    assert.ok(z, `seed ${seed}`);
+    assert.ok(z, `${id}, way ${way}`);
     const plan = s.specials.store().gong;
+    assert.deepEqual([plan.round, plan.way], [id, way]);
     const round = s.campaign.chapter.level.rounds.find((r) => r.id === plan.round);
     const path = round.path;
     const reached = [];
@@ -453,12 +456,25 @@ test('the Gong-Beater walks its round, every corner of it, either way about, at 
       }
       off = Math.max(off, d);
     });
+    assert.equal(s.specials.store().gong.way, way, `${id}: it never stood against anything`);
     assert.ok(off < 0.8, `${plan.round}: ${off.toFixed(2)} m off its round`);
     assert.ok(reached.length >= path.length, `${plan.round}: ${reached.length} corners of ${path.length} in one time round`);
     for (let i = 1; i < reached.length; i++) assert.equal(reached[i], (reached[i - 1] + plan.way + path.length) % path.length, 'corner after corner, one way about');
     assert.ok(s.ctx.zombies.list[0] === z && z.mind.apart && z.mind.shy);
     assert.equal(s.campaign.part('road').snapshot().awake, 0, 'and the director does not count it among the awake');
   }));
+});
+
+test('a save that knows the round of the street as it was before, 62 m long, is taken as it is, wherever on it the Gong-Beater began', () => {
+  only('gong', () => {
+    const s = town({ seed: 4412 });
+    s.start();
+    const { gong } = s.ctx.zombieBrains;
+    const { level } = s.campaign.chapter;
+    for (const from of [0, 30, 61]) assert.equal(gong.fits({ round: 'street', from, way: -1, dead: false }, level), true, `from ${from} m`);
+    assert.equal(gong.fits({ round: 'street', from: 86, way: 1, dead: false }, level), false, 'a place beyond its end is none of it');
+    assert.equal(gong.fits({ round: 'square', from: 0, way: 1, dead: false }, level), false);
+  });
 });
 
 test('the Gong-Beater turns back where something holds it up, and goes its round the other way', () => {
@@ -673,6 +689,7 @@ test('the companions leave the Gong-Beater alone: no gun is aimed at it, none is
   only('gong', () => {
     const s = town({ seed: 4420, guns: true });
     s.start();
+    s.ctx.zombieBrains.gong.due = () => null;       // it is put there by hand
     s.open();
     s.stand(0, -20);
     const z = s.specials.make('gong', 0, -30);

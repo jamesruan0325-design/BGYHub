@@ -6,14 +6,15 @@
 // whose rules send no event yet has zeros and rows that say so, and they fill as the events come.
 //
 // The records the harness collects in the page, over all tries of a run (T.special):
-//   made    [{try, id, made, met, end, how, by, x, z, asked, away, inView, edgeInView}]: the log of the
-//           part with the metres of path to the nearest survivor when it was made and whether a free
-//           line led to it from anybody's eye
+//   made    [{try, id, made, met, end, how, by, x, z, zone, asked, away, inView, edgeInView}]: the log of
+//           the part with the zone it was made in, the metres of path to the nearest survivor then and
+//           whether a free line led to it from anybody's eye
 //   events  [[try, time, 'mole' | 'gong' | 'lamp', payload]]
 //   hurts   [[try, time, who, amount, kind]]: harm to the player ('you') and to companions
 //   downs   [[try, time, who]]
 //   near    [{try, time, type, x, z, away, zone, dark}]: every infected the road made from a hidden place
-//           nearer than director.spawn.band[0] metres of path; dark: that many lamps of the zone were out
+//           nearer than director.spawn.band[0] metres of path, or by an entry nearer than its entryClear;
+//           dark: that many lamps of the zone were out
 //   left    [[try, time]]: when the player was first too far from a Gong-Beater that had rung to be called on
 //   ends    [{try, time, failed}]: how each try ended
 //
@@ -30,6 +31,9 @@ export const SPECIAL_LIMITS = {
   gong: { alarmShare: [15, 60], lostShare: 20 },
   met: { kinds: 2, share: 70 },
 };
+
+/** The zone in which a hold asks for a Lamp-Snuffer of its own (src/campaign/bus.js): row 26 tells of that one apart. */
+const YARD = 'yard';
 
 const round = (v, d = 2) => (typeof v === 'number' ? +v.toFixed(d) : v);
 
@@ -123,6 +127,22 @@ const middle = (values) => {
 const tally = (list) => list.reduce((a, k) => { a[k] = (a[k] || 0) + 1; return a; }, {});
 const counted = (o) => (Object.keys(o).length ? Object.keys(o).sort().map((k) => `${k} ${o[k]}`).join(', ') : 'none');
 
+/** What the bus yard's own Lamp-Snuffer did, a try each; null where none ever came. `lit`: lamps out in the tries in which the box was worked. */
+function yardOf(S) {
+  const tries = [];
+  for (const s of S) {
+    for (const m of s.made.filter((one) => one.id === 'snuffer' && one.zone === YARD && !one.asked)) {
+      const out = s.lamp.out.filter((o) => o.try === m.try && o.zone === YARD);
+      tries.push({ out: out.length, met: m.met !== null, killed: m.how === 'dead', lit: s.lamp.relit.some((r) => r.try === m.try && r.zone === YARD), after: out.length ? out[out.length - 1].at - m.made : null });
+    }
+  }
+  if (!tries.length) return null;
+  return {
+    n: tries.length, met: tries.filter((t) => t.met).length, killed: tries.filter((t) => t.killed).length, lit: tries.filter((t) => t.lit).length,
+    out: tally(tries.map((t) => t.out)), last: middle(tries.filter((t) => t.after !== null).map((t) => t.after)),
+  };
+}
+
 /**
  * The numbers of the rows 22, 24, 26 and 27 over the runs that have the block. `rows`: rows of the
  * band table ({done, bot, specials}). judged: whether a row is held to its limit here (22 and 24 are
@@ -180,6 +200,7 @@ export function specialsAmong(rows) {
     outEach: snuffers.length ? S.reduce((a, s) => a + s.lamp.out.length, 0) / snuffers.length : null,
     relit: S.reduce((a, s) => a + s.lamp.relit.length, 0),
     near: near.length, bright: near.filter((n) => !n.dark).length,
+    yard: yardOf(S),
   };
   lamp.judged = true;
   lamp.ok = near.length ? lamp.bright === 0 : null;
@@ -210,7 +231,8 @@ export function specialsLines(b) {
       `an alarm in ${said(g.runs)} of the runs (${L.gong.alarmShare[0]} to ${L.gong.alarmShare[1]} %)${told(g)}, set off by: ${counted(g.by)}; silent after a median ${s(g.silent, 's')}; ` +
       `what an alarm cost: health of all four, median ${s(g.harm, '', 0).trim()}, falls ${g.downs}, lost tries ${said(g.lost)} (at most ${L.gong.lostShare} %)${mark(g)}`,
     `  26 the Lamp-Snuffer                 met in ${said(l.met)} of the runs, ${l.killed} of ${l.made} killed; strikes ${l.strikes}, lamps out ${l.out} (${l.outEach === null ? 'none made' : `${l.outEach.toFixed(2)} each`}), zones lit again ${l.relit}; ` +
-      `infected made nearer than the band's 14 m: ${l.near}, of them outside a dark zone ${l.bright} (0, always)${mark(l)}`,
+      `infected made nearer than the band's 14 m, or by an entry nearer than 12: ${l.near}, of them outside a dark zone ${l.bright} (0, always)${mark(l)}` +
+      (l.yard ? `; in the bus yard ${l.yard.n} came, ${l.yard.met} seen, ${l.yard.killed} killed, lamps out: ${Object.keys(l.yard.out).sort().map((k) => `${k} in ${l.yard.out[k]}`).join(', ')}, the last a median ${s(l.yard.last, 's')} after it came; lit again in ${l.yard.lit}` : ''),
     `  27 the three in a run               at least ${L.met.kinds} of them met in ${said(met.share)} of the runs that arrived (at least ${L.met.share} %)${mark(met)}; kinds met, all runs: ${counted(met.kinds)}; made in view ${b.inView}${b.inView > 0 ? ' !' : ''}`,
   ];
 }

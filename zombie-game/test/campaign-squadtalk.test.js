@@ -26,7 +26,7 @@ import { createZombies } from '../src/zombies.js';
 import { createPlayer } from '../src/player.js';
 import { mulberry32 } from '../src/mathutil.js';
 import { stringTables, t, setLanguage, getLanguage } from '../src/i18n.js';
-import { LINES, LINE_KEY, RANKS, SPEAKERS, createTalk, speakerOf, giveLine } from '../src/campaign/squadtalk.js';
+import { BUS_LINES, LINES, LINE_KEY, RANKS, SPEAKERS, createTalk, speakerOf, giveLine } from '../src/campaign/squadtalk.js';
 import { blipNotes, blipGain } from '../src/campaign/squadblip.js';
 import { useName, healName } from '../src/campaign/touch.js';
 
@@ -41,7 +41,8 @@ const STEP = 1 / 60;
 const S = CONFIG.campaign.squad;
 const T = CONFIG.campaign.squadHud.talk;
 const RULES = { every: S.lines.every, repeat: S.lines.repeat, keep: T.keep };
-const NAMES = Object.keys(LINES);
+// (The lines at the bus are in test/campaign-busline.test.js.)
+const NAMES = Object.keys(LINES).filter((name) => !BUS_LINES.includes(name));
 const everyone = () => true;
 /** Those of the three who can speak when the ones named cannot. */
 const without = (...out) => (id) => !out.includes(id);
@@ -83,7 +84,7 @@ test('lines: both languages have every line, with the speaker\'s name before it'
   const was = getLanguage();
   try {
     for (const lang of ['zh', 'en']) {
-      const keys = Object.keys(tables[lang]).filter((key) => key.startsWith(LINE_KEY));
+      const keys = Object.keys(tables[lang]).filter((key) => key.startsWith(LINE_KEY) && !key.startsWith(`${LINE_KEY}bus`));
       assert.deepEqual(keys.map((key) => key.slice(LINE_KEY.length)).sort(), [...NAMES].sort(), `${lang}: the table's lines are the code's`);
       setLanguage(lang);
       for (const name of NAMES) {
@@ -690,7 +691,7 @@ test('part: a box handed over is said by what the giver has left: "there\'s more
   const say = (name, e) => { s.events.emit(name, e); s.run(0.1); const out = s.said.slice(-1)[0]; const names = s.lines(); return names.length ? out : null; };
   const rec = (id) => s.campaign.part('squad').records().find((r) => r.id === id);
   // The fact comes when the box has left the pack (src/campaign/squadlife.js): the record holds what is left.
-  assert.deepEqual([rec('shitou').boxes, rec('hui').boxes, rec('zhou').boxes], [S.boxes.shitou, 0, 0]);
+  assert.deepEqual([rec('shitou').boxes, rec('hui').boxes, rec('zhou').boxes], [S.boxes.shitou, CONFIG.campaign.bus.boxes.hui, 0]);
   assert.equal(S.boxes.shitou, 2);
   rec('shitou').boxes = 1;
   assert.deepEqual(say('campaign:squad:give', { by: 'shitou', whom: 'you', health: 70 }), { who: 'shitou', key: 'campaign.squad.line.give', about: null }, 'one of two given');

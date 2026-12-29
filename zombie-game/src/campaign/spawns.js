@@ -304,9 +304,10 @@ export function createEyeSight(level) {
  * @param {{route: object, bySurvivor: object[]}} fields  the path fields (see the top of this file)
  * @param {object} cfg     CONFIG.campaign.director
  * @param {() => number} rng  the run's random stream
- * @param {{sight?: Function, dark?: Function}} [options]  dark(x, z): true where so many lamps are out
+ * @param {{sight?: Function, dark?: Function, darkEntry?: Function}} [options]  dark(x, z): true where so many lamps are out
  *   that a hidden place may be used from cfg.spawn.darkBandMin metres on instead of band[0] (never
- *   one that is seen); left out, it is dark nowhere. sight(ax, az, bx, bz): true when the two places see each
+ *   one that is seen); left out, it is dark nowhere. darkEntry(x, z): the same for an entry an order names
+ *   ('entry': a hold's), from darkBandMin instead of entryClear. sight(ax, az, bx, bz): true when the two places see each
  *   other. Default: the path grid's line of sight or the line at eye height, whichever sees, both
  *   with the doors as they stand. For the grid's test alone, as design 3.4 words it, pass
  *   (ax, az, bx, bz) => fields.bySurvivor[0].hasLineOfSight(ax, az, bx, bz)
@@ -344,6 +345,7 @@ export function createSpawns(level, fields, cfg, rng, options = {}) {
   const grid = () => fields.bySurvivor[0];
   const eye = createEyeSight(level);
   const dark = options.dark || null;
+  const darkEntry = options.darkEntry || null;
   const sees = options.sight || ((ax, az, bx, bz) => grid().hasLineOfSight(ax, az, bx, bz) || eye(ax, az, bx, bz));
 
   function nearest(x, z, survivors) {
@@ -424,11 +426,12 @@ export function createSpawns(level, fields, cfg, rng, options = {}) {
     const e = ends(survivors);
     if (!e) return null;
     const open = [];
+    const clearOf = (entry) => (side === null && darkEntry && darkEntry(entry.x, entry.z) ? Math.min(P.entryClear, P.darkBandMin) : P.entryClear);
     for (const entry of level.spots.entry) {
       const d = nearest(entry.x, entry.z, survivors);
       // Nearer than entryClear a survivor may be at the yard's mouth; farther than what is kept
       // behind the squad, whatever came out would be removed before it arrived.
-      if (!(d >= P.entryClear && d <= cfg.behind.metres)) continue;
+      if (!(d >= clearOf(entry) && d <= cfg.behind.metres)) continue;
       if (seen(entry.x, entry.z, survivors)) continue;
       const left = fields.route.distanceTo(entry.x, entry.z);
       const onSide = side === 'ahead' ? left < e.lead : side === 'behind' ? left > e.rear : true;
@@ -445,7 +448,7 @@ export function createSpawns(level, fields, cfg, rng, options = {}) {
       const x = entry.x + Math.round((rng() * 2 - 1) * P.entryJitter) * size;
       const z = entry.z + Math.round((rng() * 2 - 1) * P.entryJitter) * size;
       if (!nav.isWalkable(x, z) || taken(x, z)) continue;
-      if (!(nearest(x, z, survivors) >= P.entryClear) || seen(x, z, survivors)) continue;
+      if (!(nearest(x, z, survivors) >= clearOf(entry)) || seen(x, z, survivors)) continue;
       return { x, z, entry };
     }
     return taken(entry.x, entry.z) ? null : { x: entry.x, z: entry.z, entry };

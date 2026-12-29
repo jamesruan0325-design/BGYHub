@@ -54,10 +54,12 @@ function newCount() {
 /**
  * @param {object} ctx   the shared context
  * @param {object} host  the frame of the run
- * @param {{mates: object[], grid: () => object, fieldOf: (k: number) => object, put: (m: object) => void, left?: (x: number, z: number) => boolean}} squad
+ * @param {{mates: object[], grid: () => object, fieldOf: (k: number) => object, put: (m: object) => void, left?: (x: number, z: number) => boolean,
+ *   called?: (m: object) => boolean}} squad
  *   the squad's part: its companions' records, the player's path field, the field that leads to
  *   survivor k, "put this one in its place now" (somebody who is back), and "this place is
- *   outside the shelter the player stands in" (nobody goes there for a lift or a box)
+ *   outside the shelter the player stands in" (nobody goes there for a lift or a box); and "this
+ *   one has to run to the bus now" (they set out for nobody)
  */
 export function createSquadLife(ctx, host, squad) {
   const S = CONFIG.campaign.squad;
@@ -84,6 +86,8 @@ export function createSquadLife(ctx, host, squad) {
   const human = () => host.part('survivor');
   const youRec = () => { const h = human(); return h && h.records ? h.records[0] : null; };
   const able = (m) => m.body.alive !== false && !m.body.downed && !m.lost;
+  /** Called to the bus (src/campaign/bus.js): they run there and do nothing else. */
+  const called = (m) => !!squad.called && squad.called(m);
   /** Able, and free to go somewhere: the Mole does not have them by the legs. */
   const goes = (m) => able(m) && m.body.held !== true;
   /** The Mole that has somebody, and whom: {k, who, z, t}, or null (src/campaign/special/mole.js). */
@@ -110,6 +114,13 @@ export function createSquadLife(ctx, host, squad) {
     }
   }
 
+  /** The boxes a companion starts with: the squad's number, or the bus's own in the chapter that ends there. */
+  function boxesAtStart(id) {
+    const toBus = !!host.chapter && host.chapter.level.events.some((e) => e.kind === 'bus');
+    const more = toBus ? CONFIG.campaign.bus.boxes : null;
+    return (more && more[id] !== undefined ? more[id] : S.boxes && S.boxes[id]) || 0;
+  }
+
   /** A try begins: everybody whole, on their feet, with the boxes they start with. */
   function fresh() {
     toYou = null;
@@ -125,7 +136,7 @@ export function createSquadLife(ctx, host, squad) {
       const b = m.body;
       const id = idOf(m);
       const carry = S.carry && S.carry[id] > 0 ? S.carry[id] : R.box.carry;
-      Object.assign(c.rec, rules.makeSurvivor({ id, human: false, carry, boxes: Math.min(carry, (S.boxes && S.boxes[id]) || 0) }));
+      Object.assign(c.rec, rules.makeSurvivor({ id, human: false, carry, boxes: Math.min(carry, boxesAtStart(id)) }));
       c.rec.maxHealth = b.maxHealth;
       c.rec.health = b.health;
       c.act = null; c.errand = null; c.coming = null; c.told = 0; c.said = -1; c.downFor = 0; c.lifter = null; c.mate = null;
@@ -412,12 +423,13 @@ export function createSquadLife(ctx, host, squad) {
 
     // Who lifts the player: the one on their feet with the shortest way, kept while they can.
     const youDown = !!you && you.down && !you.dead && player.alive;
+    // (Not whoever has to run to the bus, src/campaign/bus.js: it asks for nobody the player needs.)
     if (!youDown) toYou = null;
-    else if (!toYou || !goes(toYou)) {
+    else if (!toYou || !goes(toYou) || (called(toYou) && !lifting(toYou))) {
       toYou = null;
       let least = Infinity;
       for (const m of mates) {
-        if (!goes(m)) continue;
+        if (!goes(m) || called(m)) continue;
         const d = wayTo(0, m.body);
         if (d < least) { least = d; toYou = m; }
       }
@@ -439,7 +451,7 @@ export function createSquadLife(ctx, host, squad) {
     for (const d of mates) {
       const c = d.care;
       if (!c.rec.down) { c.lifter = null; continue; }
-      if (c.lifter && (!goes(c.lifter) || c.lifter === toYou || c.lifter.care.mate)) c.lifter = null;
+      if (c.lifter && (!goes(c.lifter) || c.lifter === toYou || c.lifter.care.mate || (called(c.lifter) && !lifting(c.lifter)))) c.lifter = null;
       const behind = nav.distanceTo(d.body.pos.x, d.body.pos.z);
       if (!(behind < S.placeBeyond - LEFT_BEHIND) || left(d.body.pos.x, d.body.pos.z)) { c.lifter = null; continue; }
       if (!c.lifter || !may(c.lifter)) {
@@ -447,7 +459,7 @@ export function createSquadLife(ctx, host, squad) {
         let free = null;
         let least = Infinity;
         for (const m of mates) {
-          if (m === d || m === toYou || m.care.mate || !goes(m) || !may(m)) continue;
+          if (m === d || m === toYou || m.care.mate || !goes(m) || !may(m) || called(m)) continue;
           const metres = wayTo(k, m.body);
           if (metres < least) { least = metres; free = m; }
         }
@@ -461,7 +473,7 @@ export function createSquadLife(ctx, host, squad) {
     giver = null;
     let near = Infinity;
     for (const m of mates) {
-      if (!goes(m) || m.care.rec.boxes <= 0) continue;
+      if (!goes(m) || m.care.rec.boxes <= 0 || called(m)) continue;
       const d = idOf(m) === S.medic ? -1 : Math.hypot(m.body.pos.x - player.pos.x, m.body.pos.z - player.pos.z);
       if (d < near) { near = d; giver = m; }
     }
@@ -854,9 +866,14 @@ export function createSquadLife(ctx, host, squad) {
   function back(at) {
     if (!on()) return 0;
     let n = 0;
+    // In a room on the way whose shutter has just come down (the waiting hall before the bus
+    // yard) whoever was left on the ground outside it is as lost as the dead, and is back with
+    // them: nobody can go out for them any more, and the squad goes on from here.
+    const cp = host.chapter ? host.chapter.level.checkpoints.find((c) => c.id === at) : null;
+    const shut = !!cp && !!cp.shut;
     for (const m of mates) {
       const r = m.care.rec;
-      if (!r.dead) continue;
+      if (!r.dead && !(shut && r.down && left(m.body.pos.x, m.body.pos.z))) continue;
       const b = m.body;
       r.dead = false;
       r.down = false;
@@ -938,6 +955,10 @@ export function createSquadLife(ctx, host, squad) {
   }
 
   return {
+    /** Does this one lift somebody now? (By their record; `lifting` below asks by the place in the squad's list.) */
+    atLift: lifting,
+    /** A companion leaves the yard for the bus: what it was about is given up, and nobody is on their way to it. */
+    rest(m) { quit(m, true); m.care.errand = null; m.care.kneel = false; m.care.facing = false; m.care.lifter = null; m.care.mate = null; },
     enlist, fresh, records, begin, facts, act, held, gives, thingFor, given, back, store, restore, row, tally,
     lifting: handOn, healing,
     /** The companion who goes to kick the Mole off whom it has, by id, or null. */

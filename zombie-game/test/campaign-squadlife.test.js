@@ -6,9 +6,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { CONFIG } from '../src/config.js';
 import { explosionFalloff } from '../src/mathutil.js';
-import { stage, withSquad, alone, noLead, STEP, NORTH, SOUTH } from '../tools/lib/squad-stage.js';
+import { stage, withSquad, alone, noLead, endsInTheHall, STEP, NORTH, SOUTH } from '../tools/lib/squad-stage.js';
 import { careAmong, LIMITS } from '../tools/campaign-band.mjs';
 
+const { plateOf } = await import('../src/hud.js');
 const { RULES, decide, unable, held, dodge, free, liftYou, liftMate, give, healSelf, fight, fetch, keepSlot } = await import('../src/campaign/squadmind.js');
 const { stepRing, createRing, USE_ORDER } = await import('../src/campaign/use.js');
 const { HABITS } = await import('../src/campaign/bot.js');
@@ -666,10 +667,11 @@ test('the shortest time a pose was kept, as the band reads it: a fall right afte
 
 // ---- medicine -----------------------------------------------------------------------------------------
 
-test('medicine: under 40 health the player is brought a box by shitou, who starts with two and the others with none: 3 s beside them, 60 health; not at 40, not with an awake infected within 8 m, and by another only when shitou has none', () => noLead(() => blanks(() => {
+test('medicine: under 40 health the player is brought a box by shitou, who starts with two (hui with one, zhou with none): 3 s beside them, 60 health; not at 40, not with an awake infected within 8 m, and by another only when shitou has none', () => noLead(() => blanks(() => {
   assert.deepEqual([S.medic, S.boxes, S.carry.shitou, R.box.heal, R.box.time], ['shitou', { zhou: 0, hui: 0, shitou: 2 }, 2, 60, 3]);
   const s = street();
-  assert.deepEqual(['zhou', 'hui', 'shitou'].map((id) => s.snap(id).boxes), [0, 0, 2]);
+  assert.deepEqual(['zhou', 'hui', 'shitou'].map((id) => s.snap(id).boxes), [0, 1, 2]);
+  s.rec('hui').boxes = 0;               // hers comes last
   s.player.damage(60, s.player.pos, 'acid');
   s.run(5);
   assert.equal(s.player.health, 40);
@@ -699,6 +701,27 @@ test('medicine: under 40 health the player is brought a box by shitou, who start
   s.until(() => s.facts('campaign:squad:give').length > 2, 10);
   assert.deepEqual(s.facts('campaign:squad:give').map((w) => w.e.by), ['shitou', 'shitou', 'hui']);
   assert.deepEqual(s.squad().tally().map((t) => t.care.boxesGiven), [0, 1, 2]);
+})));
+
+test('medicine: in the chapter that ends at the bus hui starts with one box, her plate shows it and she uses it on herself; in the form that ends in the waiting hall nobody has more than before', () => noLead(() => blanks(() => {
+  assert.deepEqual([CONFIG.campaign.bus.boxes, S.boxes], [{ hui: 1 }, { zhou: 0, hui: 0, shitou: 2 }]);
+  const IDS = ['zhou', 'hui', 'shitou'];
+  const shown = (s) => IDS.map((id) => plateOf(s.snap(id), 100, CONFIG.campaign.squadHud.hurt).box);
+  endsInTheHall(() => {
+    const s = street();
+    assert.deepEqual([IDS.map((id) => s.snap(id).boxes), shown(s)], [[0, 0, 2], [false, false, true]]);
+  });
+  const s = street();
+  assert.deepEqual([IDS.map((id) => s.snap(id).boxes), shown(s)], [[0, 1, 2], [false, true, true]]);
+  const hui = s.mate('hui');
+  hui.damage(75 / R.teammateDamageMul, hui.pos, 'acid');
+  s.until(() => s.facts('campaign:squad:heal').length > 0, 6);
+  assert.deepEqual(s.facts('campaign:squad:heal').map((w) => [w.e.who, Math.round(w.e.health)]), [['hui', 85]]);
+  assert.deepEqual([IDS.map((id) => s.snap(id).boxes), shown(s)], [[0, 0, 2], [false, false, true]], 'and it is gone');
+  // The chapter begun anew: she has one again.
+  s.campaign.fail();
+  s.start();
+  assert.equal(s.snap('hui').boxes, 1);
 })));
 
 test('medicine: with a box in everybody\'s hands it is still shitou who brings the player theirs, though another carrier stands nearer', () => noLead(() => blanks(() => {
@@ -746,6 +769,7 @@ test('the player and a companion down in the same step: the one nearest the play
 test('medicine: a companion under 30 health uses its own box on itself in 3 s; a box that lies within 6 m of its place is fetched by one who carries none, while the player is at 60 health or more', () => noLead(() => {
   const s = street();
   const [zhou, hui, shitou] = s.mates();
+  s.rec('hui').boxes = 0;
   shitou.damage(70.5 / R.teammateDamageMul, shitou.pos, 'acid');
   assert.ok(near(shitou.health, 29.5), 'under 30');
   const t0 = s.campaign.snapshot().time;
@@ -915,6 +939,7 @@ test('medicine: the player\'s box goes to a companion under 60 health within 1.6
   assert.deepEqual([R.box.friendBelow, R.box.friendCone, R.useRange], [60, 30, 1.6]);
   const s = street();
   const hui = s.mate('hui');
+  s.rec('hui').boxes = 0;               // (at 25 health she would use her own)
   const buttons = [];
   s.ctx.input.holdButtons = (b) => { buttons.push(b); };
   const stand = (dx, dz, yaw) => { s.put(hui.pos.x + dx, hui.pos.z + dz, yaw); for (const b of s.mates()) b.vel.set(0, 0, 0); s.step(); };
@@ -1180,7 +1205,7 @@ test('dead: a companion whose bar ran out lies where they fell until the player 
   s.start();
   s.step();
   assert.deepEqual(s.mates().map((b) => [b.alive, b.downed, b.health]), [[true, false, 100], [true, false, 100], [true, false, 100]]);
-  assert.deepEqual(['zhou', 'hui', 'shitou'].map((id) => [s.snap(id).boxes, s.snap(id).downs, s.snap(id).dead]), [[0, 0, false], [0, 0, false], [2, 0, false]]);
+  assert.deepEqual(['zhou', 'hui', 'shitou'].map((id) => [s.snap(id).boxes, s.snap(id).downs, s.snap(id).dead]), [[0, 0, false], [1, 0, false], [2, 0, false]]);
   assert.deepEqual(s.squad().tally().map((x) => x.care.downs), [0, 0, 0]);
 })));
 
@@ -1200,7 +1225,7 @@ function forecourt(options = {}) {
   return { ...s, door, hall, inside, toChain };
 }
 
-test('doors: the last shutter does not wait for a companion who is down outside: nobody goes out for them, the chain is worked, their lamp stays dark and the result names who arrived', () => noLead(() => {
+test('doors: the last shutter does not wait for a companion who is down outside: nobody goes out for them, the chain is worked, their lamp stays dark and the result names who arrived', () => noLead(() => endsInTheHall(() => {
   const s = forecourt();
   const hui = s.mate('hui');
   hui.pos.set(3, 0, s.hall.maxZ + 9);
@@ -1218,9 +1243,9 @@ test('doors: the last shutter does not wait for a companion who is down outside:
   assert.equal(s.facts('campaign:squad:lift', (e) => e.whom === 'hui').length, 0, 'nobody went out to lift her');
   assert.ok(s.campaign.snapshot().time - t0 < 8);
   assert.equal(s.facts('campaign:squad:placed', (e) => e.why === 'door').length, 0);
-}));
+})));
 
-test('doors: a companion on their feet who does not come in is waited for 6 s and no longer: then they are put beside the player, and the shutter comes down behind four', () => noLead(() => {
+test('doors: a companion on their feet who does not come in is waited for 6 s and no longer: then they are put beside the player, and the shutter comes down behind four', () => noLead(() => endsInTheHall(() => {
   assert.equal(S.doorWait, 6);
   const s = forecourt();
   const zhou = s.mate('zhou');
@@ -1246,7 +1271,7 @@ test('doors: a companion on their feet who does not come in is waited for 6 s an
   s.until(() => s.campaign.snapshot().state !== 'playing', 8);
   assert.deepEqual([s.ended.length, s.ended[0].done, s.ended[0].arrived], [1, true, ['you', 'zhou', 'hui', 'shitou']]);
   assert.equal(JSON.parse(globalThis.window.localStorage.getItem('zombie-night:campaign')).chapters.c1.lamps, 4);
-}));
+})));
 
 test('doors: the gate\'s hold does not wait for a companion who is down on the near side, and waits 6 s at most for one on their feet there', () => noLead(() => noLifts(() => {
   const s = street({ guns: true });

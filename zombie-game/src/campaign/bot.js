@@ -16,7 +16,9 @@
 //              on its first button (owner's decision D-22), for as long as debug.bot is on
 //
 // All work what the way is shut by: the chains of the shutters (standing still beside them), the
-// gate's control box (the use control, held), the hold at the gate, the last shutter. One that is
+// gate's control box (the use control, held), the hold at the gate, the last shutter, and in a
+// chapter that goes on to the bus yard the room's other shutter and the door of the bus, by which
+// they then hold until it opens (src/campaign/bot/bus.js). One that is
 // down does what a person on the ground can: it crawls, shoots with the pistol and uses its box;
 // it does not make for a chain or the control box (owner's decision B-24). Beside companions
 // who can lift, it lies still for them instead and keeps its box; and the shooter and the phone
@@ -65,6 +67,7 @@ import { createCareful } from './bot/careful.js';
 import { createTake } from './bot/take.js';
 import { createChain } from './bot/chain.js';
 import { createGate } from './bot/gate.js';
+import { createBoard, createBusHabit } from './bot/bus.js';
 import { createWalk } from './bot/walk.js';
 import { createLie, createLift } from './bot/mates.js';
 import { createMole } from './bot/mole.js';
@@ -82,6 +85,8 @@ export const HABITS = [
   // The ground cracks under its feet, or the Mole has it or a companion by the legs: before any fight.
   { make: createMole, bots: ['shooter', 'thumbs'] },
   { make: createSpeaker, bots: ['shooter', 'thumbs'] },
+  // The bus stands open (src/campaign/bot/bus.js): it gets in, and does not stay for one more infected.
+  { make: createBoard, bots: ['shooter', 'thumbs'] },
   // Out of the Gong-Beater's light, and behind it when it has gone by (nothing awake at arm's length).
   { make: createGong, bots: ['shooter', 'thumbs'] },
   { make: createFight, bots: ['shooter', 'thumbs'] },
@@ -97,6 +102,7 @@ export const HABITS = [
   { make: createTake, bots: ['shooter', 'thumbs'] },
   { make: createChain, bots: ['shooter', 'idle', 'thumbs'] },
   { make: createGate, bots: ['shooter', 'idle', 'thumbs'] },
+  { make: createBusHabit, bots: ['shooter', 'idle', 'thumbs'] },
   { make: createWalk, bots: ['shooter', 'idle', 'thumbs'] },
 ];
 export const BOT_KINDS = ['shooter', 'idle', 'thumbs'];
@@ -279,6 +285,16 @@ export function createBot(ctx, chapter, kind = () => 'shooter') {
      */
     goTo(x, z, dt, sprint = false) {
       const pos = ctx.player.pos;
+      const to = me.wayTo(x, z);
+      if (to.x !== 0 || to.z !== 0) {
+        me.turn(Math.atan2(-to.x, -to.z), 0, dt);
+        me.walk(to.x, to.z, sprint);
+      }
+      return Math.hypot(x - pos.x, z - pos.z);
+    },
+
+    /** The direction of the next step on the way to such a place, (0, 0) when there is none. Reused by the next call. */
+    wayTo(x, z) {
       // A grid of its own, with the doors as they stand at the first errand of a run. Every
       // errand lies on the bot's side of whatever is shut then.
       if (!errands || errandsOf !== me.chapter.level) {
@@ -286,12 +302,8 @@ export function createBot(ctx, chapter, kind = () => 'shooter') {
         errandsOf = me.chapter.level;
       }
       errands.updateTarget(x, z);
-      errands.sampleDir(pos.x, pos.z, way);
-      if (way.x !== 0 || way.z !== 0) {
-        me.turn(Math.atan2(-way.x, -way.z), 0, dt);
-        me.walk(way.x, way.z, sprint);
-      }
-      return Math.hypot(x - pos.x, z - pos.z);
+      errands.sampleDir(ctx.player.pos.x, ctx.player.pos.z, way);
+      return way;
     },
 
     /**

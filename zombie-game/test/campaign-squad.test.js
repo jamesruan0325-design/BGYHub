@@ -17,7 +17,7 @@ import * as THREE from 'three';
 import { CONFIG } from '../src/config.js';
 
 // The stage is tools/lib/squad-stage.js: it also puts the canvas in place that the arena's kit paints on.
-import { stage, withSquad, alone, noLead, leading, STEP, NORTH, SOUTH } from '../tools/lib/squad-stage.js';
+import { stage, withSquad, alone, noLead, endsInTheHall, leading, STEP, NORTH, SOUTH } from '../tools/lib/squad-stage.js';
 
 const { COMPANIONS, slotOffset, slotPlace, laneAt, figurePose, speedOver, newTrail, createSquad } = await import('../src/campaign/squad.js');
 const { createBody, standInContext } = await import('../src/campaign/squadbody.js');
@@ -96,14 +96,14 @@ test('squad: a run has four survivors, the player first, then zhou at the rear, 
   s.run(0.1);
   const snap = s.campaign.snapshot().squad;
   assert.deepEqual(snap.map((m) => m.id), ['you', 'zhou', 'hui', 'shitou']);
-  assert.deepEqual(Object.keys(snap[1]), ['id', 'x', 'z', 'yaw', 'health', 'down', 'held', 'dead', 'downs', 'bar', 'barMax', 'boxes', 'coming', 'slot', 'doing', 'hunters', 'hunted', 'gun', 'mag', 'reloading', 'target']);
+  assert.deepEqual(Object.keys(snap[1]), ['id', 'x', 'z', 'yaw', 'health', 'down', 'held', 'dead', 'aboard', 'downs', 'bar', 'barMax', 'boxes', 'coming', 'slot', 'doing', 'hunters', 'hunted', 'gun', 'mag', 'reloading', 'target']);
   assert.deepEqual(Object.keys(snap[0]), Object.keys(snap[1]));
   assert.deepEqual(snap.map((m) => [m.slot, m.doing]), [[null, 'free'], ['rear', 'slot'], ['left', 'slot'], ['right', 'slot']]);
   const tally = s.squad().tally();
   assert.deepEqual(tally.map((t) => t.id), ['zhou', 'hui', 'shitou']);
   assert.deepEqual(Object.keys(tally[0]), ['id', 'seconds', 'placed', 'why', 'farthest', 'shortened', 'lane', 'walled', 'close', 'crowd', 'nearest', 'off', 'poses', 'briefest', 'brought', 'shots', 'hits', 'kills', 'damage', 'cone', 'mate', 'held', 'spared', 'bursts', 'reloads', 'care']);
   assert.deepEqual(tally.map((t) => [t.poses, t.briefest]), [[0, null], [0, null], [0, null]], 'nobody has changed a pose yet');
-  assert.deepEqual([Object.keys(tally[0].seconds), Object.keys(tally[0].why)], [['slot', 'sprint', 'placed', 'fight', 'lift', 'give', 'heal', 'fetch', 'free', 'held', 'down', 'dead'], ['far', 'lost']]);
+  assert.deepEqual([Object.keys(tally[0].seconds), Object.keys(tally[0].why)], [['slot', 'sprint', 'placed', 'fight', 'lift', 'give', 'heal', 'fetch', 'free', 'held', 'down', 'dead', 'aboard'], ['far', 'lost']]);
   assert.ok(Math.abs(tally[0].seconds.slot - 0.1) < 1e-9 && tally[0].seconds.sprint === 0 && tally[0].seconds.placed === 0);
   // The director and the gate use the squad's numbers; with the companions unarmed (a tool's
   // switch) they keep those of a survivor alone, for the run that begins so.
@@ -649,7 +649,7 @@ test('squad: a companion does not walk through the line of fire to its slot: it 
   assert.deepEqual([b.seen(), b.s.squad().tally()[1].lane], [[false, 0], 0]);
 }));
 
-test('squad: the last shutter is not kept open by the line of fire: with the player at the chain aiming across the doorway, whoever is outside comes in', () => noLead(() => {
+test('squad: the last shutter is not kept open by the line of fire: with the player at the chain aiming across the doorway, whoever is outside comes in', () => noLead(() => endsInTheHall(() => {
   const s = stage({ horde: false });
   s.start();
   s.open();
@@ -673,7 +673,7 @@ test('squad: the last shutter is not kept open by the line of fire: with the pla
   assert.ok(took < 2.5, `everybody was inside after ${took.toFixed(2)} s, the aim never turning`);
   for (let i = 0; i < 600 && s.campaign.snapshot().state === 'playing'; i++) { s.player.yaw = WEST; s.step(); }
   assert.equal(s.campaign.snapshot().state, 'done', 'and the shutter came down');
-}));
+})));
 
 test('squad: the one who leads does not lead from inside the line of fire: ahead of a player who aims up the road it walks beside the lane', () => leading(() => {
   const s = onTheStreet();
@@ -1088,7 +1088,7 @@ test('squad: with no way to the player for 4 s it is placed, and not before', ()
 
 // ---- the doors' rules with four ------------------------------------------------------------------------------
 
-test('squad: the last shutter comes down behind everybody: in the hall the companions come wholly inside, and four lamps are lit', () => noLead(() => {
+test('squad: the last shutter comes down behind everybody: in the hall the companions come wholly inside, and four lamps are lit', () => noLead(() => endsInTheHall(() => {
   const s = stage({ horde: false });
   s.start();
   s.open();
@@ -1121,7 +1121,7 @@ test('squad: the last shutter comes down behind everybody: in the hall the compa
   for (const b of s.mates()) assert.ok(Math.hypot(b.pos.x - door.chain.stand.x, b.pos.z - door.chain.stand.z) > S.clear - 0.3, `${b.id} leaves the chain's place free`);
   assert.equal(JSON.parse(globalThis.window.localStorage.getItem('zombie-night:campaign')).chapters.c1.lamps, 4);
   assert.deepEqual(s.mates().map(inside), [true, true, true]);
-}));
+})));
 
 test('squad: the gate\'s hold ends, and the place beyond it is kept, when the last of the four is through', () => noLead(() => {
   const s = stage({ horde: false, guns: true });

@@ -311,8 +311,8 @@ test('the same on the road: a lamp goes out, the Gong-Beater comes in view, a Mo
   assert.ok(['mole', 'gong', 'lamps'].every((id) => kept.includes(id)));
 }));
 
-test('the lines of the three stand together, before the seven and after what has happened to one of the squad; and each names its kind as the rest of the game does', () => {
-  assert.deepEqual(COACH_LINES.slice(3, 6), ['mole', 'gong', 'lamps']);
+test('the lines of the three stand together, before the eight and after what is asked of one of the squad; and each names its kind as the rest of the game does', () => {
+  assert.deepEqual(COACH_LINES.slice(4, 7), ['mole', 'gong', 'lamps']);
   const tables = stringTables();
   const names = { mole: ['地鼠', 'Mole'], gong: ['敲锣人', 'Gong-Beater'], lamps: ['灭灯人', 'Lamp-Snuffer'] };
   for (const [id, [zh, en]] of Object.entries(names)) {

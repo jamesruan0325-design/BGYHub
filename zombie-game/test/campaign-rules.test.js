@@ -44,6 +44,16 @@ function alone(scene) {
   S.size = 1;
   try { return scene(); } finally { S.size = size; }
 }
+/**
+ * The chapter in its form that ends in the waiting hall (CONFIG.campaign.yard 0): what the previews played.
+ * The form the game ships goes on to the bus: test/campaign-yard.test.js, test/campaign-bus.test.js.
+ */
+function endsInTheHall(scene) {
+  const C = CONFIG.campaign;
+  const was = C.yard;
+  C.yard = 0;
+  try { return scene(); } finally { C.yard = was; }
+}
 const W = CONFIG.weapons;
 const KEY = 'zombie-night:campaign';
 const BEST = '{"score":4936,"wave":7}';
@@ -626,7 +636,7 @@ test('checkpoint: the market\'s north door is written when the player has passed
   assert.ok(Math.abs(cp.time - s.campaign.snapshot().clock) < 1e-9);
   assert.ok(cp.time > 0 && cp.time < s.campaign.snapshot().time - 30, `clock ${cp.time}, entered ${s.campaign.snapshot().time} s ago`);
   assert.equal(s.of('campaign:checkpoint')[1].time, cp.time);
-  assert.deepEqual(cp.doors, { shutterA: 1, gate: 0, shutterB: 1 }, 'the first shutter up, the gate shut, the last shutter open');
+  assert.deepEqual(cp.doors, { shutterA: 1, gate: 0, shutterB: 1, shutterC: 0 }, 'the first shutter up, the gate shut, the hall open, the way to the yard shut');
   // What it holds is what the run holds now.
   assert.deepEqual(cp.weapons, JSON.parse(JSON.stringify(s.weapons.snapshot())));
   assert.ok(cp.weapons.guns.length === 2 && cp.weapons.grenades === CONFIG.grenade.start - 1, 'a found gun, a grenade thrown');
@@ -766,14 +776,14 @@ test('checkpoint: failing after the market counts a retry; the retry begins at t
   assert.ok(Math.abs(result.time - (cp.time + 2)) < 0.05, `the time of the line of play that arrived: ${result.time}`);
   const save = stored(storage);
   assert.equal(save.checkpoint, null);
-  assert.deepEqual(save.chapters, { c1: { done: true, lamps: 1, time: result.time, best: result.time } });
+  assert.deepEqual(save.chapters, { c1: { done: true, lamps: 1, time: result.time, best: result.time, end: 'bus' } });
   assert.equal(s.campaign.stored(), null);
-  assert.deepEqual(s.campaign.record('c1'), { done: true, best: result.time });
+  assert.deepEqual(s.campaign.record('c1'), { done: true, best: result.time, lamps: 1 });
   // A start with resume and nothing stored begins at the beginning.
   s.start({ resume: true });
   assert.deepEqual([s.player.pos.x, s.player.pos.z, s.campaign.snapshot().time], [0, 13, 0]);
   assert.equal(stored(storage).checkpoint.id, 'start');
-  assert.deepEqual(stored(storage).chapters, { c1: { done: true, lamps: 1, time: result.time, best: result.time } }, 'what was finished stays finished');
+  assert.deepEqual(stored(storage).chapters, { c1: { done: true, lamps: 1, time: result.time, best: result.time, end: 'bus' } }, 'what was finished stays finished');
   assert.deepEqual(stored(storage).checkpoint.tally, { downs: 0, retries: 0, downsAll: 0 }, 'a chapter begun anew counts from nothing');
   assert.deepEqual([...storage.touched].sort(), [KEY]);
   assert.equal(storage.data.get('zombie-night:best'), BEST);
@@ -1140,7 +1150,7 @@ test('checkpoint: north of the gate is written when the player has passed the ga
   assert.equal(cp.id, 'beyond');
   assert.deepEqual(s.of('campaign:checkpoint').map((e) => [e.id, e.how]), [['start', 'start'], ['market', 'passed'], ['beyond', 'passed']]);
   assert.deepEqual([s.of('campaign:checkpoint')[2].zh, s.of('campaign:checkpoint')[2].en, s.of('campaign:checkpoint')[2].stored], [PLACE.beyond, 'North of the gate', true]);
-  assert.deepEqual(cp.doors, { shutterA: 1, gate: 2, shutterB: 1 }, 'the leaves as far as they stood');
+  assert.deepEqual(cp.doors, { shutterA: 1, gate: 2, shutterB: 1, shutterC: 0 }, 'the leaves as far as they stood');
   assert.ok(Math.abs(cp.time - s.campaign.snapshot().clock) < 1e-9);
   assert.deepEqual(cp.weapons, JSON.parse(JSON.stringify(s.weapons.snapshot())));
   assert.deepEqual(cp.survivors, [{ id: 'human', health: s.player.health, downs: 0, boxes: 1, dead: false }]);
@@ -1192,7 +1202,7 @@ test('checkpoint: a run that starts north of the gate has what was carried there
   assert.deepEqual(t.part('items').lying.map((x) => x.id).sort(), lyingThen);
   assert.deepEqual(t.part('items').taken.slice().sort((a, b) => a - b), cp.taken);
   // The doors: the shutters as stored, the gate open all the way (the motor ran on to its end).
-  assert.deepEqual(t.campaign.snapshot().doors.steps, { shutterA: 1, gate: GATE.steps, shutterB: 1 });
+  assert.deepEqual(t.campaign.snapshot().doors.steps, { shutterA: 1, gate: GATE.steps, shutterB: 1, shutterC: 0 });
   assert.equal(t.campaign.chapter.level.doors.gate.step, GATE.steps);
   // The gate's event is over before the first step: no hold, the loudspeaker plays nothing.
   const gate = t.campaign.snapshot().gate;
@@ -1227,7 +1237,7 @@ test('checkpoint: a run that starts north of the gate has what was carried there
   t.start({ resume: true });
   assert.deepEqual([t.player.pos.x, t.player.pos.z, t.player.health, t.player.downed], [beyond.spawn[0].x, beyond.spawn[0].z, 60, false]);
   assert.deepEqual([t.campaign.snapshot().gate.state, t.campaign.snapshot().doors.steps.gate, t.part('checkpoint').retries], ['over', GATE.steps, 1]);
-  assert.equal(level.checkpoints.length, 3);
+  assert.deepEqual(level.checkpoints.map((cp) => cp.id), ['start', 'market', 'beyond', 'hall']);
 }));
 
 test('checkpoint: north of the gate is written after the hold too, and never by a body that did not come through the gate; a start at the market finds the gate as a fresh run does', () => alone(() => {
@@ -1865,9 +1875,9 @@ test('result: the times down of every try are kept across retries and carried by
   const result = t.ended[0];
   assert.deepEqual([result.done, result.downs, result.downsAll, result.retries, 'next' in result], [true, 1, 4, 3, false]);
   assert.equal(stored(storage).checkpoint, null);
-  assert.deepEqual(stored(storage).chapters.c1, { done: true, lamps: 1, time: result.time, best: result.time });
+  assert.deepEqual(stored(storage).chapters.c1, { done: true, lamps: 1, time: result.time, best: result.time, end: 'bus' });
   const fresh = stage({ storage });
-  assert.deepEqual(fresh.campaign.record('c1'), { done: true, best: result.time });
+  assert.deepEqual(fresh.campaign.record('c1'), { done: true, best: result.time, lamps: 1 });
   assert.equal(fresh.campaign.chapter, null, 'no chapter was built to say so');
   assert.equal(fresh.campaign.record('c7'), null);
   // Begun anew: the count starts from nothing; finished faster, the best time is the least.
@@ -1878,14 +1888,14 @@ test('result: the times down of every try are kept across retries and carried by
   fresh.campaign.finish();
   assert.deepEqual([fresh.ended[0].downs, fresh.ended[0].downsAll, fresh.ended[0].retries], [0, 0, 0]);
   assert.ok(fresh.ended[0].time < result.time);
-  assert.deepEqual(fresh.campaign.record('c1'), { done: true, best: fresh.ended[0].time });
+  assert.deepEqual(fresh.campaign.record('c1'), { done: true, best: fresh.ended[0].time, lamps: 1 });
   // A slower run after it does not replace the best.
   const slow = playedToMarket(storage).s;
   slow.put(0, -10);
   slow.run(5);
   slow.campaign.finish();
   assert.ok(slow.ended[0].time > fresh.ended[0].time);
-  assert.deepEqual(slow.campaign.record('c1'), { done: true, best: fresh.ended[0].time });
+  assert.deepEqual(slow.campaign.record('c1'), { done: true, best: fresh.ended[0].time, lamps: 1 });
 }));
 
 // ---- a save of the preview ---------------------------------------------------------------------------------
@@ -1899,6 +1909,16 @@ const PREVIEW = {
   market: "{\"v\":1,\"chapters\":{},\"checkpoint\":{\"chapter\":\"c1\",\"id\":\"market\",\"time\":98.4999999999957,\"draws\":{\"guns\":[\"smg\",\"rifle\",\"sniper\"],\"standers\":[\"walker\",\"walker\",null,\"walker\",null,\"walker\",\"walker\",null,\"walker\",null,\"walker\",\"walker\",\"walker\",\"runner\",null,\"walker\",null,\"walker\",\"runner\",\"runner\",\"walker\",null,\"walker\",\"walker\",\"walker\",null,\"walker\",null,null,\"walker\",\"walker\",null,null,null,\"runner\",null,null,\"walker\",null,null,\"walker\",\"walker\",\"walker\",null,null,null,\"walker\"],\"items\":[\"box\",\"ammo\",null,null,\"box\",null,null,null,null,null,null,null,\"box\",\"ammo\"]},\"survivors\":[{\"id\":\"human\",\"health\":27,\"downs\":1,\"boxes\":1,\"dead\":false}],\"weapons\":{\"current\":\"smg\",\"grenades\":1,\"guns\":[{\"id\":\"pistol\",\"mag\":12,\"reserve\":null},{\"id\":\"smg\",\"mag\":15,\"reserve\":140}]},\"taken\":[0,4],\"doors\":{\"shutterA\":1,\"gate\":0,\"shutterB\":1},\"tally\":{\"downs\":1,\"retries\":1}},\"taught\":[\"box\",\"cap\",\"sleeper\"]}",
   start: "{\"v\":1,\"chapters\":{\"c1\":{\"done\":true,\"lamps\":1,\"time\":149.98333333334483}},\"checkpoint\":{\"chapter\":\"c1\",\"id\":\"start\",\"time\":0,\"draws\":{\"guns\":[\"shotgun\",\"rifle\",\"sniper\"],\"standers\":[\"walker\",null,\"walker\",\"walker\",\"walker\",null,null,null,\"walker\",\"runner\",null,null,null,\"walker\",\"walker\",\"walker\",null,\"walker\",\"walker\",null,\"walker\",null,\"walker\",\"walker\",\"walker\",\"walker\",null,\"walker\",\"runner\",\"walker\",null,null,null,\"walker\",\"walker\",\"walker\",\"runner\",\"walker\",\"walker\",\"walker\",\"runner\",\"runner\",\"walker\",\"walker\",\"walker\",\"walker\",\"walker\"],\"items\":[\"box\",\"ammo\",null,\"grenade\",\"box\",\"grenade\",null,null,null,null,null,null,\"box\",\"ammo\"]},\"survivors\":[{\"id\":\"human\",\"health\":100,\"downs\":0,\"boxes\":0,\"dead\":false}],\"weapons\":{\"current\":\"pistol\",\"grenades\":2,\"guns\":[{\"id\":\"pistol\",\"mag\":12,\"reserve\":null}]},\"taken\":[],\"doors\":{\"shutterA\":0,\"gate\":0,\"shutterB\":1},\"tally\":{\"downs\":0,\"retries\":0}},\"taught\":[\"box\",\"sleeper\"]}",
 };
+
+/**
+ * The draws of a save from before the bus yard was there, as this build holds them: every one as it was stored, and
+ * nothing at the yard's own places, which come after the others in every list.
+ */
+function grown(draws, s) {
+  const { item, weapon, dormant } = s.campaign.chapter.level.spots;
+  const to = (list, n) => list.concat(Array(n - list.length).fill(null));
+  return { guns: to(draws.guns, weapon.length), standers: to(draws.standers, dormant.length), items: to(draws.items, item.length) };
+}
 
 test('a save of the preview loads: the title is offered Continue at the market, the run starts there with 60 health and what was carried, and the next write keeps the version', () => {
   const was = JSON.parse(PREVIEW.market);
@@ -1921,8 +1941,8 @@ test('a save of the preview loads: the title is offered Continue at the market, 
   assert.deepEqual(gunsOf(s), { current: 'smg', grenades: 1, guns: [{ id: 'pistol', mag: 12, reserve: null }, { id: 'smg', mag: 35, reserve: 140 }] }, 'the guns loaded, the reserve and the grenade as stored');
   assert.deepEqual([s.part('survivor').boxes, s.campaign.snapshot().survivor.downs, s.campaign.snapshot().survivor.nextBar], [1, 1, 25]);
   assert.deepEqual([s.campaign.snapshot().clock, s.part('checkpoint').retries, s.campaign.snapshot().checkpoint.downsAll], [was.checkpoint.time, 1, 1]);
-  assert.deepEqual(JSON.parse(JSON.stringify(s.part('road').draws)), was.checkpoint.draws, 'the same draws');
-  assert.deepEqual(s.campaign.snapshot().doors.steps, was.checkpoint.doors);
+  assert.deepEqual(JSON.parse(JSON.stringify(s.part('road').draws)), grown(was.checkpoint.draws, s), 'the same draws');
+  assert.deepEqual(s.campaign.snapshot().doors.steps, { ...was.checkpoint.doors, shutterC: 0 }, 'and a door it did not know as a run begins with it');
   assert.equal(s.campaign.snapshot().gate.state, 'idle');
   assert.deepEqual(s.of('campaign:checkpoint').map((e) => [e.id, e.how]), [['market', 'resume']]);
   assert.equal(storage.data.get(KEY), PREVIEW.market, 'resuming writes nothing');
@@ -1939,7 +1959,7 @@ test('a save of the preview loads: the title is offered Continue at the market, 
   assert.equal(storage.data.get('zombie-night:best'), BEST);
 });
 
-test('a save of the preview loads: one at the chapter\'s start, with the chapter finished before, starts there with full health and keeps what was finished, the best time read from the time it kept', () => alone(() => {
+test('a save of the preview loads: one at the chapter\'s start, with the chapter finished before, starts there with full health; the chapter it finished ended in the hall, so it is not finished now that it goes on to the bus, and the first arrival there is the best', () => alone(() => {
   const was = JSON.parse(PREVIEW.start);
   assert.deepEqual([was.v, was.checkpoint.id, was.checkpoint.tally, Object.keys(was.chapters.c1)], [1, 'start', { downs: 0, retries: 0 }, ['done', 'lamps', 'time']]);
   const storage = storageStandIn({ [KEY]: PREVIEW.start });
@@ -1948,22 +1968,25 @@ test('a save of the preview loads: one at the chapter\'s start, with the chapter
     chapter: 'c1', id: 'start', zh: '红星汽修', en: 'Red Star Auto', beyond: false, time: 0, downs: 0, retries: 0, health: 100, floor: 60,
     guns: [{ id: 'pistol', mag: 12, reserve: null }],
   });
-  assert.deepEqual(s.campaign.record('c1'), { done: true, best: was.chapters.c1.time });
+  assert.deepEqual(s.campaign.record('c1'), { done: false, best: null, lamps: 0 });
+  const { yard } = CONFIG.campaign;
+  CONFIG.campaign.yard = 0;
+  try { assert.deepEqual(stage({ storage }).campaign.record('c1'), { done: true, best: was.chapters.c1.time, lamps: 1 }, 'the form that ends in the hall reads it, the best time from the time it kept'); } finally { CONFIG.campaign.yard = yard; }
   s.start({ resume: true });
   assert.deepEqual([s.player.pos.x, s.player.pos.z, s.player.health], [0, 13, 100]);
   assert.ok(s.player.health >= 60);
-  assert.deepEqual(JSON.parse(JSON.stringify(s.part('road').draws)), was.checkpoint.draws, 'the same draws: the same gun on the table');
+  assert.deepEqual(JSON.parse(JSON.stringify(s.part('road').draws)), grown(was.checkpoint.draws, s), 'the same draws: the same gun on the table');
   assert.deepEqual(s.of('campaign:checkpoint').map((e) => [e.id, e.how]), [['start', 'resume']]);
-  // Finished again, slower: the result it kept stays, and its time is the best time.
+  // Finished at the bus: that is the result.
   s.put(0, -10);
   s.run(1);
   s.campaign.finish();
   const now = stored(storage);
   assert.equal(now.v, 1);
   assert.ok(s.ended[0].time < was.chapters.c1.time);
-  assert.deepEqual(now.chapters.c1, { done: true, lamps: 1, time: s.ended[0].time, best: s.ended[0].time });
+  assert.deepEqual(now.chapters.c1, { done: true, lamps: 1, time: s.ended[0].time, best: s.ended[0].time, end: 'bus' });
   assert.deepEqual(now.taught, was.taught);
-  // And a chapter finished slower than the preview's time keeps the preview's as the best.
+  // Slower than the preview was in the hall, it is the best all the same: nobody was at the bus before.
   const again = storageStandIn({ [KEY]: PREVIEW.start });
   const u = playedToMarket(again).s;
   u.ctx.debug.god = true;
@@ -1971,7 +1994,7 @@ test('a save of the preview loads: one at the chapter\'s start, with the chapter
   u.run(160);
   u.campaign.finish();
   assert.ok(u.ended[0].time > was.chapters.c1.time, `${u.ended[0].time} s`);
-  assert.deepEqual(stored(again).chapters.c1, { done: true, lamps: 1, time: was.chapters.c1.time, best: was.chapters.c1.time });
+  assert.deepEqual(stored(again).chapters.c1, { done: true, lamps: 1, time: u.ended[0].time, best: u.ended[0].time, end: 'bus' });
 }));
 
 // ---- loaded guns at a start from a checkpoint (owner's decision E-4) ---------------------------------------
@@ -2155,7 +2178,7 @@ test('loaded guns: a save of the second preview with more than the rule gives ke
   assert.deepEqual(held(e), [['pistol', 12, Infinity], ['smg', 35, 35]]);
 });
 
-test('loaded guns: the save does not grow: this build writes the walk of the second preview\'s save in no more bytes, with the same fields', () => {
+test('loaded guns: the save does not grow: this build writes the walk of the second preview\'s save in no more bytes, with the same fields', () => endsInTheHall(() => {
   // The walk of the script that wrote PREVIEW2.market, on the same seed, by this build.
   const storage = storageStandIn();
   const { s } = playedToMarket(storage);
@@ -2184,7 +2207,7 @@ test('loaded guns: the save does not grow: this build writes the walk of the sec
   const bytes = (cp) => JSON.stringify({ ...cp, tally: null }).length;
   assert.equal(bytes(now.checkpoint), bytes(was.checkpoint));
   assert.ok(storage.data.get(KEY).length <= PREVIEW2.market.length, `${storage.data.get(KEY).length} bytes now, ${PREVIEW2.market.length} then`);
-});
+}));
 
 // ---- the first room (owner's decision E-5): nobody leaves it without the gun ----------------------------------
 
@@ -2284,7 +2307,7 @@ test('gear: while the first room\'s gun lies untaken its chain refuses with "gea
     s.run(10, { use: by === 'use' });
     let snap = s.campaign.snapshot();
     assert.deepEqual([snap.use.id, snap.use.blocked, snap.use.refused, snap.use.progress, snap.use.by], ['shutterA', 'campaign.use.gear', 'gear', 0, null]);
-    assert.deepEqual(snap.doors, { steps: { shutterA: 0, gate: 0, shutterB: 1 }, opened: false, closed: false, working: null });
+    assert.deepEqual(snap.doors, { steps: { shutterA: 0, gate: 0, shutterB: 1, shutterC: 0 }, opened: false, closed: false, working: null });
     assert.equal(room.sheet.scale.y, 3);
     assert.deepEqual([s.of('campaign:ring'), s.of('campaign:door')], [[], []]);
     assert.deepEqual([snap.clock, snap.road.resting, snap.items.gear.gun], [0, true, true]);

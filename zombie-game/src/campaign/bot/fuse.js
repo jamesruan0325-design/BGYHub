@@ -5,8 +5,10 @@
 // nobody to shoot at (the habit of fighting comes before this one, so while the Lamp-Snuffer itself
 // is in sight that is what the bot does). Then it walks there and stands still beside it until the
 // switch is thrown (src/campaign/use.js). A detour of more than WITHIN metres it leaves: the dark
-// costs less.
+// costs less. In the bus yard (src/campaign/bus.js) nobody passes by, they hold it for a minute and a
+// half: there the box is worth the way across, until the engine runs.
 const WITHIN = 22;             // metres of the way to a box for which it turns aside
+const IN_HOLD = 40;            // and to the box of the yard it holds
 const SINK_IN = 8;             // it goes this many times its own reaction after a box is wanted: 2.4 s with the mouse, 3.6 s with the thumbs, 8 s for a newcomer
 const CLEAR = 14;              // metres: with somebody awake nearer than this it does not go, and leaves off
 const STAND_WITHIN = 0.35;     // metres from the standing place at which it stops walking
@@ -35,10 +37,13 @@ export function createFuse(ctx, me) {
     if (left.has(box.id) || since < SINK_IN * me.reaction || ctx.player.downed) return false;
     for (const e of me.awake) if (e.d < CLEAR) return false;
     const { stand } = me.chapter.level.fuses.find((f) => f.id === box.id);
+    const bus = ctx.campaign.part('bus');
+    const held = !!bus && !!bus.hold && bus.place.zone === box.zone;
+    if (held && bus.clock.caught) return false;
     const { pos } = ctx.player;
     const field = me.chapter.fields.bySurvivor ? me.chapter.fields.bySurvivor[0] : null;
     const metres = field ? field.distanceTo(stand.x, stand.z) : Math.hypot(stand.x - pos.x, stand.z - pos.z);
-    if (!(metres <= WITHIN)) return false;
+    if (!(metres <= (held ? IN_HOLD : WITHIN))) return false;
     going += dt;
     if (going > GIVE_UP) { left.add(box.id); return false; }
     if (Math.hypot(stand.x - pos.x, stand.z - pos.z) <= STAND_WITHIN) me.stop();

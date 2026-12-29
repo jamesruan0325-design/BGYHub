@@ -712,6 +712,22 @@ test('Hold: each notice adds 2 runners from the bridge side, on top of the count
   assert.equal(spawns(log).filter((o) => o.why === 'notice').length, 6);
 });
 
+test('Hold: the next hold of a run counts its own notices: its first ones call their runners, however many the hold before it had', () => {
+  const pacing = make();
+  const log = intoDread(pacing);
+  run(pacing, STEP, calm({ awake: 8, hold: gate(0) }), log);
+  run(pacing, STEP, calm({ awake: 8, hold: gate(46, { notices: 3 }) }), log);
+  assert.equal(spawns(log).filter((o) => o.why === 'notice').length, 6);
+  run(pacing, 40, calm({ awake: 0 }), log);
+  assert.notEqual(pacing.state, 'hold');
+  run(pacing, STEP, calm({ awake: 8, hold: gate(0) }), log);
+  assert.equal(spawns(log).filter((o) => o.why === 'notice').length, 6, 'none owed from the first');
+  for (const n of [1, 2]) {
+    run(pacing, 1, calm({ awake: 8, hold: gate(15 * n, { notices: n }) }), log);
+    assert.equal(spawns(log).filter((o) => o.why === 'notice').length, 6 + 2 * n);
+  }
+});
+
 test('mercy in a Hold: strain at 85 or more for 3 s stops the refills for 6 s, at most twice', () => {
   const pacing = make();
   const log = intoDread(pacing);

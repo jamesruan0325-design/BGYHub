@@ -29,9 +29,17 @@
 //             `mole` metres, or the ground has cracked
 //             under somebody
 //   gong      the Gong-Beater walks its round in view     "If the Gong-Beater's light finds you, the street wakes. ..."
-//             within `gong` metres
+//             within `gong` metres, or its light has
+//             found the player
 //   lamps     the Lamp-Snuffer is at a lamp near the      "The Lamp-Snuffer puts lamps out. Shoot it, or reset the
 //             player, or has put one out there            fuse box to relight them"
+//
+// At the end of a chapter with the yard (src/campaign/bus.js) there are two more:
+//
+//   bus       the bus nobody has started stands in      "The engine takes 88 s to start. Stay near the
+//             view within `bus` metres                  bus"
+//   board     its door is open and a companion lies     "When you board, the bus leaves. Whoever is still
+//             on the ground                             down stays behind"
 //
 // And `box` reads otherwise there (src/hud.js chooses the words by the run: the line's id and its
 // fact are the same): a box can be given, and it is not what gets the player up.
@@ -70,8 +78,18 @@
 //     the one thing they can do in it. It still waits for whatever else is being told. The foot
 //     of the screen is the down view's then (and on a phone the thumbs'), so the line stands in
 //     the notice lane (the snapshot says `lane`), and its seconds run whatever else is up.
+//   - `gong` waits for nothing when its light finds a player who was never told what that means
+//     ('campaign:special:gong', phase 'look'): it comes up in that very step, in a fight or not, beside
+//     a toast, and in the place of a line that is up. The alarm is a second away then, and who has not
+//     been told by now is one who met it in a tide (28 of the 66 players it found in 108 runs of a
+//     newcomer). It stays as long as the Gong-Beater lives (at most `show` seconds), also when it has
+//     rung: it says why the street is awake, and what still helps.
 //   - `rejoin` promises a return: it is said only while a checkpoint lies ahead, where the dead
 //     come back (src/campaign/squadlife.js). After the last one nothing is promised.
+//   - At the bus's open door `board` comes before `lift`, which gives way to it: USE there boards the
+//     player and leaves whoever lies outside, so that is what has to be known first. And once the
+//     player is in the bus there is nothing more to be told: the line that is up goes in that step
+//     and no other comes, for nobody can be stood beside from in there.
 //   - The companions' three lines speak of a moment and go when it is over (`over`), once they have
 //     stood `least` seconds: `lift` when nobody who fell lies on the ground any more, `down` when the
 //     player is on their feet, `rejoin` when the one it names is back. The others are rules of the
@@ -88,10 +106,10 @@ import { isShy } from '../minds.js';
  * The lines, in the order they are tried when several wait: what has just happened to somebody
  * first (a companion's bar is running), then what lies about on the road.
  */
-export const COACH_LINES = ['lift', 'down', 'rejoin', 'mole', 'gong', 'lamps', 'take', 'box', 'cap', 'sleeper', 'saved', 'gate', 'speaker'];
+export const COACH_LINES = ['lift', 'down', 'rejoin', 'board', 'mole', 'gong', 'lamps', 'take', 'box', 'cap', 'sleeper', 'saved', 'gate', 'speaker', 'bus'];
 
 /** The lines of a run with companions: a run of one has no occasion for them. */
-export const SQUAD_LINES = ['lift', 'down', 'rejoin', 'mole', 'gong', 'lamps'];
+export const SQUAD_LINES = ['lift', 'down', 'rejoin', 'board', 'mole', 'gong', 'lamps'];
 
 /** The lines that are read on the ground: they come up while the player is down, and stand in the notice lane. */
 export const GROUND_LINES = ['down'];
@@ -282,6 +300,9 @@ export function fightNear(x, z, zombies, within) {
  *                                  the moment the line that is up speaks of has passed: it goes, once it
  *                                  has been up C.least seconds. Returns the id of
  *                                  a line that came up in this step, or null.
+ *   say(id)                        the line comes up now, whatever is up, rests or waits, if it was
+ *                                  never told; true when it did.
+ *   hush()                         the line that is up goes, and nothing waits any more.
  */
 export function createCoachTurns(C, taught, teach) {
   const waiting = new Map();      // id -> seconds since its occasion was last there
@@ -322,18 +343,32 @@ export function createCoachTurns(C, taught, teach) {
     const may = typeof free === 'function' ? free : null;
     for (const id of COACH_LINES) {
       if (!waiting.has(id) || (may && !may(id)) || !still(id)) continue;
-      waiting.delete(id);
-      told.add(id);
-      up = id;
-      left = C.show;
-      teach(id);
+      say(id);
       return id;
     }
     return null;
   }
 
+  /** The line comes up now; one that is up gives way to it. */
+  function say(id) {
+    if (!open(id)) return false;
+    waiting.delete(id);
+    told.add(id);
+    up = id;
+    left = C.show;
+    rest = 0;
+    teach(id);
+    return true;
+  }
+
+  function hush() {
+    waiting.clear();
+    up = null;
+    left = 0;
+  }
+
   return {
-    reset, step, open,
+    reset, step, open, say, hush,
     get up() { return up; },
     get left() { return left; },
     get waiting() { return [...waiting.keys()]; },
@@ -358,6 +393,7 @@ export function createCoach(ctx, host) {
   const sights = {};              // chapter id -> the sight test over its level
   let sees = null;
   let gate = null;                // the level's gate event: {at, seconds}
+  let busAt = null;               // the level's bus: {x, z} of its door
   let held = 0;                   // seconds health has stood at the cap
   let took = false;               // a medicine box was taken since the last step
   let tookAny = false;            // a thing was taken in this run: taking is learned by doing
@@ -368,6 +404,7 @@ export function createCoach(ctx, host) {
   const fell = new Set();         // companions who went down in this run ('campaign:squad:down')
   const died = new Set();         // companions who died in this run ('campaign:squad:dead')
   let lifted = false;             // the player has lifted a companion since the last step: lifting is learned by doing
+  let lit = false;                // the line about the Gong-Beater came up because its light had found the player
   let cracked = false;            // the ground has cracked under somebody since the last step ('campaign:special:mole')
   let hooked = false;             // the Lamp-Snuffer has begun at a lamp, or put one out, near the player since the last step
   let gone = '';                  // the companion the line about a death names (the one it was said of, once it is up)
@@ -411,6 +448,7 @@ export function createCoach(ctx, host) {
     if (id === 'saved') return { n: floor };
     if (id === 'gate') return { n: gate ? gate.seconds : 0 };
     if (id === 'speaker') return { n: CONFIG.campaign.events.gate.speaker.saves };
+    if (id === 'bus') return { n: CONFIG.campaign.bus.open };
     return {};
   }
 
@@ -436,6 +474,7 @@ export function createCoach(ctx, host) {
   function enter(chapter) {
     sees = sights[chapter.id] || null;
     gate = chapter.level.events.find((e) => e.kind === 'gate') || null;
+    busAt = chapter.level.events.find((e) => e.kind === 'bus') || null;
     known.clear();
     for (const id of COACH_LINES) if (taughtAs(wasTaught, id) || unsaved.has(id)) known.add(id);
     turns.reset();
@@ -452,6 +491,7 @@ export function createCoach(ctx, host) {
     cracked = false;
     gone = '';
     hooked = false;
+    lit = false;
   }
 
   events.on('campaign:special:lamp', (e) => {
@@ -471,6 +511,9 @@ export function createCoach(ctx, host) {
   events.on('campaign:squad:dead', (e) => { if (host.playing && e && e.who) died.add(e.who); });
   events.on('campaign:squad:lift', (e) => { if (host.playing && e && e.phase === 'done' && e.by === 'you') lifted = true; });
   events.on('campaign:special:mole', (e) => { if (host.playing && e && e.phase === 'crack') cracked = true; });
+  events.on('campaign:special:gong', (e) => {
+    if (host.playing && e && e.phase === 'look' && host.squad.length > 1 && turns.say('gong')) lit = true;
+  });
   events.on('campaign:take', (e) => { if (host.playing) { tookAny = true; if (boxTaken(e)) took = true; } });
   events.on('campaign:notice', () => { if (host.playing) noticed = true; });
   events.on('campaign:checkpoint', (e) => { if (host.playing && checkpointSaved(e)) { saved = true; floor = floorOf(); } });
@@ -495,8 +538,10 @@ export function createCoach(ctx, host) {
     const items = host.part('items');
     return items && items.lying ? items.lying : NOTHING;
   };
-  /** The screen is telling something else: a toast, the new-weapon plate or the first-run hint is up. */
-  const telling = () => !!ctx.hud && typeof ctx.hud.telling === 'function' && ctx.hud.telling() === true;
+  /** The screen is telling something else: a toast, the new-weapon plate or the first-run hint is up ('plate': that plate alone). */
+  const telling = (what) => !!ctx.hud && typeof ctx.hud.telling === 'function' && ctx.hud.telling(what) === true;
+  /** The line that is up is the one the Gong-Beater's light brought up. */
+  const urgent = () => lit && turns.up === 'gong';
   const gateState = () => {
     const g = gatePart();
     const snap = g && g.snapshot ? g.snapshot() : null;
@@ -525,12 +570,30 @@ export function createCoach(ctx, host) {
     return !!row && row.whom === 'you' && (row.phase === 'crack' || row.phase === 'hold');
   };
 
-  /** The Gong-Beater, while it walks its round and has not rung; else null. */
-  const gongWalks = () => {
+  /** The Gong-Beater, while it lives; else null. */
+  const gongAlive = () => {
     const part = host.part('specials');
-    const z = part && typeof part.alive === 'function' ? part.alive('gong') : null;
-    return z && isShy(z) ? z : null;
+    return part && typeof part.alive === 'function' ? part.alive('gong') : null;
   };
+  /** The same while it walks its round and has not rung. */
+  const gongWalks = () => { const z = gongAlive(); return z && isShy(z) ? z : null; };
+
+  /** The state of the bus (src/campaign/bus.js); 'none' in a chapter without one. */
+  const busState = () => {
+    const b = busAt ? host.part('bus') : null;
+    return b && b.clock ? b.clock.state : 'none';
+  };
+  /** Its engine is still to be started. */
+  const busStill = () => {
+    const b = busAt ? host.part('bus') : null;
+    return !!b && !!b.clock && !b.clock.caught && b.clock.state !== 'open';
+  };
+  /** Its door is open, and one of the four lies on the ground. */
+  const someoneOut = () => busState() === 'open' && host.squad.some((b, i) => i > 0 && b.alive !== false && b.downed);
+  /** What boarding costs has not been told, and is what has to be known now. */
+  const boardFirst = () => turns.open('board') && someoneOut();
+  /** The player is in the bus. */
+  const inBus = () => busState() === 'leaving' || busState() === 'left';
 
   /** Is the line still true to say where the player stands now? */
   function still(id) {
@@ -542,9 +605,11 @@ export function createCoach(ctx, host) {
     if (id === 'saved') return floor > 0;
     if (id === 'gate') return gateState() === 'idle';
     if (id === 'speaker') return speakerShown();
-    if (id === 'lift') return there.lift !== '';
+    if (id === 'lift') return there.lift !== '' && !boardFirst();
     if (id === 'down') return there.down === true;
     if (id === 'rejoin') return there.rejoin !== '';
+    if (id === 'board') return there.board === true;
+    if (id === 'bus') return busStill();
     if (id === 'mole') return !moleOnYou();
     if (id === 'gong') return there.gong === true;
     if (id === 'lamps') return lampsAsk();
@@ -554,14 +619,17 @@ export function createCoach(ctx, host) {
   /** The moment line `id` speaks of has passed (asked of the line that is up; only the companions' lines have one). */
   function over(id) {
     const squad = host.squad;
-    if (id === 'lift') return !squad.some((b, i) => i > 0 && b.alive !== false && b.downed);
+    if (id === 'lift') return boardFirst() || !squad.some((b, i) => i > 0 && b.alive !== false && b.downed);
     if (id === 'down') return !squad[0].downed;
     if (id === 'rejoin') return !squad.some((b, i) => i > 0 && b.alive === false && b.id === gone);
-    if (id === 'gong') return gongWalks() === null;
+    if (id === 'board') return !someoneOut();
+    if (id === 'bus') return !busStill();
+    if (id === 'gong') return lit ? gongAlive() === null : gongWalks() === null;
     return false;
   }
 
   function step(dt) {
+    if (inBus()) { turns.hush(); return; }
     const s = survivor();
     const down = !!(s && s.down);
     const zombies = ctx.zombies ? ctx.zombies.list : [];
@@ -587,6 +655,7 @@ export function createCoach(ctx, host) {
     there.saved = saved;
     there.gate = turns.open('gate') && !!gate && gateBoxInView(eye, gateState(), gate.at, C.gateBox, halfView(), sees);
     there.speaker = noticeHeard(noticed, speakerAlive());
+    there.bus = turns.open('bus') && busStill() && inView(eye, busAt.x, busAt.z, C.bus, halfView(), sees);
     // The companions' lines: a run of one has nobody, and looks for nothing.
     const squad = host.squad;
     const four = !!squad && squad.length > 1;
@@ -595,6 +664,7 @@ export function createCoach(ctx, host) {
     there.lift = four && turns.open('lift') ? mateToLift(squad, hasFallen, C.lift, walkTo) : '';
     there.down = four && turns.open('down') && downWithHelp(squad);
     there.rejoin = four && turns.open('rejoin') && died.size > 0 ? mateToRejoin(squad, hasDied, checkpointsAhead()) : '';
+    there.board = four && turns.open('board') && someoneOut();
     const heap = four && turns.open('mole') ? moleDoes() : null;
     there.mole = !!heap && (cracked || (heap.phase === 'dig' && inView(eye, heap.x, heap.z, C.mole, halfView(), sees)));
     const gong = four && turns.open('gong') ? gongWalks() : null;
@@ -612,7 +682,8 @@ export function createCoach(ctx, host) {
     // On the ground the down view is what is read: a line that is up stands covered, as under a toast.
     // The line that is read there stands in the notice lane, and nothing covers it.
     const read = turns.up !== null && GROUND_LINES.includes(turns.up);
-    turns.step(dt, there, (id) => (GROUND_LINES.includes(id) ? onGround : onFeet), still, read ? false : busy || down, over);
+    // (What the light brought up is read beside a toast; only the new-weapon plate stands in its place.)
+    turns.step(dt, there, (id) => (GROUND_LINES.includes(id) ? onGround : onFeet), still, read ? false : (urgent() ? telling('plate') || moleOnYou() : busy) || down, over);
   }
 
   function snapshot() {
@@ -621,6 +692,8 @@ export function createCoach(ctx, host) {
       line: up, args: up ? argsOf(up) : null, left: turns.left,
       // The line that is up is read in the notice lane (src/hud.js), not at the foot of the screen.
       lane: up !== null && GROUND_LINES.includes(up),
+      // No toast covers it.
+      urgent: urgent(),
       waiting: turns.waiting, told: turns.told, dropped: turns.dropped,
       taught: COACH_LINES.filter((id) => known.has(id)),
     };

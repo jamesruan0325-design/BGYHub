@@ -87,6 +87,19 @@ export const TOWN_SIGN = {
 // The shop boards: five to a row of the atlas, four rows, each four times as wide as it is high.
 Object.keys(SHOPS).forEach((id, i) => { TOWN_SIGN[`shop:${id}`] = [(i % 5) * 192, 320 + Math.floor(i / 5) * 48, 192, 48]; });
 
+/**
+ * The signs of the bus yard (level version 3), in what the town's own leave free of the atlas. They
+ * are painted only for a chapter that has the yard (townSigns, `yard`): without it the atlas is
+ * the town's alone, call for call.
+ */
+export const YARD_SIGN = {
+  slogan: [576, 464, 256, 48],          // 安全行车 · 平安到家, painted on the hall's outer wall
+  duty: [832, 464, 128, 48],            // 值班室, the guard's booth
+  toBuses: [896, 832, 128, 64],         // 发车场, over the hall's north shutter, seen from inside
+};
+// The numbers of the bays, 1 to 6: two to a row, painted white on nothing, for the ground.
+for (let i = 0; i < 6; i++) YARD_SIGN[`bay${i + 1}`] = [960 + (i % 2) * 32, 320 + Math.floor(i / 2) * 64, 32, 64];
+
 /** The ids of the shop boards, in the order they are painted. */
 export const SHOP_SIGNS = Object.keys(SHOPS);
 
@@ -124,7 +137,9 @@ const TIMETABLE_EN = [
  * Every sign with words on it, for the reader of both pages: the region, what it says in
  * Chinese, what the English page paints, and its kind ('name': the Chinese stays and the
  * English line stands under it; 'notice': a sentence or a notice, painted in English; 'kept':
- * the same on both pages). `atlas` 'arena' marks the regions of the arena's atlas.
+ * the same on both pages). `atlas` 'arena' marks the regions of the arena's atlas, 'yard' those
+ * of the bus yard (YARD_SIGN). What is written on the Route 13 bus is with the bus
+ * (BUS_WORDS, src/campaign/routebus.js).
  */
 export const SIGN_WORDS = [
   { id: 'hall', kind: 'name', zh: '候车室', en: 'WAITING HALL' },
@@ -152,6 +167,9 @@ export const SIGN_WORDS = [
   // Not "don't open": with those two words the line read as a play on a door writing of a television series.
   { id: 'keepShut', atlas: 'arena', kind: 'notice', zh: '别开门 它们在外面', en: 'KEEP IT SHUT · THEY ARE OUTSIDE' },
   { id: 'busDest', atlas: 'arena', kind: 'notice', zh: '13路  末班车', en: '13 · LAST BUS' },
+  { id: 'slogan', atlas: 'yard', kind: 'notice', zh: '安全行车 · 平安到家', en: 'DRIVE SAFE · GET HOME SAFE' },
+  { id: 'duty', atlas: 'yard', kind: 'name', zh: '值班室', en: 'DUTY ROOM' },
+  { id: 'toBuses', atlas: 'yard', kind: 'name', zh: '发车场', en: 'TO THE BUSES' },
 ];
 const EN = Object.fromEntries(SIGN_WORDS.filter((s) => s.kind === 'name' || !['redStar', 'stop'].includes(s.id)).map((s) => [s.id, s.en]));
 
@@ -163,11 +181,12 @@ const EN = Object.fromEntries(SIGN_WORDS.filter((s) => s.kind === 'name' || !['r
  *   else the Chinese page's, which are painted as they always were
  * @param {HTMLCanvasElement} [canvas]  an atlas painted before, to paint over in another
  *   language: each region is wiped as its turn comes, so the old words stand until then
+ * @param {{yard?: boolean}} [more]  yard: the signs of the bus yard as well (YARD_SIGN)
  * @returns {{canvas, lang, left: number, paint(names: string[]): void, next(count: number): number}}
  *   `left` regions are not painted yet; paint() paints the regions named (once each); next()
  *   paints the next `count` of those left, in their fixed order, and returns how many remain.
  */
-export function townSigns(lang = 'zh', canvas = null) {
+export function townSigns(lang = 'zh', canvas = null, more = {}) {
   const en = lang === 'en';
   const c = canvas || makeCanvas(ATLAS_SIZE, ATLAS_SIZE);
   const g = c.getContext('2d');
@@ -189,7 +208,7 @@ export function townSigns(lang = 'zh', canvas = null) {
     get left() { return queue.length; },
     paint(names) {
       for (const name of names) {
-        const i = queue.findIndex((job) => job.rect === TOWN_SIGN[name]);
+        const i = queue.findIndex((job) => job.rect === (TOWN_SIGN[name] || YARD_SIGN[name]));
         if (i >= 0) paintOne(queue.splice(i, 1)[0]);
       }
     },
@@ -565,6 +584,48 @@ export function townSigns(lang = 'zh', canvas = null) {
     g.beginPath(); g.moveTo(w, h); g.lineTo(w - 46, h); g.lineTo(w, h - 52); g.closePath(); g.fill();
     g.globalCompositeOperation = 'source-over';
   });
+
+  if (!more.yard) return signs;
+  // ---- the bus yard's ----
+  region(YARD_SIGN.toBuses, (w, h) => {
+    fill('#1f4f8a', 0, 0, w, h);
+    frame(w, h, '#f2efe2', 4, 2);
+    if (en) {                     // a name
+      text('发车场', w / 2 - 12, 25, 25, '#f2efe2', 900, w - 40);
+      latin(EN.toBuses, w / 2 - 8, 48, 12, '#f2efe2', 800, w - 30);
+    } else text('发车场', w / 2 - 12, h / 2 + 2, 32, '#f2efe2', 900, w - 38);
+    g.fillStyle = '#ffd76a';                         // an arrow down: through this door
+    g.beginPath();
+    g.moveTo(w - 21, 18); g.lineTo(w - 15, 18); g.lineTo(w - 15, 34); g.lineTo(w - 9, 34); g.lineTo(w - 18, 46); g.lineTo(w - 27, 34); g.lineTo(w - 21, 34);
+    g.closePath(); g.fill();
+  });
+  // Painted on a wall years ago, red on nothing, and worn: the plaster shows through.
+  region(YARD_SIGN.slogan, (w, h) => {
+    if (en) latin(EN.slogan, w / 2, h / 2 + 1, 17, '#a5281f', 800, w - 8);        // a sentence
+    else text('安全行车 · 平安到家', w / 2, h / 2 + 1, 27, '#a5281f', 900, w - 8);
+    g.globalCompositeOperation = 'destination-out';
+    for (let i = 0; i < 46; i++) fill('rgba(0,0,0,0.8)', rnd() * w, rnd() * h, 1 + rnd() * 5, 1 + rnd() * 1.6);
+    g.globalCompositeOperation = 'source-over';
+  });
+  region(YARD_SIGN.duty, (w, h) => {
+    fill('#f1efe6', 0, 0, w, h);
+    frame(w, h, '#1f4f8a', 3, 2);
+    if (en) {                     // a name
+      text('值班室', w / 2, 18, 19, '#1f4f8a', 900, w - 14);
+      latin(EN.duty, w / 2, 36, 11, '#1f4f8a', 800, w - 14);
+    } else text('值班室', w / 2, h / 2 + 2, 28, '#1f4f8a', 900, w - 14);
+  });
+  for (let i = 1; i <= 6; i++) {                     // road paint, worn thin by wheels
+    region(YARD_SIGN[`bay${i}`], (w, h) => {
+      g.save();
+      g.scale(1, 1.5);                               // drawn out, as numbers on a road are
+      text(String(i), w / 2, h / 3 + 1, 40, '#d6d3c4', 900, w - 2);
+      g.restore();
+      g.globalCompositeOperation = 'destination-out';
+      for (let k = 0; k < 16; k++) fill('rgba(0,0,0,0.75)', rnd() * w, rnd() * h, 1 + rnd() * 4, 1 + rnd() * 2);
+      g.globalCompositeOperation = 'source-over';
+    });
+  }
 
   return signs;
 }

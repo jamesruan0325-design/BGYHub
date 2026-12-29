@@ -1453,10 +1453,11 @@ test('thumbs: it plays the whole chapter through the touch layer, writing nothin
   for (const e of s.touches) if (e[1] === 'touchstart') roles[e[2]] = (roles[e[2]] || 0) + 1;
   for (const role of ['move', 'look', 'fire', 'reload', 'swap', 'use']) assert.ok(roles[role] >= 1, `it touched "${role}": ${JSON.stringify(roles)}`);
   for (const role of Object.keys(roles)) assert.ok(['move', 'look', 'fire', 'reload', 'swap', 'use', 'med'].includes(role), `it touched "${role}"`);
-  // The gate was started with USE held at the control box; the shutters by standing still at their chains.
+  // The gate was started with USE held at the control box, somebody put at the wheel of the bus and its door gone in by
+  // with USE too; the shutters by standing still at their chains.
   // (The fuse box of a street whose lamps are out is on nobody's way, and is worked by standing still too.)
   const rings = s.of('campaign:ring').filter((e) => e.state === 'done');
-  assert.deepEqual(rings.filter((e) => e.kind !== 'fuse').map((e) => [e.id, e.by]), [['shutterA', 'still'], ['gate', 'use'], ['shutterB', 'still']]);
+  assert.deepEqual(rings.filter((e) => e.kind !== 'fuse').map((e) => [e.id, e.by]), [['shutterA', 'still'], ['gate', 'use'], ['shutterB', 'still'], ['shutterC', 'still'], ['bus', 'use'], ['bus', 'use']]);
   assert.ok(rings.every((e) => e.kind !== 'fuse' || e.by === 'still'));
   const fired = s.of('weapon:fire');
   const kills = s.of('zombie:killed');

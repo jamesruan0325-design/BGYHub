@@ -361,6 +361,8 @@ export function createGong(ctx, host, desk) {
       };
     },
 
+    shut: hush,                // (what its alarm still calls would have to come by a shut door)
+
     due(facts) {
       if (!round || plan.dead || facts.metres < round.metres[0] - G.within || facts.metres > round.metres[1]) return null;
       for (let m = 0; m < round.length; m += LOOK) {

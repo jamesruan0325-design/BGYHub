@@ -18,7 +18,7 @@
 //   light({...glow, reach, power, kind})   a glow that the pool of six lights may stand on
 import * as THREE from 'three';
 import { SODIUM, TUBE_WHITE, TINT, SIGN, carWreck, tyreStack, trafficCone, container, crate } from '../world.js';
-import { TOWN_SIGN, SHOP_SIGNS } from './signs.js';
+import { TOWN_SIGN, YARD_SIGN, SHOP_SIGNS } from './signs.js';
 
 const T = TOWN_SIGN;
 const RY = { s: 0, e: Math.PI / 2, n: Math.PI, w: -Math.PI / 2 };
@@ -32,6 +32,8 @@ const AWNING_TINTS = [0x8a2f28, 0x2f5c8a, 0x2f6a48, 0x8a7a3a];
 const STONE = 0x9d998c;
 const STEEL = 0xb4babd;
 const RED_COLUMN = 0x8f2a22;
+const STATION_WALL = 0xbcb59e;         // the bus station's own: cream over a blue-green skirt, as its buses are
+const STATION_SKIRT = 0x3a6f69;
 
 // ---------------------------------------------------------------------------------------
 // The ground: paving. A level's dress entries {use: 'paving', r, tint, tile} are cut out of
@@ -56,6 +58,13 @@ function wallBox(k, s, tint, coping = 0x6e6b62) {
   const d = z1 - z0;
   k.box('concrete', w, s.h, d, (x0 + x1) / 2, 0, (z0 + z1) / 2, tint, { bottom: shade(tint, 0.58), cast: true });
   if (coping !== null) k.box('concrete', w + 0.14, 0.1, d + 0.14, (x0 + x1) / 2, s.h, (z0 + z1) / 2, coping);
+}
+
+/** A wall of the bus station: a cream wall with a coping and a blue-green skirt a metre high. */
+function stationWall(k, s) {
+  const [x0, z0, x1, z1] = s.r;
+  wallBox(k, s, STATION_WALL, 0x77746a);
+  k.box('concrete', x1 - x0 + 0.05, 1.0, z1 - z0 + 0.05, (x0 + x1) / 2, 0, (z0 + z1) / 2, STATION_SKIRT, { bottom: shade(STATION_SKIRT, 0.45) });
 }
 
 const SOLID_LOOKS = {
@@ -232,6 +241,79 @@ const SOLID_LOOKS = {
       k.box('metal', x1 - x0, each, z1 - z0, (x0 + x1) / 2, tier * each, (z0 + z1) / 2, tint, { bottom: shade(tint, 0.55), cast: true });
     }
   },
+  /**
+   * What stands round the bus yard: the station's wall, and behind the larger plots one long
+   * workshop with a low roof, a window or two in its gable toward the yard.
+   */
+  yardPlot(env, k, s) {
+    const [x0, z0, x1, z1] = s.r;
+    const w = x1 - x0;
+    const d = z1 - z0;
+    stationWall(k, s);
+    if (Math.min(w, d) < 8 || w * d < 120) return;
+    const cx = (x0 + x1) / 2;
+    const cz = (z0 + z1) / 2;
+    const bw = w - 3.4;
+    const bd = d - 4;
+    const h = s.h + 1.5 + env.rand() * 1.6;
+    const tint = shade(env.pick(FACADE), 0.72);
+    k.box('concrete', bw, h, bd, cx, 0, cz, tint, { cast: true });
+    k.box('concrete', bw + 0.5, 1.2, bd + 0.5, cx, h, cz, env.pick(ROOF_TILE), { taper: bw >= bd ? [1, 0.06] : [0.06, 1], cast: true, uv: 1.3 });
+    const face = Math.abs(cx) > 14 ? (cx < 0 ? 'e' : 'w') : 's';
+    const f = face === 's' ? k.at(cx, cz + bd / 2, RY.s) : k.at(cx + (cx < 0 ? bw / 2 : -bw / 2), cz, RY[face]);
+    const lit = env.rand() < 0.3;
+    for (const i of [-1, 1]) f.sign('town', lit && i > 0 ? T.windowCurtain : T.windowDark, 1.0, 1.1, i * 2.4, s.h + 0.85, 0.03, 0, lit && i > 0 ? { gain: 2 } : { tint: 0x8f98a2 });
+  },
+  /** The low wall before a pocket of the yard. */
+  yardWall(env, k, s) { stationWall(k, s); },
+  /** The station's luggage carts, pushed together along a wall: a flat bed on two wheels, a bow to push by, and what was left on them. */
+  handcarts(env, k, s) {
+    const [x0, z0, x1, z1] = s.r;
+    const n = Math.max(1, Math.round((x1 - x0) / 1.5));
+    const step = (x1 - x0) / n;
+    const cz = (z0 + z1) / 2;
+    const deep = z1 - z0 - 0.12;
+    for (let i = 0; i < n; i++) {
+      const x = x0 + step * (i + 0.5);
+      const w = step - 0.24;
+      k.box('paint', w, 0.07, deep, x, 0.38, cz, i % 2 ? 0x2f5c8a : 0xb58a2c, { cast: true });
+      for (const sx of [-1, 1]) {
+        k.rod('matte', 0.19, 0.07, 'x', x + sx * (w / 2 - 0.05), 0.19, cz + 0.1, TINT.rubber, { seg: 8 });
+        k.beam('paint', 0.02, 0.02, x + sx * (w / 2 - 0.06), 0.42, z0 + 0.12, x + sx * (w / 2 - 0.06), 1.0, z0 + 0.04, STEEL, { seg: 4 });
+      }
+      k.box('paint', w - 0.1, 0.04, 0.04, x, 0.96, z0 + 0.05, STEEL);
+      // What people had with them when the buses stopped: a woven sack, a case, a carton.
+      const what = env.rand();
+      if (what < 0.4) k.box('matte', 0.62, 0.42, 0.5, x, 0.45, cz, env.rand() < 0.5 ? 0xa3423a : 0x3c6a96, { taper: [0.84, 0.8], ry: env.rand() * 0.5, cast: true });
+      else if (what < 0.75) k.box('paint', 0.56, 0.36, 0.3, x - 0.1, 0.45, cz, 0x4a3426, { ry: env.rand() * 0.6, cast: true });
+      else if (what < 0.9) k.box('wood', 0.5, 0.4, 0.44, x + 0.1, 0.45, cz, 0xa08a62, { ry: env.rand() * 0.4, cast: true });
+    }
+  },
+  /** What the ring road was closed with: concrete blocks end to end, striped along the top, and sandbags before them. */
+  roadblock(env, k, s) {
+    const [x0, z0, x1, z1] = s.r;
+    const n = Math.max(1, Math.round((x1 - x0) / 3));
+    const step = (x1 - x0) / n;
+    const cz = (z0 + z1) / 2;
+    for (let i = 0; i < n; i++) {
+      const x = x0 + step * (i + 0.5);
+      k.box('concrete', step - 0.08, s.h, z1 - z0, x, 0, cz, 0xa3a096, { taper: [1, 0.42], bottom: 0x5d5b54, cast: true });
+      for (let j = 0; j < 4; j++) k.box('paint', step / 4 - 0.06, 0.16, 0.03, x + (j - 1.5) * (step / 4), s.h * 0.66, z1 - 0.27, j % 2 ? 0xd2d4d0 : 0xb3261e, { rx: -0.32 });
+    }
+  },
+  /** The gap a road was closed at so that a vehicle could still be let through: a striped pole across two trestles, the red board that means no entry under it. */
+  roadPole(env, k, s) {
+    const [x0, z0, x1, z1] = s.r;
+    const cz = (z0 + z1) / 2;
+    const n = 8;
+    const step = (x1 - x0) / n;
+    for (let i = 0; i < n; i++) k.box('paint', step, 0.11, 0.09, x0 + step * (i + 0.5), s.h - 0.13, cz, i % 2 ? 0xd2d4d0 : 0xb3261e, { cast: true });
+    for (const x of [x0 + 0.5, x1 - 0.5]) {
+      for (const [sx, sz] of [[-1, -1], [-1, 1], [1, -1], [1, 1]]) k.beam('paint', 0.045, 0.045, x + sx * 0.28, 0, cz + sz * 0.3, x, s.h - 0.12, cz, 0xc9a23a, { seg: 4 });
+    }
+    k.box('paint', 1.1, 0.34, 0.03, (x0 + x1) / 2, s.h - 0.42, z1 - 0.42, 0xb3261e, { cast: true });
+    k.box('paint', 0.8, 0.09, 0.035, (x0 + x1) / 2, s.h - 0.295, z1 - 0.42, 0xd2d4d0);
+  },
   /** A cargo three-wheeler, parked: a box on two wheels behind a saddle, a handlebar and a front wheel. */
   trike(env, k, s) {
     const [x0, z0, x1, z1] = s.r;
@@ -304,10 +386,10 @@ const DRESS = {
     env.kitAt((z0 + z1) / 2).box(d.mat || 'concrete', x1 - x0, d.h, z1 - z0, (x0 + x1) / 2, d.y || 0, (z0 + z1) / 2, d.tint, { cast: true, bottom: d.bottom });
   },
 
-  /** One sign: {atlas: 'town' | 'arena', id, x, y, z, w, h, face, gain?, tint?, board?}. */
+  /** One sign: {atlas: 'town' | 'arena' | 'yard', id, x, y, z, w, h, face, gain?, tint?, board?}. */
   sign(env, d) {
     const f = env.frame(d.x, d.z, d.face);
-    const rect = d.atlas === 'arena' ? SIGN[d.id] : T[d.id];
+    const rect = d.atlas === 'arena' ? SIGN[d.id] : d.atlas === 'yard' ? YARD_SIGN[d.id] : T[d.id];
     if (!rect) throw new Error(`level ${env.level.id}: no sign "${d.id}"`);
     if (d.board) f.box('paint', d.w + 0.16, d.h + 0.16, d.board, 0, d.y - d.h / 2 - 0.08, d.board / 2, d.boardTint || 0x24282b, { cast: true });
     f.sign(d.atlas === 'arena' ? 'signLit' : 'town', rect, d.w, d.h, 0, d.y, (d.board || 0) + 0.025, 0, { gain: d.gain, tint: d.tint });
@@ -757,6 +839,84 @@ const DRESS = {
       }
       f.box('paint', d.w, 0.04, 0.2, 0, 0.68 + row * 0.55, 0.36, 0x6f6c64);
     }
+  },
+
+  /**
+   * The bays of a bus yard: {bays: [[x, number]], z0, z1, w, at}: a white line along each side of
+   * every bay from z0 to z1, and its number on the ground at z `at`, read from the south.
+   */
+  bays(env, d) {
+    const lines = new Set();
+    for (const [x] of d.bays) for (const s of [-1, 1]) lines.add(x + (s * d.w) / 2);
+    const k = env.kitAt((d.z0 + d.z1) / 2);
+    for (const x of lines) k.box('matte', 0.13, 0.012, d.z1 - d.z0, x, 0.004, (d.z0 + d.z1) / 2, 0x9f9d92);
+    for (const [x, n] of d.bays) lay(env.kitAt(d.at), YARD_SIGN[`bay${n}`], 0.95, 1.9, x, 0.014, d.at, 0);
+  },
+
+  /** A place on the ground to stand and wait: {r, tint?}: an outline and slanting bars inside it. */
+  waitHere(env, d) {
+    const [x0, z0, x1, z1] = d.r;
+    const k = env.kitAt((z0 + z1) / 2);
+    const tint = d.tint || 0xb8982c;
+    const t = 0.12;
+    for (const z of [z0, z1]) k.box('matte', x1 - x0, 0.012, t, (x0 + x1) / 2, 0.004, z, tint);
+    for (const x of [x0, x1]) k.box('matte', t, 0.012, z1 - z0, x, 0.004, (z0 + z1) / 2, tint);
+    const n = Math.floor((x1 - x0) / 0.9);
+    for (let i = 0; i < n; i++) k.box('matte', 0.1, 0.01, (z1 - z0) * 0.86, x0 + ((x1 - x0) / n) * (i + 0.5), 0.004, (z0 + z1) / 2, tint, { ry: 0.5 });
+  },
+
+  /** What people set down when no bus came: {at: [[x, z], ...]}: woven sacks, suitcases and cartons, by a wall or a bench. */
+  luggage(env, d) {
+    for (const [x, z] of d.at) {
+      const k = env.kitAt(z);
+      const what = env.rand();
+      const ry = (env.rand() - 0.5) * 1.4;
+      if (what < 0.45) k.box('matte', 0.66, 0.44, 0.46, x, 0, z, env.pick([0xa3423a, 0x3c6a96, 0x8a8a84]), { taper: [0.82, 0.78], ry, cast: true });
+      else if (what < 0.8) k.box('paint', 0.62, 0.42, 0.22, x, 0, z, env.pick([0x4a3426, 0x2b3a4a, 0x5a2a26]), { ry, cast: true });
+      else k.box('wood', 0.5, 0.4, 0.4, x, 0, z, 0xa08a62, { ry, cast: true });
+    }
+  },
+
+  /**
+   * A rain shelter against a wall: {x, z, face, w, d, y}: a sheet roof held from the wall by two
+   * struts, so that nobody walks through a post; under it the timetable, and the stop's plate on
+   * its pole at one end.
+   */
+  busShelter(env, d) {
+    const f = env.frame(d.x, d.z, d.face);
+    f.box('paint', d.w, 0.07, d.d, 0, d.y, d.d / 2, 0x2f5c8a, { rx: -0.1, cast: true });
+    f.box('paint', d.w + 0.06, 0.2, 0.05, 0, d.y - 0.02, d.d, 0xd2d4d0, { cast: true });
+    for (const sx of [-1, 1]) f.beam('paint', 0.035, 0.035, sx * (d.w / 2 - 0.5), d.y - 0.9, 0.02, sx * (d.w / 2 - 0.5), d.y - 0.02, d.d - 0.3, STEEL, { seg: 5 });
+    f.box('paint', 2.3, 1.86, 0.05, 0, 0.98, 0.025, 0x24282b);
+    f.sign('town', T.timetable, 2.14, 1.71, 0, 1.91, 0.07, 0, { gain: 1.15 });
+    const px = d.w / 2 + 0.35;
+    f.box('paint', 0.07, 2.7, 0.07, px, 0, 0.3, 0x8d918c, { cast: true });
+    f.box('paint', 0.62, 0.62, 0.05, px, 2.1, 0.3, 0x24282b);
+    f.sign('town', T.stop, 0.56, 0.56, px, 2.41, 0.335, 0);
+  },
+
+  /** A boom barrier, standing open: {x, z, side}: a cabinet, and its striped arm raised, leaning toward `side` (-1 or 1 along x). */
+  boom(env, d) {
+    const k = env.kitAt(d.z);
+    k.box('paint', 0.36, 1.0, 0.36, d.x, 0, d.z, 0xc9a23a, { bottom: 0x7a6224, cast: true });
+    const n = 7;
+    for (let i = 0; i < n; i++) {
+      const at = 0.95 + i * 0.6;
+      k.box('paint', 0.09, 0.61, 0.05, d.x + d.side * at * 0.24, at, d.z + 0.21, i % 2 ? 0xb3261e : 0xd2d4d0, { rz: -d.side * 0.236, cast: true });
+    }
+  },
+
+  /**
+   * The land beyond the map's north edge, seen through the way out of the yard: {x0, x1, z, len}:
+   * the ring road running on into the fog, dark ground on both sides, a row of bare poles.
+   */
+  roadBeyond(env, d) {
+    const k = env.kitAt(d.z + 0.1);
+    const z = d.z - d.len / 2;
+    k.box('concrete', d.x1 - d.x0, 0.02, d.len, (d.x0 + d.x1) / 2, -0.02, z, 0x3a3d40);
+    for (const s of [-1, 1]) k.box('concrete', 60, 0.02, d.len, (s < 0 ? d.x0 : d.x1) + s * 30, -0.05, z, 0x3d4138);
+    for (let i = 0; i < 5; i++) k.box('matte', 0.16, 0.012, 2.4, (d.x0 + d.x1) / 2, 0.002, d.z - 4 - i * 7, 0x8f7f34);
+    for (let i = 0; i < 3; i++) k.cyl('concrete', 0.1, 0.15, 8, d.x1 + 1.6, 0, d.z - 8 - i * 17, 0x6f6c64, { seg: 5 });
   },
 
   /** Lines painted on a road: {x, z0, z1, every?, len?, tint?}: dashes along z. */

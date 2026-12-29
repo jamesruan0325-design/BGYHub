@@ -241,8 +241,8 @@ test('a save of the preview: a tally without every try\'s times down reads with 
   assert.equal(odd.chapters.c1.best, 249.5);
   const storage = standIn({ [KEY]: JSON.stringify(old) });
   withStorage(storage, () => {
-    assert.deepEqual(save.chapterRecord('c1'), { done: true, best: 249.5 });
-    assert.deepEqual(save.chapterRecord('c2'), { done: false, best: null });
+    assert.deepEqual(save.chapterRecord('c1'), { done: true, best: 249.5, lamps: 1 });
+    assert.deepEqual(save.chapterRecord('c2'), { done: false, best: null, lamps: 0 });
     assert.equal(save.chapterRecord('c9'), null, 'a chapter never played');
     // The next write keeps the version.
     save.markTaught('box');
@@ -324,11 +324,37 @@ test('finishing a chapter keeps the better result and forgets that chapter\'s ch
     assert.deepEqual(save.readSave().chapters['c1-oldstreet'], { done: true, lamps: 4, time: 500, best: 100 });
     save.finishChapter('c1-oldstreet', { lamps: 1, time: 99.5 });
     assert.deepEqual(save.readSave().chapters['c1-oldstreet'], { done: true, lamps: 4, time: 500, best: 99.5 }, 'the least clock of any finished run');
-    assert.deepEqual(save.chapterRecord('c1-oldstreet'), { done: true, best: 99.5 });
+    assert.deepEqual(save.chapterRecord('c1-oldstreet'), { done: true, best: 99.5, lamps: 4 }, 'and the most who arrived in one run');
     const other = { ...checkpoint(), chapter: 'c2' };
     save.writeCheckpoint(other);
     save.finishChapter('c1-oldstreet', { lamps: 4, time: 500 });
     assert.deepEqual(save.readCheckpoint(), other, 'another chapter\'s checkpoint stays');
+  });
+});
+
+test('a chapter\'s record is one of the chapter as it ends now: what was finished in the hall is no result of the way to the bus, and the first arrival there begins a new best', () => {
+  // As previews 1 to 5 wrote it: four in the hall, and a least clock nobody can have at the bus.
+  const hall = { done: true, lamps: 4, time: 246, best: 148.5 };
+  const storage = standIn({ [KEY]: JSON.stringify({ v: 1, chapters: { c1: hall }, checkpoint: null, taught: ['box'] }) });
+  withStorage(storage, () => {
+    assert.deepEqual(save.chapterRecord('c1', 'bus'), { done: false, best: null, lamps: 0 });
+    assert.deepEqual(save.chapterRecord('c1'), { done: true, best: 148.5, lamps: 4 }, 'and stands for the chapter that ends there');
+    save.markTaught('lift');
+    assert.deepEqual(JSON.parse(storage.data.get(KEY)).chapters.c1, hall, 'nothing is taken from the save by reading or writing it');
+    save.finishChapter('c1', { lamps: 2, time: 501.8 }, 'bus');
+    assert.deepEqual(save.readSave().chapters.c1, { done: true, lamps: 2, time: 501.8, best: 501.8, end: 'bus' });
+    assert.deepEqual(save.chapterRecord('c1', 'bus'), { done: true, best: 501.8, lamps: 2 });
+    // From there on the best is kept as ever.
+    save.finishChapter('c1', { lamps: 1, time: 430 }, 'bus');
+    save.finishChapter('c1', { lamps: 4, time: 480 }, 'bus');
+    assert.deepEqual(save.readSave().chapters.c1, { done: true, lamps: 4, time: 480, best: 430, end: 'bus' });
+    assert.deepEqual(save.readSave().taught, ['box', 'lift']);
+  });
+  // A field that is no name is not believed: the record is one of the hall.
+  for (const end of [3, '', null, {}, 'x'.repeat(60)]) assert.deepEqual(save.validateSave({ v: 1, chapters: { c1: { ...hall, end } }, checkpoint: null, taught: [] }).chapters.c1, hall);
+  // Played and never finished, it is that with either end.
+  withStorage(standIn({ [KEY]: JSON.stringify({ v: 1, chapters: { c1: { done: false, lamps: 0, time: null } }, checkpoint: null, taught: [] }) }), () => {
+    for (const end of [null, 'bus']) assert.deepEqual(save.chapterRecord('c1', end), { done: false, best: null, lamps: 0 });
   });
 });
 

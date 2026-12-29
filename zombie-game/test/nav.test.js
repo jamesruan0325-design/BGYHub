@@ -1027,26 +1027,33 @@ test('nav: updateTarget on a 90 x 90 grid with 60 boxes stays far below a millis
   const nav = createNav({ bounds: { minX: -45, maxX: 45, minZ: -45, maxZ: 45 }, colliders, cellSize: 1, agentRadius: 0.5 });
   assert.equal(nav.cols * nav.rows, 8100);
 
+  // What the calls cost the processor, not what the clock on the wall says: beside other programs a
+  // process waits its turn, and that wait is no fault of the grid's. And the best of five rounds: a
+  // crowded machine can only make a round dearer (its caches are shared), never cheaper.
+  const cost = (work, calls) => {
+    let best = Infinity;
+    for (let round = 0; round < 5; round++) {
+      const from = process.cpuUsage();
+      work(round);
+      const { user, system } = process.cpuUsage(from);
+      best = Math.min(best, (user + system) / 1000 / calls);
+    }
+    return best;
+  };
+
   // Distinct targets, so every call really rebuilds the field.
   const targets = [];
   for (let i = 0; i < 700; i++) targets.push(nav.randomWalkable(rng));
   for (let i = 0; i < 200; i++) nav.updateTarget(targets[i].x, targets[i].z);     // warm-up (JIT)
-  const t0 = performance.now();
-  for (let i = 200; i < 700; i++) nav.updateTarget(targets[i].x, targets[i].z);
-  const mean = (performance.now() - t0) / 500;
+  const mean = cost((round) => { for (let i = 200 + round * 100; i < 300 + round * 100; i++) nav.updateTarget(targets[i].x, targets[i].z); }, 100);
 
   const out = { x: 0, z: 0 };
-  const t1 = performance.now();
-  let calls = 0;
-  for (let k = 0; k < 20; k++) {
-    for (let i = 0; i < 700; i++) { nav.sampleDir(targets[i].x, targets[i].z, out); calls++; }
-  }
-  const sampleMean = (performance.now() - t1) / calls;
+  const sampleMean = cost(() => { for (let k = 0; k < 4; k++) for (let i = 0; i < 700; i++) nav.sampleDir(targets[i].x, targets[i].z, out); }, 2800);
 
-  t.diagnostic(`updateTarget mean: ${mean.toFixed(4)} ms; sampleDir mean: ${(sampleMean * 1000).toFixed(3)} µs`);
-  console.log(`[nav timing] updateTarget mean ${mean.toFixed(4)} ms over 500 rebuilds; sampleDir mean ${(sampleMean * 1000).toFixed(3)} µs`);
-  assert.ok(mean < 3, `updateTarget took ${mean} ms on average`);
-  assert.ok(sampleMean < 0.05, `sampleDir took ${sampleMean} ms on average`);
+  t.diagnostic(`updateTarget: ${mean.toFixed(4)} ms; sampleDir: ${(sampleMean * 1000).toFixed(3)} µs (processor time, the best of five rounds)`);
+  console.log(`[nav timing] updateTarget ${mean.toFixed(4)} ms of processor time, the best of five rounds of 100 rebuilds; sampleDir ${(sampleMean * 1000).toFixed(3)} µs`);
+  assert.ok(mean < 3, `updateTarget took ${mean} ms of processor time`);
+  assert.ok(sampleMean < 0.05, `sampleDir took ${sampleMean} ms of processor time`);
 });
 
 // ---- reach (a field that is built only so far from its target) -----------------------------------

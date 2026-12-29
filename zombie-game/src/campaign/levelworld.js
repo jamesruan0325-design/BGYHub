@@ -15,6 +15,10 @@
 //                in the whole chapter becomes one mesh for each sector, so that what is far away
 //                is not drawn; a material that holds less becomes one mesh for the chapter,
 //                because a draw call costs more than the triangles it would save.
+//   two sides    A level may name a room between two shutters that are never up together
+//                (`passage`): then every mesh of the chapter is made twice, the room's sector and
+//                all south of it, and the room's sector and all north of it, and one of the two is
+//                drawn: the bus yard costs the street nothing, nor the street the yard.
 //   one atlas    The town's signs are one more texture and one more material, made here with the
 //                chapter and thrown away with it (src/campaign/signs.js). The build paints the
 //                regions the first room shows; the rest is painted a few a frame after that.
@@ -28,6 +32,8 @@
 //   doors        A door is one mesh that changes with its step: a shutter's sheet rolls up under
 //                its lintel, the retractable gate has a geometry for each of its steps, made
 //                the first time the gate stands at that step.
+//   the bus      The Route 13 bus of a level with the bus yard is two meshes of its own, because
+//                its door, its lamps, its board and its engine work (src/campaign/routebus.js).
 //   one group    Everything drawn hangs under `group`; setVisible shows or hides the chapter whole.
 //
 // Nothing here draws from Math.random by name: every random choice comes from a generator seeded
@@ -43,6 +49,7 @@ import {
 import { townSigns, TOWN_SIGN, arenaInEnglish, putBack } from './signs.js';
 import { getLanguage } from '../i18n.js';
 import { GROUND, RY, drawDress, drawSolid, pavingsOf } from './dress.js';
+import { createRouteBus } from './routebus.js';
 
 const WATER = { mat: 'matte', tint: 0x1d3b4a, depth: 1.3, beyond: 220 }; // the surface lies `depth` under the ground and runs on past the map's edge into the fog
 const BANK = { mat: 'concrete', tint: 0x7d7a70, bottom: 0x3f4440, thick: 0.3, lip: 0.02 };
@@ -56,6 +63,15 @@ const CAR_BODIES = [0x7a2f2a, 0x2f4a6a, 0x6a6d70, 0x8a8468, 0x3c5a48, 0x1d1f22];
 const CONTAINER_TINTS = [0x7a4a2c, 0x2c6e73, 0x55626a, 0x8f6a44];
 const CONTAINER = { container6: 6.06, container12: 12.19, halfWidth: 1.22, height: 2.59 };
 const LAMP_OUT_Y = -60;                                                  // where a light of the pool waits while no lamp needs it
+
+/**
+ * What marks a dead bus of the yard as one that goes nowhere: its destination board is black, and
+ * planks are nailed over its front door. (The buses of the forecourt still show the route.)
+ */
+function darkBus(f) {
+  f.box('paint', 0.05, 0.46, 1.76, 5.8, 2.58, 0, 0x0b0c0e);
+  for (const [y, tilt] of [[0.95, 0.09], [1.5, -0.12], [2.0, 0.06]]) f.box('wood', 1.5, 0.15, 0.04, 4.5, y, 1.32, 0x8a7450, { rz: tilt });
+}
 
 /** A seed from the level's id (FNV-1a), so that each chapter has its own, fixed, stream. */
 function seedOf(text) {
@@ -121,9 +137,12 @@ export function aside(build) {
  *   setLampFlicker(i, flicker)  the same, a second number of one lamp's own (a hook is on it),
  *                     multiplied with the level: a dip and a flicker leave each other alone
  *   setSignal(id, on) light or put out a named glow that is no lamp: 'gateButton', 'beacon'
+ *   bus               the Route 13 bus of a level that has it, with the calls that work it
+ *                     (src/campaign/routebus.js), or null. Its two lamps stand at the end of
+ *                     lampHeads, of the kind 'bus' and out until it is told to light them
  *   dispose()         take the chapter out of the scene and free its geometry, its sign atlas
  *                     and the halos' material (never the arena's materials)
- *   level, lampHeads [{x, y, z, lit, level, flicker, kind: 'lamp' | 'tube', color, reach, power, glow}],
+ *   level, lampHeads [{x, y, z, lit, level, flicker, kind: 'lamp' | 'tube' | 'bus', color, reach, power, glow}],
  *   glows [{id, x, y, z, color, gain, halo, lit}], sectorGroups, materials (the arena's and
  *   `town`), stats {buildMs, meshes, triangles, buckets, doorTriangles, glows, halos},
  *   builderColliders {props: [[collider]], lamps: [collider]}: what the arena's builders
@@ -161,7 +180,8 @@ export function createLevelWorld(ctx, level, options = {}) {
   // a few regions a frame once the chapter is shown (see update), long before a door opens.
   // The signs are painted in the page's language as it is now (src/campaign/signs.js); a start
   // of a run on a page whose language has changed since paints them again (signsFor below).
-  let signs = townSigns(getLanguage());
+  const yardSigns = { yard: level.props.some((p) => p.use === 'routeBus') };
+  let signs = townSigns(getLanguage(), null, yardSigns);
   signs.paint(SIGNS_AT_START);
   const townTexture = toTexture(signs.canvas, { anisotropy: Math.min(cfg.signAnisotropy, maxAnisotropy) });
   const townMaterial = new THREE.MeshLambertMaterial({ map: townTexture, alphaTest: 0.5, vertexColors: true });
@@ -198,12 +218,14 @@ export function createLevelWorld(ctx, level, options = {}) {
     },
     light(l) {
       const glow = env.glow(l);
+      const at = l.at || l;                      // where the light stands, when not in its own glass (a headlamp's stands ahead of it)
       heads.push({
-        x: l.x, y: l.y, z: l.z, lit: true, level: 1, flicker: 1, kind: l.kind || 'tube', color: l.color,
+        x: at.x, y: at.y, z: at.z, lit: true, level: 1, flicker: 1, kind: l.kind || 'tube', color: l.color,
         reach: l.reach || cfg.tubeReach, power: l.power || cfg.tubePower, glow,
       });
       return heads.length - 1;
     },
+    glowOf: (head) => heads[head].glow,
   };
 
   // ---- the ground and the river ----
@@ -282,6 +304,7 @@ export function createLevelWorld(ctx, level, options = {}) {
   // colliders from the data already (the lint needs them without three.js), so the kits' lists
   // are not added to the world's; they are kept for the test that compares the two.
   const builderColliders = { props: [], lamps: [] };
+  let busProp = null;                            // the Route 13 bus: made after the dressing, on its own
   for (const p of level.props) {
     const kit = kits[p.sector];
     const from = kit.colliders.length;
@@ -291,6 +314,10 @@ export function createLevelWorld(ctx, level, options = {}) {
       pickupWreck(kit, p.x, p.z, p.angle, CAR_BODIES[Math.floor(rand() * CAR_BODIES.length)]);
     } else if (p.use === 'busWreck') {
       busWreck(kit, p.x, p.z, p.angle);
+      if (p.dark) darkBus(kit.at(p.x, p.z, p.angle));
+    } else if (p.use === 'routeBus') {
+      kit.at(p.x, p.z, p.angle).collide(-5.75, 5.75, -1.275, 1.275, 3.05, { tag: 'bus' });
+      busProp = p;
     } else if (p.use === 'tankerTruck') {
       tankerTruck(kit, p.x, p.z, p.angle);
     } else if (p.use === 'barrierLine') {
@@ -328,6 +355,20 @@ export function createLevelWorld(ctx, level, options = {}) {
   // so does the page's random stream (see aside() below).
   aside(() => { for (const f of level.fuses) drawDress(env, { use: 'fuseBox', ...f }); });
 
+  // ---- the Route 13 bus: two meshes of its own, and its lamps after all the others ----
+  let bus = null;
+  if (busProp) {
+    bus = createRouteBus({
+      prop: busProp, material: materials.paint, parent: sectorGroups[busProp.sector], env, lang: getLanguage(),
+      lamps: {
+        head: (i, on) => setLamp(i, on), glow: (i, on) => { glows[i].lit = !!on; paintGlow(i); },
+        move: (i, x, y, z, ry) => moveGlow(i, x, y, z, ry), moveHead: (i, x, y, z) => { heads[i].x = x; heads[i].y = y; heads[i].z = z; },
+      },
+      anisotropy: Math.min(cfg.signAnisotropy, maxAnisotropy),
+    });
+    for (const i of Object.values(bus.heads)) { heads[i].lit = false; glows[heads[i].glow].lit = false; }
+  }
+
   // ---- the bucket rule: one mesh for each sector, or one for the chapter ----
   // A kit files what casts a shadow apart from what does not. Here the two are one bucket (a
   // mesh of the chapter casts if any part of it does): half as many draw calls, and on the
@@ -361,9 +402,14 @@ export function createLevelWorld(ctx, level, options = {}) {
       totals.set(key, (totals.get(key) || 0) + n);
     }
   }
+  const sideGroups = level.passage ? ['south', 'north'].map((side) => {
+    const g = new THREE.Group();
+    g.name = `side:${side}`;
+    group.add(g);
+    return g;
+  }) : null;
   function meshOf(key, list, to, name) {
     const geometry = mergeGeometries(list, false);
-    for (const g of list) g.dispose();
     const mesh = new THREE.Mesh(geometry, materials[key]);
     mesh.name = name;
     mesh.castShadow = true;
@@ -383,12 +429,23 @@ export function createLevelWorld(ctx, level, options = {}) {
         if (list && list.length) meshOf(key, list, sectorGroups[i], `level:${key}:${i}`);
       });
     } else {
-      const all = [];
-      for (const byMaterial of sorted) { const list = byMaterial.get(key); if (list) all.push(...list); }
-      meshOf(key, all, group, `level:${key}`);
+      const from = (first, last) => {
+        const all = [];
+        for (let i = first; i <= last; i++) { const list = sorted[i].get(key); if (list) all.push(...list); }
+        return all;
+      };
+      if (!sideGroups) meshOf(key, from(0, sorted.length - 1), group, `level:${key}`);
+      else {
+        const { sector } = level.passage;
+        [from(0, sector), from(sector, sorted.length - 1)].forEach((list, i) => {
+          if (list.length) meshOf(key, list, sideGroups[i], `level:${key}:${i ? 'north' : 'south'}`);
+        });
+      }
     }
   }
+  for (const byMaterial of sorted) for (const list of byMaterial.values()) for (const g of list) g.dispose();
   for (const kit of kits) kit.buckets.clear();
+  if (bus) { stats.meshes += bus.meshes; stats.triangles += bus.triangles; }
 
   // ---- doors: one mesh each, which changes with the door's step ----
   /** The geometry of everything a throw-away kit holds under one material. */
@@ -456,6 +513,7 @@ export function createLevelWorld(ctx, level, options = {}) {
   }
 
   const doorMeshes = {};
+  const lift = {};                   // shutter id -> how far it is up, 0 to 1
   const gateSteps = {};
   const gateSlides = {};             // door id -> the geometry of a gate between two steps
   for (const id of Object.keys(level.doors)) {
@@ -499,6 +557,7 @@ export function createLevelWorld(ctx, level, options = {}) {
     if (door.kind === 'shutter') {
       const from = door.step ? 1 : 0;                              // 1: up
       const up = from + (1 - 2 * from) * t;
+      lift[door.id] = up;
       mesh.scale.y = SHUTTER.stub + (door.h - SHUTTER.stub) * (1 - up);
       mesh.updateMatrix();
     } else if (t <= 0 || door.step >= door.steps) {
@@ -550,20 +609,23 @@ export function createLevelWorld(ctx, level, options = {}) {
   glowMesh.frustumCulled = false;                    // its instances stand all along the chapter
   const haloOf = [];                                 // glow index -> its point among the halos, or -1
   const haloAt = [];
-  {
-    const m = new THREE.Matrix4();
-    const q = new THREE.Quaternion();
-    const up = new THREE.Vector3(0, 1, 0);
-    const pos = new THREE.Vector3();
-    const size = new THREE.Vector3();
-    glows.forEach((g, i) => {
-      q.setFromAxisAngle(up, g.ry);
-      m.compose(pos.set(g.x, g.y, g.z), q, size.set(g.sx, g.sy, g.sz));
-      glowMesh.setMatrixAt(i, m);
-      haloOf.push(g.halo ? haloAt.length / 3 : -1);
-      if (g.halo) haloAt.push(g.x, g.y, g.z);
-    });
+  const glowAt = new THREE.Matrix4();
+  const glowTurn = new THREE.Quaternion();
+  const glowUp = new THREE.Vector3(0, 1, 0);
+  const glowPos = new THREE.Vector3();
+  const glowSize = new THREE.Vector3();
+  /** Glow i's instance, where its record has it. */
+  function setGlow(i) {
+    const g = glows[i];
+    glowTurn.setFromAxisAngle(glowUp, g.ry);
+    glowAt.compose(glowPos.set(g.x, g.y, g.z), glowTurn, glowSize.set(g.sx, g.sy, g.sz));
+    glowMesh.setMatrixAt(i, glowAt);
   }
+  glows.forEach((g, i) => {
+    setGlow(i);
+    haloOf.push(g.halo ? haloAt.length / 3 : -1);
+    if (g.halo) haloAt.push(g.x, g.y, g.z);
+  });
   const haloGeometry = new THREE.BufferGeometry();
   haloGeometry.setAttribute('position', new THREE.BufferAttribute(new Float32Array(haloAt), 3));
   haloGeometry.setAttribute('color', new THREE.BufferAttribute(new Float32Array(haloAt.length), 3));
@@ -581,6 +643,16 @@ export function createLevelWorld(ctx, level, options = {}) {
   stats.meshes += 1;
   stats.glows = glows.length;
   stats.halos = haloAt.length / 3;
+
+  /** Glow i somewhere else, its halo with it: a lamp of something that drives. */
+  function moveGlow(i, x, y, z, ry) {
+    Object.assign(glows[i], { x, y, z, ry });
+    setGlow(i);
+    glowMesh.instanceMatrix.needsUpdate = true;
+    if (haloOf[i] < 0) return;
+    haloGeometry.attributes.position.setXYZ(haloOf[i], x, y, z);
+    haloGeometry.attributes.position.needsUpdate = true;
+  }
 
   /** Paint glow i as it stands: lit in its own colour, or dark; its halo with it. `level` dims it. */
   function paintGlow(i, strength = 1) {
@@ -747,6 +819,26 @@ export function createLevelWorld(ctx, level, options = {}) {
   // ---- showing, hiding, the frame ----
   let shown = false;
 
+  // The two sides of the level's passage. The room is in both: from inside it the street is drawn
+  // while its shutter is up, and else the yard's side, which is the smaller; what stands in the
+  // yard's own sectors is there once the way to it begins to open. (Both shutters up at once is
+  // no state of a run: then both sides are drawn.)
+  const way = level.passage;
+  const middle = (id) => (level.doors[id].r[1] + level.doors[id].r[3]) / 2;
+  function showSides(z) {
+    const south = lift[way.south] > 0;
+    const north = lift[way.north] > 0;
+    const before = z > middle(way.south);
+    const beyond = z < middle(way.north);
+    const street = before || south;
+    const yard = beyond || (north && south) || (!before && !south);
+    sideGroups[0].visible = street;
+    sideGroups[1].visible = yard;
+    for (let i = 0; i < sectorGroups.length; i++) {
+      if ((i < way.sector && !street) || (i > way.sector && !(beyond || (yard && north)))) sectorGroups[i].visible = false;
+    }
+  }
+
   function showSectors() {
     const z = camera.position.z;
     for (let i = 0; i < sectorGroups.length; i++) {
@@ -754,6 +846,7 @@ export function createLevelWorld(ctx, level, options = {}) {
       const away = z > s.maxZ ? z - s.maxZ : z < s.minZ ? s.minZ - z : 0;
       sectorGroups[i].visible = away <= level.drawDistance;
     }
+    if (way) showSides(z);
   }
 
   // Four regions of the arena's atlas hang in this town too. While the chapter is shown on the
@@ -768,7 +861,7 @@ export function createLevelWorld(ctx, level, options = {}) {
     const want = lang === 'en' ? 'en' : 'zh';
     if (signs.lang === want) return;
     // The first room's at once, the rest a few regions a frame (update).
-    signs = townSigns(want, signs.canvas);
+    signs = townSigns(want, signs.canvas, yardSigns);
     signs.paint(SIGNS_AT_START);
     townTexture.needsUpdate = true;
   }
@@ -790,7 +883,7 @@ export function createLevelWorld(ctx, level, options = {}) {
   function setVisible(on) {
     const now = !!on;
     // The signs follow the page's language, asked at every showing (a start of a run).
-    if (now) { const lang = getLanguage(); townIn(lang); arenaIn(lang === 'en'); } else arenaIn(false);
+    if (now) { const lang = getLanguage(); townIn(lang); arenaIn(lang === 'en'); if (bus) bus.speak(lang); } else arenaIn(false);
     if (now && !shown) {
       // The moon stands where the arena has it at this moment; the offset is taken afresh at every
       // showing, and the arena's own setVisible(true) puts light and target back.
@@ -815,6 +908,7 @@ export function createLevelWorld(ctx, level, options = {}) {
     showSectors();
     followMoon();
     stepLights(dt > 0 ? dt : 0);
+    if (bus) bus.update(dt);
   }
 
   // ---- ray casting: the ground and every collider that stops a bullet, as in the arena ----
@@ -853,6 +947,7 @@ export function createLevelWorld(ctx, level, options = {}) {
 
   function dispose() {
     setVisible(false);
+    if (bus) bus.dispose();
     const geometries = new Set();
     group.traverse((object) => { if ((object.isMesh || object.isPoints) && object.geometry) geometries.add(object.geometry); });
     for (const id of Object.keys(gateSteps)) for (const geometry of gateSteps[id]) if (geometry) geometries.add(geometry);
@@ -896,6 +991,7 @@ export function createLevelWorld(ctx, level, options = {}) {
     setLampLevel,
     setLampFlicker,
     setSignal,
+    bus,
     targetBoxes,
     dispose,
     level,

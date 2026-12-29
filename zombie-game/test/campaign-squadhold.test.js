@@ -1,15 +1,17 @@
 // The gate's hold beside companions (src/campaign/squad.js, holdHere; the places are level data,
 // an event's `posts`): while the gate opens the town comes up the road behind the squad, so the
 // companions stand on the gate's side of the player and not before the gun, two of them at the
-// wall's ends beside the opening, and everybody falls in behind when the player goes through.
+// places the level gives (at the wall's ends beside the opening; on the way that goes on to the bus,
+// which is the form these scenes play, the left one before the opening), and everybody falls in
+// behind when the player goes through.
 // The stage is tools/lib/squad-stage.js, with nobody else on the road. Run: npm test
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { CONFIG } from '../src/config.js';
 import { stage, withSquad, noLead, storageStandIn, STEP, NORTH, SOUTH } from '../tools/lib/squad-stage.js';
 import { compileLevel, lintLevel } from '../src/campaign/level.js';
+import { LEVEL, LEVEL_YARD } from '../src/campaign/levels/c1-oldstreet.js';
 
-const { LEVEL } = await import('../src/campaign/levels/c1-oldstreet.js').then((m) => ({ LEVEL: m.default || Object.values(m)[0] }));
 const S = CONFIG.campaign.squad;
 const G = CONFIG.campaign.events.gate;
 const P = CONFIG.player;
@@ -32,7 +34,7 @@ function yard(x = 6, z = -229) {
   return { ...s, level, gate, event, at, off, goal, ahead };
 }
 
-test('posts: the level\'s two places are at the wall\'s ends beside the opening, clear of the way through, of the leaves and of the control box; a level names no other slot, and the lint holds each to open ground', () => {
+test('posts: where the chapter ends in the waiting hall the two places are at the wall\'s ends beside the opening, clear of the way through, of the leaves and of the control box; a level names no other slot, and the lint holds each to open ground', () => {
   const level = compileLevel(LEVEL);
   const event = level.events.find((e) => e.kind === 'gate');
   const r = level.doors.gate.r;
@@ -53,15 +55,36 @@ test('posts: the level\'s two places are at the wall\'s ends beside the opening,
   assert.equal(compileLevel({ ...LEVEL, events: LEVEL.events.map(({ posts, ...e }) => e) }).events[0].posts.left, undefined, 'and a level may have none');
 });
 
-test('hold: when the control box is worked two go to the wall\'s ends and the third behind the player; nobody stands before the gun, in the way through or at the box', () => noLead(() => {
+test('posts: on the way that goes on to the bus the left one stands before the opening, among the others, so that whoever falls there has somebody near; clear of the leaves and of the control box, and the right one where it was', () => noLead(() => {
+  const s = yard();
+  assert.ok(s.level.events.some((e) => e.kind === 'bus'), 'the form these scenes play');
+  const { left, right } = s.event.posts;
+  const r = s.level.doors.gate.r;
+  assert.ok(left.x > r[0] + 2 && left.x < r[2] - 2 && left.z > r[3] + 1 + P.radius && left.z < r[3] + 3, `${left.x}, ${left.z}`);
+  assert.ok(Math.hypot(left.x - s.event.x, left.z - s.event.z) > S.clear + 1);
+  const old = compileLevel(LEVEL).events.find((e) => e.kind === 'gate').posts;
+  assert.deepEqual(right, old.right);
+  s.gate.start();
+  s.run(8);
+  // The player works at the box: nobody is farther from them than a few steps, and each has another nearer than that.
+  const all = [s.player.pos, s.at('zhou'), s.at('hui'), s.at('shitou')];
+  const far = (a, b) => Math.hypot(a.x - b.x, a.z - b.z);
+  assert.ok(far(s.at('hui'), left) < 0.5);
+  for (const p of all) {
+    assert.ok(far(p, s.player.pos) < 5.5, `${far(p, s.player.pos).toFixed(1)} m from the player`);
+    assert.ok(Math.min(...all.filter((q) => q !== p).map((q) => far(p, q))) < 4, 'and somebody nearer');
+  }
+}));
+
+test('hold: when the control box is worked two go to the level\'s places and the third behind the player; nobody stands before the gun, in the way through or at the box', () => noLead(() => {
   const s = yard();
   // On the road the slots lie behind somebody who walks north: before the gun of one who looks back south.
   assert.ok(['zhou', 'hui', 'shitou'].filter((id) => s.ahead(id) > 0.5).length >= 2, 'before the hold they stand as on the road');
   assert.ok(s.off('hui', s.event.posts.left) > 5);
   assert.equal(s.gate.start(), true);
   s.run(6);
-  assert.ok(s.off('hui', s.event.posts.left) < 0.5, `hui is ${s.off('hui', s.event.posts.left).toFixed(2)} m from the west end`);
-  assert.ok(s.off('shitou', s.event.posts.right) < 0.5, `shitou is ${s.off('shitou', s.event.posts.right).toFixed(2)} m from the east end`);
+  assert.ok(s.off('hui', s.event.posts.left) < 0.5, `hui is ${s.off('hui', s.event.posts.left).toFixed(2)} m from her place`);
+  assert.ok(s.off('shitou', s.event.posts.right) < 0.5, `shitou is ${s.off('shitou', s.event.posts.right).toFixed(2)} m from theirs`);
   assert.ok(Math.hypot(s.at('zhou').x - s.player.pos.x, s.at('zhou').z - s.player.pos.z) < S.slots.rear + 0.5, 'zhou keeps by the player');
   const r = s.level.doors.gate.r;
   s.run(6, () => {

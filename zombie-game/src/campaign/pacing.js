@@ -154,13 +154,15 @@ export function gateHold(cfg, event) {
  *     inputs.ammo       the human's reserve as a share of its most, 0 to 1
  *     inputs.spare      true while somebody carries a medicine box
  *     inputs.shutter    true in the one update in which a shutter has opened
+ *     inputs.sealed     true while the squad stands in a shelter on the way, both its shutters down:
+ *                       the director rests from that step on, until a shutter opens
  *     inputs.hold       null, or the running event as gateHold() describes it
  *     inputs.alarm      true in the one update after an alarm has rung (the Gong-Beater's): a Quiet,
  *                       a Dread or a Lull becomes a tide at once. A tide that runs and an event's hold
  *                       go on as they are, and before the player's first steps (tide.firstAfter) there
  *                       is none either
  *     Returns the orders of this step. The list is reused: read it before the next update.
- *       {kind: 'spawn', type, side: 'ahead' | 'behind' | 'entry', why: 'dread' | 'tide' | 'hold' | 'notice'}
+ *       {kind: 'spawn', type, side: 'ahead' | 'behind' | 'entry', why: 'dread' | 'tide' | 'hold' | 'notice' | 'big'}
  *       {kind: 'warn', side, seconds}       a tide's first pulse comes from `side` in `seconds`
  *       {kind: 'drop', why}                 orders of that kind that still wait are given up
  *       {kind: 'item', spot, item}          put a 'box' or 'ammo' on item spot number `spot`
@@ -220,6 +222,7 @@ export function createPacing(cfg, rng) {
   let holdPauses = 0;
   let pauseLeft = 0;
   let noticesSeen = 0;
+  let bigSeen = 0;            // the big ones an event has called that were ordered (hold.big)
   let owed = 0;
   // The first tide's wait, and the Dreads that pass.
   let clock = 0;              // the chapter's clock as the director knows it
@@ -468,6 +471,8 @@ export function createPacing(cfg, rng) {
     if (pauseLeft > 0) return;
     // What a notice calls up comes whatever the count; it only waits for room in the level.
     while (owed > 0 && room > 0) { spawn('runner', hold.noticeSide || holdSide(hold.sides), 'notice'); owed--; room--; }
+    // One big one, where an event calls it (the bus's: src/campaign/bus.js): once, whatever the count.
+    if (hold.big > bigSeen && room > 0) { bigSeen = hold.big; spawn('brute', hold.noticeSide || holdSide(hold.sides), 'big'); room--; }
     if (!due) return;
     const target = Math.round(lerp(hold.awake[0], hold.awake[1], clamp01(hold.rise)));
     const count = Math.min(hold.refill, target - inputs.awake - inputs.pending - countSpawns(), room);
@@ -502,6 +507,15 @@ export function createPacing(cfg, rng) {
       dwellMark = metres;
       toQuiet('shutter', D.quiet.afterShutter);
     }
+    if (inputs.sealed && !resting) {
+      // A shelter on the way has shut behind the squad: whatever ran is over, and the director
+      // rests as it does before a chapter's first shutter, until another one goes up.
+      if (state === 'tide' || state === 'hold' || state === 'dread') orders.push({ kind: 'drop', why: state });
+      if (tide && tide.end === null) { tide.end = 'shelter'; tide.seconds = time - tide.at; }
+      tide = null;
+      toQuiet('shelter', D.quiet.length);
+      resting = true;
+    }
     if (resting) return orders;
     clock = Number.isFinite(inputs.clock) ? inputs.clock : clock + dt;
 
@@ -515,6 +529,7 @@ export function createPacing(cfg, rng) {
       holdPauses = 0;
       pauseLeft = 0;
       noticesSeen = 0;
+      bigSeen = 0;
       owed = 0;
     } else if (!inputs.hold && state === 'hold' && !ebbing) {
       ebb('over', 'hold');
@@ -580,7 +595,9 @@ export function createPacing(cfg, rng) {
     const level = info.level;
     solo = info.solo !== false;
     tideMul = info.touch ? cfg.touch.tideMul : 1;
-    length = level && level.length > 0 ? level.length : 1;
+    // How far along a run is, 0 to 1, is measured against the way the numbers were set on
+    // (level.paceLength: the whole of it, unless the level goes on beyond).
+    length = level && level.paceLength > 0 ? level.paceLength : level && level.length > 0 ? level.length : 1;
     itemSpots = level ? level.spots.item : [];
     metres = Number.isFinite(info.metres) ? info.metres : 0;
     progress = clamp01(metres / length);

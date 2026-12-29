@@ -29,13 +29,22 @@
 //            among them is 'sure' and names its kind, so that the thing always lies; at most one
 //            weapon spot is among them, and the room's shutter does not go up while its gun lies
 //            there (src/campaign/doors.js)
-//   checkpoints [{id, at, yaw?, door?, zh?, en?, spawn [[x, z] x 4]}]   yaw: where a run that starts there looks;
-//            without one it is the start's own view
+//   checkpoints [{id, at, yaw?, door?, shut?, zh?, en?, spawn [[x, z] x 4]}]   yaw: where a run that starts there
+//            looks; without one it is the start's own view. door: the door an event opens, behind
+//            which the place lies. shut: a shelter's shutter, pulled down from inside behind the
+//            whole squad: the place counts when it is down, and the way goes on by another door
 //   events  [{id, kind, at, door?, seconds, posts?}]   kind: 'gate' | 'bus'; posts {left, right}: the
 //            places [x, z] the companions of those slots keep while the event's hold runs
 //   rounds  [{id, zone, path: [[x, z], ...]}]     loops the Gong-Beater walks, from each corner straight to
 //            the next and from the last to the first; it walks one of them, either way about
 //   variants [{id, solids, props}]                added to the level; each must pass the lint too
+//   paceTo  a route point's id: how far along a run is, for the director, is measured against the
+//            way to that point (against the whole way when absent)
+//   passage {south, north, z}  a room between two shutters that are never up together: what lies on one
+//            side of it is not seen from the other, and is not drawn. south, north: its doors' ids;
+//            z: where the room's outer south wall begins; the sectors are cut there once more
+//   grown   {item?, weapon?, dormant?}            the lists of spots that were longer than this when
+//            checkpoints of this chapter were already stored: how long each was before
 //   lint    {sightMax?, sight?, narrow?}          what the lint lets this chapter keep:
 //            sightMax  the longest line of sight, in metres (80 when absent)
 //            sight     [{between: [zone, zone], max, why}]  lines from one zone to the other may be
@@ -71,6 +80,7 @@ const PROP_COLLIDERS = {
     { box: [-0.45, 1.35, -0.88, 0.88], minY: 1.0, maxY: 1.64, solid: false, tag: 'car' },
   ],
   busWreck: [{ box: [-5.75, 5.75, -1.275, 1.275], maxY: 3.05, tag: 'bus' }],
+  routeBus: [{ box: [-5.75, 5.75, -1.275, 1.275], maxY: 3.05, tag: 'bus' }],                // the Route 13 bus of the bus yard (src/campaign/routebus.js)
   tankerTruck: [{ box: [-5.5, 5.5, -1.3, 1.3], maxY: 3.05, tag: 'tanker' }],
   // The container builder registers nothing (stacks share a collider); its caller does, and for
   // a level that caller is this table. 2.44 m wide and 2.59 m high, as the arena's containers are.
@@ -190,6 +200,9 @@ function withVariant(data, variantId) {
  *   zoneAt(x, z)        the smallest zone that holds the point, or null
  *   route      [{id, index, x, z, zh, en, optional, zone, metres}],  length: metres of the whole way
  *   legs       [{from, to, metres}] between the route points that are not optional
+ *   paceLength metres of the way to the point `paceTo` names, or the length of the whole way
+ *   passage    {south, north, sector}: the ids of its two doors and the sector of their room, or null
+ *   grown      as given, {} when the level gives none
  *   spots      {dormant, item, weapon, drum, hold, entry}: [{x, z, zone, metres, ...own fields}];
  *              an item spot and a weapon spot carry `gear` (true: a thing of the first room)
  *   lamps      [{x, z, zone, arm, dirX, dirZ, dead, sector, collider, stand: {x, z}}]  stand: under its
@@ -200,7 +213,7 @@ function withVariant(data, variantId) {
  *   snuff [{zone, lamps: [index into lamps], fuse: index into fuses or -1}]
  *   rounds [{id, zone, path: [{x, z}], length, metres: [from, to] | null}]  length: metres once
  *      round; metres: how far along the way it begins and ends
- *   checkpoints [{id, x, z, yaw (a number or null), door, zh, en, zone, metres, spawn [{x, z}]}]
+ *   checkpoints [{id, x, z, yaw (a number or null), door, shut, zh, en, zone, metres, spawn [{x, z}]}]
  *   events     [{...own fields, x, z, zone, metres, posts: {slot: {x, z}}}]
  *   sectors    [{index, minZ, maxZ}], counted from the start;  sectorAt(z): the index
  *
@@ -221,12 +234,16 @@ export function compileLevel(data, options = {}) {
   const colliders = [];
 
   // ---- sectors: strips across the level, counted from the start (the south end) ----
-  const sectorCount = Math.max(1, Math.ceil((B.maxZ - B.minZ) / src.sectorLength - 1e-9));
-  const sectors = [];
-  for (let i = 0; i < sectorCount; i++) {
-    sectors.push({ index: i, maxZ: B.maxZ - i * src.sectorLength, minZ: Math.max(B.minZ, B.maxZ - (i + 1) * src.sectorLength) });
+  // A level with a passage has one cut more, before its room (`passage`, below).
+  const cuts = [];
+  for (let z = B.maxZ - src.sectorLength; z > B.minZ + 1e-9; z -= src.sectorLength) cuts.push(z);
+  if (src.passage) {
+    if (!(src.passage.z < B.maxZ && src.passage.z > B.minZ)) fail(src, 'passage needs the z where its room begins');
+    cuts.push(src.passage.z);
+    cuts.sort((a, b) => b - a);
   }
-  const sectorAt = (z) => Math.min(sectorCount - 1, Math.max(0, Math.floor((B.maxZ - z) / src.sectorLength)));
+  const sectors = [B.maxZ, ...cuts].map((z, i) => ({ index: i, maxZ: z, minZ: i < cuts.length ? cuts[i] : B.minZ }));
+  const sectorAt = (z) => { let i = 0; while (i < cuts.length && z <= cuts[i]) i++; return i; };
 
   // ---- zones ----
   const zones = src.zones.map((zone, index) => {
@@ -396,6 +413,10 @@ export function compileLevel(data, options = {}) {
     legs.push({ from: a.id, to: b.id, metres: a.metres === null || b.metres === null ? null : b.metres - a.metres });
   }
 
+  const paced = src.paceTo ? route.find((p) => p.id === src.paceTo) : null;
+  if (src.paceTo && !paced) fail(src, `paceTo names the route point "${src.paceTo}", which does not exist`);
+  const paceLength = paced && paced.metres > 0 ? paced.metres : Number.isFinite(whole) ? whole : null;
+
   // ---- spots ----
   const S = src.spots || {};
   const points = (list, what) => (list || []).map((p, i) => { checkPoint(src, p, `${what} spot ${i}`); return placed(p[0], p[1]); });
@@ -427,11 +448,13 @@ export function compileLevel(data, options = {}) {
   const checkpoints = (src.checkpoints || []).map((cp, i) => {
     if (!cp.id) fail(src, `checkpoint ${i} has no id`);
     checkPoint(src, cp.at, `checkpoint "${cp.id}"`);
-    if (cp.door && !doors[cp.door]) fail(src, `checkpoint "${cp.id}" names the door "${cp.door}", which does not exist`);
+    for (const id of [cp.door, cp.shut]) if (id && !doors[id]) fail(src, `checkpoint "${cp.id}" names the door "${id}", which does not exist`);
+    // The room is the one that shutter's chain hangs in: whoever pulls it is at the checkpoint.
+    if (cp.shut && !(doors[cp.shut].chain && doors[cp.shut].chain.zone === zoneIdAt(cp.at[0], cp.at[1]))) fail(src, `checkpoint "${cp.id}" counts when "${cp.shut}" is down, but that shutter has no chain in its room`);
     if (!Array.isArray(cp.spawn) || cp.spawn.length !== SQUAD_SIZE) fail(src, `checkpoint "${cp.id}" needs ${SQUAD_SIZE} spawn points`);
     cp.spawn.forEach((p, k) => checkPoint(src, p, `checkpoint "${cp.id}" spawn ${k}`));
     if (cp.yaw !== undefined && !Number.isFinite(cp.yaw)) fail(src, `checkpoint "${cp.id}" has a yaw that is no number`);
-    return { id: cp.id, ...placed(cp.at[0], cp.at[1]), yaw: Number.isFinite(cp.yaw) ? cp.yaw : null, door: cp.door || null, zh: cp.zh || null, en: cp.en || null, spawn: cp.spawn.map((p) => ({ x: p[0], z: p[1] })) };
+    return { id: cp.id, ...placed(cp.at[0], cp.at[1]), yaw: Number.isFinite(cp.yaw) ? cp.yaw : null, door: cp.door || null, shut: cp.shut || null, zh: cp.zh || null, en: cp.en || null, spawn: cp.spawn.map((p) => ({ x: p[0], z: p[1] })) };
   });
 
   const events = (src.events || []).map((e, i) => {
@@ -485,6 +508,16 @@ export function compileLevel(data, options = {}) {
 
   for (const id of Object.keys(doors)) setDoor(id, options.doors === 'open' ? doors[id].steps : 0);
 
+  // ---- a room between two shutters: the world draws the two sides of it apart ----
+  let passage = null;
+  if (src.passage) {
+    const [south, north] = [src.passage.south, src.passage.north].map((id) => { if (!doors[id]) fail(src, `passage names the door "${id}", which does not exist`); return doors[id]; });
+    const sector = sectorAt((north.r[1] + north.r[3]) / 2);
+    if (!(north.r[3] < south.r[1] && south.r[3] <= src.passage.z)) fail(src, 'the doors of the passage do not lie north of its z, the south one first');
+    if (sectorAt((south.r[1] + south.r[3]) / 2) !== sector) fail(src, 'the two doors of the passage lie in different sectors');
+    passage = { south: south.id, north: north.id, sector };
+  }
+
   // ---- what the lint lets this chapter keep ----
   const given = src.lint || {};
   const sightMax = given.sightMax === undefined ? SIGHT_MAX_DEFAULT : given.sightMax;
@@ -511,6 +544,7 @@ export function compileLevel(data, options = {}) {
     grid, colliders, solids, doors, setDoor,
     zones, zoneAt,
     route, legs, length: Number.isFinite(whole) ? whole : null,
+    paceLength, passage, grown: { ...(src.grown || null) },
     spots, lamps, props,
     dress: (src.dress || []).map((d) => ({ ...d })),
     fuses, snuff, rounds,

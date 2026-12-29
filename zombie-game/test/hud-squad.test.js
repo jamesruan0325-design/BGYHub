@@ -11,7 +11,7 @@ import { setLanguage, getLanguage, stringTables } from '../src/i18n.js';
 import { SPEAKERS } from '../src/campaign/squadtalk.js';
 import {
   SQUAD_MARKS, SQUAD_ORDER, SQUAD_MARK_KEY, TROUBLE_REACH, plateOf, helperOf, bearingOf, troubleDeg, promptOnMate, downWord, lampsOf, laneLimit, squadMarkup,
-  helpStands, comingMetres, marksHit, boxWaits, markOf, coachKey, coachParams,
+  helpStands, comingMetres, marksHit, boxWaits, markOf, coachKey, coachParams, leftLine,
 } from '../src/hud.js';
 
 const H = CONFIG.campaign.squadHud;
@@ -375,4 +375,21 @@ test('the three first-time lines of a run with companions: their words in both l
     assert.deepEqual(coachParams({ n: 25 }), { n: 25 }, 'a line with numbers keeps them');
     assert.equal(coachParams(null), null);
   } finally { setLanguage(was); }
+});
+
+test('the result of a chapter that ends on the bus names whoever is not on it: one, two or three, and nobody when all are', () => {
+  const was = getLanguage();
+  try {
+    setLanguage('zh');
+    assert.deepEqual([leftLine([]), leftLine(undefined), leftLine(['hui']), leftLine(['hui', 'shitou'])], ['', '', '没上车：阿慧', '没上车：阿慧、石头']);
+    setLanguage('en');
+    assert.equal(leftLine([]), '');
+    for (const left of [['zhou'], ['hui'], ['shitou'], ['zhou', 'hui', 'shitou']]) {
+      const line = leftLine(left);
+      for (const id of SQUAD_ORDER) assert.equal(line.includes(stringTables().en[`campaign.squad.name.${id}`].replace(/ /g, '\u00a0')), left.includes(id), `${line} / ${id}`);
+    }
+  } finally { setLanguage(was); }
+  // And the end screen has the line from there, for every such chapter.
+  const hud = fs.readFileSync(new URL('../src/hud.js', import.meta.url), 'utf8');
+  assert.match(hud, /else if \(byBus\) \{\s*line = leftLine\(end\.left\);/);
 });

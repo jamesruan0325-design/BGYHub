@@ -8,8 +8,15 @@
 // goes to them (indices of the level's lamps), the lamps that are out now, and whether it is over with
 // (it was killed, or it has run home). It is made when the player is within `within` metres of its
 // zone's first lamp, on a hidden place ahead from which a way leads to its lamps; when the player
-// is past the last lamp before there was one, it does not come. A hold asks for one in a zone of its
-// own (call() below): then it comes at once, from whichever side has a hidden place.
+// is past the last lamp before there was one, it does not come.
+//
+// A hold may ask for one in a zone of its own (call() below; the bus's: src/campaign/bus.js), whatever
+// became of the one on the way. It goes for all the lamps of that zone, not for `lamps` of them: when
+// nobody stops it, what the hold is about is the last lit thing there. Where the zone has entries of
+// its own it comes by one of them, as everybody does in that hold, and by nothing else: with no
+// survivor's eye on the place, director.spawn.entryClear metres from all of them, and a way from there to the
+// lamps. While none is like that it waits, and when the hold wants it no more (callOff()) before
+// one was, it does not come.
 //
 // What it does. It runs to a lamp and works at it with the hook for `strike` seconds. That lamp stutters
 // meanwhile (stutter() below), and is out when the hook comes down. After `lamps` lamps, or when no
@@ -24,7 +31,11 @@
 //
 // The dark. With `dark` lamps of a zone out, hidden places in it may be used from
 // director.spawn.darkBandMin metres (dark() below, read by src/campaign/road.js). It is over when
-// fewer are out.
+// fewer are out. In a hold whose infected come by fixed entries the rule is the same for those: no new
+// place is opened, and each of them may be used by somebody who stands that near to it unseen.
+//
+// Beyond the room the squad shuts itself in (shut() below) nothing of a street's dark is left: its lamps
+// burn, its box is wanted by nobody, and nothing of it is stored.
 //
 // The fuse box of a zone can be worked while a lamp of its zone is out: rules.fuseTime seconds, by
 // standing still beside it or with USE (src/campaign/use.js). Then the lamps come on again one after
@@ -162,9 +173,11 @@ export function createSnuffer(ctx, host, desk) {
     }
   }
 
-  /** The box that is wanted, the nearest to the player where two zones are dark, or null. */
+  /** The box that is wanted, the nearest to the player where two zones are dark, or null (to whoever sits in the bus none is). */
   function wanted() {
     const you = desk.survivors[0];
+    const bus = host.part('bus');
+    if (bus && bus.safe) return null;
     let best = null;
     let bestD = Infinity;
     for (const f of desk.level.fuses) {
@@ -232,12 +245,26 @@ export function createSnuffer(ctx, host, desk) {
 
   const somebodyAt = (x, z) => desk.survivors.some((s) => s.alive !== false && Math.hypot(s.x - x, s.z - z) < 1);
 
+  /** How many lamps it puts out before it goes home: all of the zone of a hold that asked for it. */
+  const most = () => (called ? plan.lamps.length : N.lamps);
+
+  /**
+   * Where one that was called comes from: an entry of the zone's own, any that lies right now, or null.
+   * Undefined where the zone has none.
+   */
+  function byEntry() {
+    const own = (x, z) => desk.zoneAt(x, z) === plan.zone;
+    if (!desk.level.spots.entry.some((e) => own(e.x, e.z))) return undefined;
+    const at = desk.entry('snuffer', null);
+    return at && own(at.x, at.z) ? at : null;
+  }
+
   /** The next lamp of its plan that burns and that it has not been to; without one, or with all it may put out, home. */
   function next(z) {
     const own = z.mind.own;
     own.least = Infinity;
     own.late = 0;
-    const lamp = own.turn < N.lamps ? plan.lamps.find((i) => !own.been.includes(i) && !plan.out.includes(i)) : undefined;
+    const lamp = own.turn < most() ? plan.lamps.find((i) => !own.been.includes(i) && !plan.out.includes(i)) : undefined;
     own.phase = lamp === undefined ? 'home' : 'run';
     if (lamp !== undefined) own.lamp = lamp;
   }
@@ -298,6 +325,13 @@ export function createSnuffer(ctx, host, desk) {
       shown.clear();
       for (const f of desk.level.fuses) signal(f.id, 1);
     },
+    /** The lamps that were about to come on again burn, all at once. */
+    end() {
+      for (const r of relit) for (const i of r.lamps) putOn(i);
+      relit.length = 0;
+      for (const one of coming) world.setLampFlicker(one.lamp, 1);
+      coming.length = 0;
+    },
     leave() {
       restore();
       for (const f of desk.level.fuses) world.setSignal(f.id, false);
@@ -308,6 +342,21 @@ export function createSnuffer(ctx, host, desk) {
     row() {
       const z = desk.alive('snuffer');
       return { zone: plan.zone, lamps: plan.lamps.slice(), out: plan.out.slice(), done: plan.done, lamp: z ? z.mind.own.lamp : null, box: wanted() };
+    },
+
+    /** The squad has shut itself in a room and goes on from there: no lamp behind it is out any more, and no plan is left. */
+    shut() {
+      restore();
+      plan.out.length = 0;
+      plan.done = true;
+      called = false;
+      later = null;
+    },
+
+    /** The hold wants none any more. One that is there already goes about its business. */
+    callOff() {
+      later = null;
+      if (called && !desk.alive('snuffer')) plan.done = true;
     },
 
     /**
@@ -333,7 +382,8 @@ export function createSnuffer(ctx, host, desk) {
     due(facts) {
       if (plan.done || facts.resting || !plan.lamps.some((i) => !plan.out.includes(i))) return null;
       if (!called && (facts.metres < first - N.within || facts.metres > last)) return null;
-      const at = desk.hidden('snuffer', 'ahead', N.band) || (called && desk.hidden('snuffer', 'behind', N.band)) || desk.entry('snuffer', 'ahead');
+      const way = called ? byEntry() : undefined;
+      const at = way !== undefined ? way : desk.hidden('snuffer', 'ahead', N.band) || (called && desk.hidden('snuffer', 'behind', N.band)) || desk.entry('snuffer', 'ahead');
       // It must be able to run there: a zone behind a shut gate has to wait until the gate moves.
       const to = before(plan.lamps.find((i) => !plan.out.includes(i)));
       return at && Number.isFinite(desk.way('snuffer').to(to.x, to.z).distanceTo(at.x, at.z)) ? at : null;

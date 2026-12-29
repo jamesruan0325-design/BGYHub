@@ -16,7 +16,13 @@
 //   the shutter of the shelter at the end of the way  stands open. It closes only from inside:
 //       every living survivor must stand inside the shelter, or the chain refuses and says why.
 //       Closing it finishes the chapter.
-//   any other shutter with a chain                    opens by its chain and stays open.
+//   the shutter a checkpoint names (`shut`: the waiting hall's, where the way goes on to the bus
+//       yard)   is worked by the same rule, and stays down. It ends nothing: the checkpoint part
+//       stores the place when it is down (src/campaign/checkpoint.js), the director rests
+//       (src/campaign/road.js), and the room's other shutter can be opened.
+//   any other shutter with a chain                    opens by its chain and stays open. One that
+//       hangs in the room of a `shut` shutter refuses until that one is down: the street never
+//       comes in at one door while the squad leaves by the other.
 //
 // The gate is a door too, but nobody's hand moves it: its event does (src/campaign/events.js).
 // At the start of a run this part only puts it where the run begins, shut.
@@ -29,7 +35,8 @@
 // the director awake: nobody is put on the road in front of a town that sleeps for ever.
 //
 // What leaves this part: 'campaign:door' {id, kind, step, open, resumed?} whenever a shutter has
-// moved (src/events.js), and snapshot(): {steps {id: step}, opened, closed, working}.
+// moved (src/events.js), and snapshot(): {steps {id: step}, opened, closed, working}. `closed`:
+// the shutter that is pulled down behind the squad is down.
 import { CONFIG } from '../config.js';
 
 /** The words on the prompt of a chain, and why a chain refuses (keys of src/lang/campaign.js). */
@@ -38,6 +45,7 @@ const VERB_CLOSE = 'campaign.use.close';
 const WHY_OUTSIDE = 'campaign.use.outside';       // somebody else is still on the road
 const WHY_DOORWAY = 'campaign.use.doorway';       // the one who pulls stands in the way of the shutter
 const WHY_GEAR = 'campaign.use.gear';             // the first room's gun still lies on its table
+const WHY_SOUTH = 'campaign.use.south';           // the room's other shutter still stands open
 
 /**
  * @param {object} ctx   the shared context (events, player)
@@ -54,7 +62,7 @@ export function createDoors(ctx, host) {
   let current = [];                   // the chains of the chapter being played
   let first = null;                   // the chain of the shutter the chapter starts behind, or null
   let opened = false;                 // that shutter has gone up in this run (or stood open when it began)
-  let closed = false;                 // the last shutter has come down: the chapter is finished
+  let closed = false;                 // the shutter behind the squad has come down: the chapter is finished, or goes on beyond the room
   let working = null;                 // id of the shutter whose chain is being worked
 
   /** True when the whole body of that survivor is inside the zone. */
@@ -116,13 +124,18 @@ export function createDoors(ctx, host) {
     const use = host.part('use');
     const route = level.route.filter((p) => !p.optional);
     const endZone = route.length ? route[route.length - 1].zone : null;
+    // The shutters that are pulled down behind the squad and open the way on: the checkpoints name them.
+    const shuts = level.checkpoints.map((cp) => cp.shut).filter((id) => id);
     const chains = [];
     for (const id of Object.keys(level.doors)) {
       const door = level.doors[id];
       if (door.kind !== 'shutter' || !door.chain) continue;
       const zone = level.zones.find((z) => z.id === door.chain.zone) || null;
-      const role = zone && zone.id === endZone ? 'close' : 'open';
-      const chain = { id, role, door, zone, x: door.chain.x, z: door.chain.z, stand: door.chain.stand, start: !!zone && zone.id === level.start.zone && role === 'open' };
+      const last = !!zone && zone.id === endZone;
+      const role = last || shuts.includes(id) ? 'close' : 'open';
+      // The shutter that must be down before this one goes up: the one of the same room.
+      const before = role === 'open' && zone ? shuts.map((k) => level.doors[k]).find((d) => d.chain.zone === zone.id) || null : null;
+      const chain = { id, role, last, door, zone, x: door.chain.x, z: door.chain.z, stand: door.chain.stand, start: !!zone && zone.id === level.start.zone && role === 'open' };
       const mine = () => host.chapter === chapter && host.playing;
       const show = (progress) => {
         working = progress > 0 ? id : working === id ? null : working;
@@ -137,8 +150,9 @@ export function createDoors(ctx, host) {
         // use control alone, held; whoever means to leave the rest behind still can.
         get still() { return !(chain.start && roomLeft()); },
         on: () => mine() && door.step === 0,
-        // Only the chain of the shelter the chapter starts in has a reason to refuse.
-        blocked: chain.start ? whyNotYet : undefined,
+        // The chain of the shelter the chapter starts in has a reason to refuse, and so has one
+        // that hangs in a room whose way in still stands open.
+        blocked: chain.start ? whyNotYet : before ? () => (before.step > 0 ? WHY_SOUTH : null) : undefined,
         work: show,
         done() {
           working = null;
@@ -156,7 +170,7 @@ export function createDoors(ctx, host) {
           closed = true;
           host.setDoor(id, 0);
           moved(door);
-          host.finish();
+          if (last) host.finish();
         },
       };
       if (use) use.offer(chain.thing);
@@ -169,7 +183,6 @@ export function createDoors(ctx, host) {
     const level = chapter.level;
     current = byChapter.get(chapter) || [];
     first = current.find((c) => c.start) || null;
-    closed = false;
     working = null;
     const checkpoint = host.part('checkpoint');
     const kept = checkpoint && checkpoint.resume ? checkpoint.resume.doors : null;
@@ -183,6 +196,8 @@ export function createDoors(ctx, host) {
       host.setDoor(id, step);
       chapter.world.setDoorTravel(id, 0);
     }
+    // A run that begins at the checkpoint behind that shutter finds it down.
+    closed = current.some((c) => c.role === 'close' && c.door.step === 0);
     // A chapter with no shutter to leave by is on the road from its first step.
     opened = false;
   }

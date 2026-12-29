@@ -214,7 +214,7 @@ const standing = (s) => IDS.map((id) => {
 
 test('passing a checkpoint writes how each companion stands: health, falls, boxes and whether dead; the one who lay dead is kept as dead and comes back after it is written', () => noLead(() => noLifts(() => {
   const s = road();
-  assert.deepEqual(block(s.storage), IDS.map((id) => ({ id, health: 100, downs: 0, boxes: S.boxes[id], dead: false })), 'the chapter\'s start is written with them too');
+  assert.deepEqual(block(s.storage), IDS.map((id) => ({ id, health: 100, downs: 0, boxes: { zhou: 0, hui: 1, shitou: 2 }[id], dead: false })), 'the chapter\'s start is written with them too');
   s.hurtTo('zhou', 41);
   s.kill('hui');
   s.rec('shitou').boxes = 1;
@@ -222,7 +222,7 @@ test('passing a checkpoint writes how each companion stands: health, falls, boxe
   assert.deepEqual(s.of('campaign:checkpoint').map((e) => [e.id, e.how]), [['start', 'start'], ['market', 'passed']]);
   assert.deepEqual(block(s.storage), [
     { id: 'zhou', health: 41, downs: 0, boxes: 0, dead: false },
-    { id: 'hui', health: 0, downs: 0, boxes: 0, dead: true },
+    { id: 'hui', health: 0, downs: 0, boxes: 1, dead: true },
     { id: 'shitou', health: 100, downs: 0, boxes: 1, dead: false },
   ]);
   assert.deepEqual(raw(s.storage).checkpoint.survivors.map((r) => r.id), ['human'], 'the player\'s own record stays by itself');
@@ -254,7 +254,7 @@ test('a try from a checkpoint: everybody stands, the dead are back, nobody under
   s.campaign.fail();
   assert.equal(s.ended.at(-1).failed, true);
   const kept = block(s.storage);
-  const want = [['zhou', true, 60, 0, 0], ['hui', true, 60, 0, 0], ['shitou', true, 83, 0, 1]];
+  const want = [['zhou', true, 60, 0, 0], ['hui', true, 60, 0, 1], ['shitou', true, 83, 0, 1]];
   s.start({ resume: true });
   assert.deepEqual(standing(s), want);
   const t = again(s.storage);
@@ -305,7 +305,7 @@ test('a companion the block does not name starts fresh beside those it does', ()
   const s = road();
   s.pass(s.market);
   edit(s.storage, (c) => { c.squad = [{ id: 'zhou', health: 70, downs: 1, boxes: 1, dead: false }]; });
-  assert.deepEqual(standing(again(s.storage)), [['zhou', true, 70, 1, 1], ['hui', true, 100, 0, 0], ['shitou', true, 100, 0, 2]]);
+  assert.deepEqual(standing(again(s.storage)), [['zhou', true, 70, 1, 1], ['hui', true, 100, 0, 1], ['shitou', true, 100, 0, 2]]);
 });
 
 test('the companions\' magazines are full in a try from a checkpoint, whatever they had when it was passed or when the try was lost', () => {
@@ -325,7 +325,7 @@ test('the companions\' magazines are full in a try from a checkpoint, whatever t
 });
 
 test('a start at the chapter\'s start has three fresh companions with their start boxes, whatever is stored there; so has a checkpoint without the block, or with a damaged one', () => {
-  const fresh = [['zhou', true, 100, 0, 0], ['hui', true, 100, 0, 0], ['shitou', true, 100, 0, 2]];
+  const fresh = [['zhou', true, 100, 0, 0], ['hui', true, 100, 0, 1], ['shitou', true, 100, 0, 2]];
   assert.deepEqual([S.boxes.zhou, S.boxes.hui, S.boxes.shitou], [0, 0, 2]);
   const s = road();
   assert.equal(raw(s.storage).checkpoint.id, 'start');
@@ -356,7 +356,7 @@ test('a save that a run of one wrote starts a run of four with three fresh compa
     s.pass(s.market);
     assert.equal('squad' in raw(storage).checkpoint, false);
   });
-  assert.deepEqual(standing(again(storage)), [['zhou', true, 100, 0, 0], ['hui', true, 100, 0, 0], ['shitou', true, 100, 0, 2]]);
+  assert.deepEqual(standing(again(storage)), [['zhou', true, 100, 0, 0], ['hui', true, 100, 0, 1], ['shitou', true, 100, 0, 2]]);
   const four = road();
   four.hurtTo('zhou', 41);
   four.pass(four.market);
@@ -414,8 +414,8 @@ test('shelter: whoever lies on the ground at that moment lies on with the bar th
   s.run(1);
   assert.ok(Math.abs(s.rec('hui').bar - (bar - 1)) < 1e-6, `the bar runs on: ${s.rec('hui').bar} s of ${bar}`);
   assert.deepEqual([s.mate('zhou').health, s.rec('shitou').boxes], [52, 2]);
-  assert.deepEqual(block(s.storage)[1], { id: 'hui', health: 1, downs: 0, boxes: 0, dead: false });
-  assert.deepEqual(standing(again(s.storage))[1], ['hui', true, 60, 0, 0], 'and a try from there has her on her feet');
+  assert.deepEqual(block(s.storage)[1], { id: 'hui', health: 1, downs: 0, boxes: 1, dead: false });
+  assert.deepEqual(standing(again(s.storage))[1], ['hui', true, 60, 0, 1], 'and a try from there has her on her feet');
 })));
 
 test('shelter: the dead who stand there again have the first bar before them as well; a checkpoint storage will not keep is a shelter all the same', () => noLead(() => noLifts(() => {

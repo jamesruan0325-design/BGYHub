@@ -192,7 +192,8 @@ test('coach, take: taken before it was told, the line is learned by doing: never
   assert.ok(next, 'something lies farther on');
   s.put(next.x, next.z + 3);
   s.run(C.show + C.gap + 1);
-  assert.deepEqual(s.told(), ['box']);
+  // (The Lamp-Snuffer walks this road in some runs, and has a line of its own: test/campaign-three.test.js.)
+  assert.deepEqual(s.told().filter((id) => id !== 'lamps'), ['box']);
   const again = stage({ storage });
   again.start();
   again.run(C.show + 1);
@@ -412,9 +413,9 @@ test('coach: a line the save has as taught is never said, whatever happens', () 
   const all = Object.fromEntries(COACH_LINES.map((id) => [id, true]));
   assert.deepEqual(run(40, all), []);
   assert.deepEqual([turns.waiting, turns.told], [[], []]);
-  // The seven of a run of one in their order, and before them the three of a run with companions.
-  assert.deepEqual(COACH_LINES.filter((id) => !SQUAD_LINES.includes(id)), ALL);
-  assert.deepEqual(COACH_LINES, [...SQUAD_LINES, ...ALL]);
+  // The seven of a run of one in their order, before them the four of a run with companions, after them the bus's.
+  assert.deepEqual(COACH_LINES.filter((id) => !SQUAD_LINES.includes(id)), [...ALL, 'bus']);
+  assert.deepEqual(COACH_LINES, [...SQUAD_LINES, ...ALL, 'bus']);
 });
 
 // ---- a scripted run ------------------------------------------------------------------------------------
@@ -469,7 +470,7 @@ test('coach: a scripted first run is told each of the seven lines exactly once, 
   const storage = storageStandIn({ 'zombie-night:best': BEST });
   const s = stage({ storage });
   s.start();
-  assert.deepEqual(s.coach(), { line: null, args: null, left: 0, lane: false, waiting: [], told: [], dropped: [], taught: [] });
+  assert.deepEqual(s.coach(), { line: null, args: null, left: 0, lane: false, urgent: false, waiting: [], told: [], dropped: [], taught: [] });
   // Each line is up when its occasion has come, and names what its sentence is filled with.
   const level = s.campaign.chapter.level;
   const box = s.part('items').lying.find((t) => t.kind === 'box' && t.zone === 'shelterA');

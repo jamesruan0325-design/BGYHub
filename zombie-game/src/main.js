@@ -680,7 +680,10 @@ function boot() {
    * {chapter, done, failed, time, metres, progress, downs, retries, checkpoint}. After a failure the
    * view goes round the place as after a wave run; a chapter that was finished is looked at from
    * the place its screens name (CONFIG.campaign.screens.endView), since it ends indoors behind a
-   * shutter, where a view round the player is a view of walls. The screen is the campaign's own,
+   * shutter, where a view round the player is a view of walls. A chapter that has something to see
+   * off (the bus: src/campaign/busout.js) is shown that first: the loop steps it, the screen comes
+   * when it is over or skipped, and 'campaign:end' with the screen. A page that draws no frames goes
+   * straight on. The screen is the campaign's own,
    * and nothing is stored here: the record is the wave game's.
    * 'game:over' is not sent, since its listeners speak of a death; 'campaign:end' is.
    */
@@ -688,11 +691,28 @@ function boot() {
     if (ctx.game !== 'campaign' || state.mode !== 'playing') return;
     state.dying = false;
     setMode('gameover');
-    input.exitLock();
     startOverCamera();
-    if (result && result.done) endView = CONFIG.campaign.screens.endView[result.chapter] || null;
+    if (result && result.done) endView = CONFIG.campaign.screens.endView[result.view || result.chapter] || null;
+    const scene = result && result.done && typeof ctx.campaign.scene === 'function' ? ctx.campaign.scene() : null;
+    if (scene && !(ctx.debug.renderEvery > 1)) {
+      seenOff = { scene, result };
+      hud.showScreen('scene');
+      return;
+    }
+    showCampaignEnd(scene, result);
+  }
+
+  function showCampaignEnd(scene, result) {
+    seenOff = null;
+    if (scene) scene.settle();
+    input.exitLock();
     hud.showScreen('chapterend', result);
     events.emit('campaign:end', result);
+  }
+
+  /** Any press during the scene a chapter ends with goes on to its screen, once the scene lets it. */
+  function skipScene(e) {
+    if (seenOff && !(e && e.repeat)) seenOff.scene.skip();
   }
   ctx.endRun = endCampaignRun;
 
@@ -704,7 +724,10 @@ function boot() {
 
   events.on('input:lockchange', ({ locked }) => {
     if (!locked && state.mode === 'playing') pause();
+    if (!locked) skipScene();       // Esc gives the pointer back and is not heard as a key
   });
+  window.addEventListener('keydown', skipScene, true);
+  window.addEventListener('pointerdown', skipScene, true);
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) pause();
     else redraw = true;           // a browser may drop the canvas of a tab that was away
@@ -1094,6 +1117,7 @@ function boot() {
   let overSpin = 0;               // rad/s, eased toward that heading
   let overGoal = 0;
   let overDist = 0;
+  let seenOff = null;             // the scene a finished chapter ends with, {scene, result}, while it is looked at
   let endView = null;             // the fixed view of a finished chapter, or null: the orbit round the player
 
   /**
@@ -1166,14 +1190,15 @@ function boot() {
    */
   function stepEndView(realDt) {
     const v = endView;
+    const look = v.tall && camera.aspect < 1 ? v.tall : v.look;      // the card covers another part of a tall page
     overTime += realDt;
-    const dx = v.look[0] - v.eye[0];
-    const dz = v.look[2] - v.eye[2];
+    const dx = look[0] - v.eye[0];
+    const dz = look[2] - v.eye[2];
     const flat = Math.hypot(dx, dz) || 1;
     const off = Math.sin(overTime * Math.PI * 2 / v.period) * v.sway;
     // Aside: square to the line of sight, on the ground's plane.
     camera.position.set(v.eye[0] - (dz / flat) * off, v.eye[1], v.eye[2] + (dx / flat) * off);
-    camera.lookAt(v.look[0], v.look[1], v.look[2]);
+    camera.lookAt(look[0], look[1], look[2]);
     const fov = v.fov || CONFIG.player.fov;
     if (camera.fov !== fov) { camera.fov = fov; camera.updateProjectionMatrix(); }
   }
@@ -1377,9 +1402,10 @@ function boot() {
         dt = frameDt;
         stepTitleCamera(dt);
       } else if (state.mode === 'gameover') {
-        dt = frameDt * 0.5;
+        dt = seenOff ? frameDt : frameDt * 0.5;
         player.update(dt);
-        stepOverCamera(realDt);
+        if (seenOff && !seenOff.scene.step(dt, camera)) showCampaignEnd(seenOff.scene, seenOff.result);
+        if (!seenOff) stepOverCamera(realDt);
         zombies.update(dt);
       }                           // paused: dt stays 0, menus animate on their own clocks
     } catch (err) {

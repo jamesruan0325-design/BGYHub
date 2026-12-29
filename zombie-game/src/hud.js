@@ -661,6 +661,9 @@ const CG_COACH = {
   mole: ['campaign.coach.mole'],
   gong: ['campaign.coach.gong'],
   lamps: ['campaign.coach.lamps'],
+  // The bus.
+  bus: ['campaign.coach.bus'],
+  board: ['campaign.coach.board'],
 };
 // A line that reads otherwise in a run with companions: there a medicine box can be given, and it is not what
 // gets the player up (a companion is). A run of one keeps the prologue's sentence.
@@ -777,7 +780,8 @@ function troubleArcMarkup(who) {
 
 /**
  * What a companion's plate shows, from their entry in campaign.snapshot().squad, written into `out`:
- * state 'up' | 'hurt' (under `hurt` of their health) | 'held' (by the legs: the Mole) | 'down' | 'dead'; fill: the bar, 0 to 1 (health, or
+ * state 'up' | 'hurt' (under `hurt` of their health) | 'held' (by the legs: the Mole) | 'down' | 'dead' | 'aboard'
+ * (in the Route 13 bus: the plate says so in the bar's place); fill: the bar, 0 to 1 (health, or
  * while down what is left of the seconds on the ground); secs: those seconds as a whole number, -1 unless
  * down; box: a medicine box is carried. Exported for the tests.
  */
@@ -786,6 +790,7 @@ export function plateOf(mate, maxHealth, hurt, out = {}) {
   out.box = false;
   out.secs = -1;
   if (mate.dead === true) { out.state = 'dead'; out.fill = 0; return out; }
+  if (mate.aboard === true) { out.state = 'aboard'; out.fill = 0; return out; }
   out.box = mate.boxes > 0;
   if (mate.down === true) {
     const bar = mate.bar > 0 ? mate.bar : 0;
@@ -853,6 +858,21 @@ export function promptOnMate(verb, who) {
   const key = CG_MATE_VERBS[verb];
   return key && SQUAD_MARKS[who] ? t(key, { name: t(`campaign.squad.name.${who}`) }) : '';
 }
+
+/** The names of companions by their ids, 'hui,shitou': "阿慧、石头" / "A-Hui, Shitou"; '' for none. Exported for the tests. */
+export function namesOf(ids) {
+  if (!ids) return '';
+  return ids.split(',').map((id) => t(`campaign.squad.name.${id}`)).join(getLanguage() === 'en' ? ', ' : '、');
+}
+
+/** The result's line on whoever the bus left without, by their ids: "没上车：阿慧"; '' when all who live are on it. Exported for the tests. */
+export function leftLine(left) {
+  if (!Array.isArray(left) || left.length === 0) return '';
+  return t('campaign.squad.end.left', { who: namesOf(left.join(',')).replace(/([^,]) /g, '$1\u00a0') });
+}
+
+/** The objective's rows at the bus (src/campaign/guide.js), which stand in the colour of the gate's hold. */
+const BUS_GOALS = new Set(['engine', 'wheel', 'driver', 'back', 'door', 'board']);
 
 /**
  * The seconds left of a lift of `all` seconds whose ring a blow has stepped back to `at` seconds
@@ -995,7 +1015,7 @@ export function laneLimit(touch, upright, campaign, slots, uprightMax) {
  */
 export function squadMarkup(ids) {
   const plate = (who) => `<div class="cg-mate cg-who-${who}" id="cg-mate-${who}" data-state="up">${shapeMarkup(who)}` +
-    `<b class="cg-glyph" aria-hidden="true" data-i18n="${SQUAD_MARK_KEY}${who}">${markOf(who)}</b><span class="bar cg-mate-bar"><i class="bar-fill" id="cg-mate-${who}-fill"></i></span>` +
+    `<b class="cg-glyph" aria-hidden="true" data-i18n="${SQUAD_MARK_KEY}${who}">${markOf(who)}</b><span class="bar cg-mate-bar"><i class="bar-fill" id="cg-mate-${who}-fill"></i></span><b class="cg-mate-word" data-i18n="campaign.squad.plate.aboard">${t('campaign.squad.plate.aboard')}</b>` +
     `<span class="cg-mate-end"><i class="cg-mate-leg">${CG_ICON.leg}</i><i class="cg-mate-help" id="cg-mate-${who}-help"></i><i class="cg-mate-box"></i><b class="num cg-mate-secs" id="cg-mate-${who}-secs"></b></span></div>`;
   return {
     fx: ids.map(troubleArcMarkup).join(''),
@@ -1846,9 +1866,9 @@ export function createHud(ctx) {
     if (until > tellUntil) tellUntil = until;
   }
 
-  /** True while a toast, the new-weapon plate or the first-run hint of a campaign run is up. */
-  function telling() {
-    return ctx.game === 'campaign' && playTime() < tellUntil;
+  /** True while a toast, the new-weapon plate or the first-run hint of a campaign run is up; `what` 'plate': while that plate is. */
+  function telling(what) {
+    return ctx.game === 'campaign' && playTime() < (what === 'plate' ? plateUntil : tellUntil);
   }
 
   events.on('game:start', () => {
@@ -2545,7 +2565,7 @@ export function createHud(ctx) {
   let cg = null;                  // the nodes and cells while a campaign run has them on the page; null otherwise
   // What those nodes show now, as the numbers and keys it was made from.
   const cgNow = {
-    goalKey: '', goalPlace: '', goalZh: '', goalEn: '', goalN: -1, goalStep: -1, goalSteps: 0, goalSecs: -1, arrowDeg: NaN,
+    goalKey: '', goalWho: '', goalPlace: '', goalZh: '', goalEn: '', goalN: -1, goalStep: -1, goalSteps: 0, goalSecs: -1, arrowDeg: NaN,
     act: '', breakLeft: 0, wordKey: '', wordLeft: 0,
     tideSide: '', tideLeft: 0, tideDeg: NaN,
     notchLeft: 0, barMax: 0, capQ: -1,
@@ -2571,7 +2591,7 @@ export function createHud(ctx) {
   const cgSquare = { x: 0, y: 0, size: 0, depth: 0 };   // scratch: the loudspeaker's bracket as the gate part has it (showMark)
   const seen = { x: 0, y: 0, depth: 0, scale: 0 };      // scratch: where a point of the world stands on the screen (project)
   const cgLater = [];             // toasts of the moment a run is entered, which the start of the run would clear: shown after it
-  const goalParams = { place: '', n: 0, step: 0, steps: 0, time: '' };      // scratch parameters of the objective's line
+  const goalParams = { place: '', n: 0, step: 0, steps: 0, time: '', who: '' };      // scratch parameters of the objective's line
 
   function ringCell(node) { return { el: node, v: -1 }; }
   function setRing(cell, fraction) {
@@ -2748,7 +2768,7 @@ export function createHud(ctx) {
       cg = null;
     }
     calmCampaign();
-    cgNow.goalKey = ''; cgNow.goalPlace = ''; cgNow.goalZh = ''; cgNow.goalEn = '';
+    cgNow.goalKey = ''; cgNow.goalWho = ''; cgNow.goalPlace = ''; cgNow.goalZh = ''; cgNow.goalEn = '';
     cgNow.goalN = -1; cgNow.goalStep = -1; cgNow.goalSteps = 0; cgNow.goalSecs = -1; cgNow.arrowDeg = NaN;
     cgNow.act = ''; cgNow.barMax = 0; cgNow.capQ = -1;
     cgNow.markOn = false; cgNow.markX = NaN; cgNow.markY = NaN; cgNow.markS = NaN; cgNow.speakerOf = null; cgNow.speaker = null;
@@ -2786,6 +2806,7 @@ export function createHud(ctx) {
     goalParams.step = cgNow.goalStep;
     goalParams.steps = cgNow.goalSteps;
     goalParams.time = formatClock(cgNow.goalSecs);
+    goalParams.who = namesOf(cgNow.goalWho);
     setPhrases(cg.goalText, t(cgNow.goalKey, goalParams));
   }
 
@@ -2799,8 +2820,10 @@ export function createHud(ctx) {
     const n = a.n >= 0 ? a.n : -1;
     const step = a.step >= 0 ? a.step : -1;
     const secs = a.seconds >= 0 ? a.seconds : -1;
-    if (key !== cgNow.goalKey || place !== cgNow.goalPlace || n !== cgNow.goalN || step !== cgNow.goalStep || secs !== cgNow.goalSecs) {
+    const who = a.who || '';
+    if (who !== cgNow.goalWho || key !== cgNow.goalKey || place !== cgNow.goalPlace || n !== cgNow.goalN || step !== cgNow.goalStep || secs !== cgNow.goalSecs) {
       cgNow.goalKey = key;
+      cgNow.goalWho = who;
       cgNow.goalPlace = place;
       cgNow.goalZh = guide.place ? guide.place.zh : '';
       cgNow.goalEn = guide.place ? guide.place.en : '';
@@ -2811,7 +2834,7 @@ export function createHud(ctx) {
       wordGoal();
     }
     // While the gate is held the line is its counter: the plate says so by its colour.
-    setFlag(cg.goalHold, guide.id === 'hold' || guide.id === 'pass');
+    setFlag(cg.goalHold, guide.id === 'hold' || guide.id === 'pass' || BUS_GOALS.has(guide.id));
     const still = !(typeof guide.bearing === 'number');
     setFlag(cg.arrowOff, still);
     if (still) return;
@@ -2848,6 +2871,15 @@ export function createHud(ctx) {
     cg.squad.mateText.textContent = cgNow.mateLine ? t(cgNow.mateLine, downParams) : '';
   }
 
+  /** A line of the string table that names companions ('{who}'), written into a cell of setKey: worded when it, they or the language change. */
+  function wordNamed(cell, key, who) {
+    const said = `${key} ${who} ${getLanguage()}`;
+    if (cell.v === said) return;
+    cell.v = said;
+    cell.el.removeAttribute('data-i18n');
+    cell.el.textContent = t(key, { who: namesOf(who) });
+  }
+
   /** The prompt's verb for a companion in reach, with their name (promptOnMate): worded when it changes. */
   function wordMate(verb, who) {
     if (cg.verb.v === CG_MATE && cgNow.mateKey === verb && cgNow.mateWho === who) return;
@@ -2878,11 +2910,15 @@ export function createHud(ctx) {
       // The box is given with the heal control, not with the use control: the line under the name says which.
       // (The Mole that has one is kicked off with the use control, and named with whom it has.)
       const mate = thing.kind === 'mate' || thing.kind === 'kick';
+      // At the bus's door the words name who is to drive, or who still lies on the ground (src/campaign/bus.js).
+      const names = !mate && thing.who ? thing.who : '';
       if (mate) wordMate(thing.verb, thing.who || cgNow.useWho);
+      else if (names) wordNamed(cg.verb, thing.verb, names);
       else setKey(cg.verb, thing.verb || '');
       // How it is worked; or why it refuses; or, for a moment, why the medicine box did.
       const why = refusalKey(thing) || cgNow.wordKey;
-      setKey(cg.how, why || (mate && thing.verb === 'give' ? MATE_GIVE_KEY : HOW_KEYS[thing.still ? 1 : 0]));
+      if (names && thing.refused) wordNamed(cg.how, why, names);
+      else setKey(cg.how, why || (mate && thing.verb === 'give' ? MATE_GIVE_KEY : HOW_KEYS[thing.still ? 1 : 0]));
       setFlag(cg.refused, !!why);
     }
     setRing(cg.useRing, thing ? use.progress : 0);
@@ -3266,9 +3302,10 @@ export function createHud(ctx) {
     showCoachLine(snap.coach ? snap.coach.line : null, snap.coach ? snap.coach.args : null, !!snap.coach && snap.coach.lane === true, snap.coach ? snap.coach.left : 0);
     // A sentence that is up is covered while something else tells or the player is on the ground (its own
     // clock stands still meanwhile, src/campaign/coach.js), and the first-run hint while the new-weapon plate
-    // stands over it: at once, not in a fade, so that the two are never read together.
+    // stands over it: at once, not in a fade, so that the two are never read together. (A line that is
+    // `urgent` is about what happens now: a toast stands beside it.)
     const onGround = !!snap.survivor && snap.survivor.down === true && !snap.survivor.dead;
-    const covered = coachLine !== null ? !staged && (telling() || onGround || cgNow.mole !== '') : playTime() < plateUntil;
+    const covered = coachLine !== null ? !staged && (telling(snap.coach && snap.coach.urgent ? 'plate' : '') || onGround || cgNow.mole !== '') : playTime() < plateUntil;
     if (covered !== cgNow.covered) { cgNow.covered = covered; coachEl.classList.toggle('is-covered', covered); }
     // A gun's plate and its take come in one step of the game: by now both have been heard.
     cgNow.unlocked = false;
@@ -3424,11 +3461,20 @@ export function createHud(ctx) {
   // A companion's line (src/campaign/squadtalk.js): in the notice lane, their shape before it. It is no
   // instruction of the game: a first-time line that is up stays up beside it. Nothing is said into a
   // screen that is not the play screen.
+  let busRow = null;              // the row whoever drives said last in that the bus waits, and how it is worded
+  let busWord = null;
   events.on('campaign:squad:say', (e) => {
     if (!e || !inCampaign() || !SQUAD_MARKS[e.who] || !e.key) return;
     if (ctx.state && ctx.state.mode !== 'playing') return;
     const word = () => t(e.key, { who: t(`campaign.squad.name.${e.who}`), name: SQUAD_MARKS[e.about] ? t(`campaign.squad.name.${e.about}`) : '' });
-    toast(word(), 'info', shapeMarkup(e.who), word, false, SH.line);
+    const row = toast(word(), 'info', shapeMarkup(e.who), word, false, SH.line);
+    if (e.key.includes('.busWait.')) { busWord = word; busRow = row; }
+  });
+  // "The bus waits" is not so any more once the player is in it: it leaves two seconds later.
+  events.on('campaign:bus', (e) => {
+    if (!e || e.phase !== 'board' || e.who !== 'you' || !busRow) return;
+    if (busRow.word === busWord) toasts.fade(busRow);
+    busRow = busWord = null;
   });
 
   // The press that starts a run comes here before the run is entered (this listener stands before main.js's).
@@ -3656,7 +3702,9 @@ export function createHud(ctx) {
     const named = view !== 'settings' && screen !== 'pause' && screen !== 'gameover' && screen !== 'chapterend';
     // A chapter that was not finished ends under the words a lost wave run ends under.
     const lost = screen === 'chapterend' && shownEnd && shownEnd.failed;
-    const title = t(view === 'settings' ? 'hud.settings.title' : lost ? screenTitles.gameover : (screenTitles[screen] || screenTitles.title));
+    // (The bus has not arrived anywhere yet: a chapter that ends on it ends under a word of its own.)
+    const away = screen === 'chapterend' && shownEnd && Array.isArray(shownEnd.aboard) ? 'campaign.squad.end.away' : null;
+    const title = t(view === 'settings' ? 'hud.settings.title' : lost ? screenTitles.gameover : (away || screenTitles[screen] || screenTitles.title));
     const cut = named ? title.lastIndexOf(' ') : -1;
     if (cut < 0) {
       menuTitle.textContent = title;
@@ -3762,12 +3810,14 @@ export function createHud(ctx) {
   // its name; a run of one (CONFIG.campaign.squad.size 1) is the prologue of the previews, in its own words.
   const fourUp = () => (config.campaign && config.campaign.squad.size > 1 ? 1 : 0);
   const CG_WORDS = {
-    about: ['campaign.title.about', 'campaign.squad.title.about'],
-    done: ['campaign.title.done', 'campaign.squad.title.done'],
+    about: ['campaign.title.about', 'campaign.squad.title.about', 'campaign.squad.title.aboutBus'],
+    done: ['campaign.title.done', 'campaign.squad.title.done', 'campaign.squad.title.doneBus'],
     fresh: ['campaign.title.fresh', 'campaign.squad.title.fresh'],
     restart: ['campaign.pause.restart', 'campaign.squad.pause.restart'],
     next: ['campaign.end.next', 'campaign.squad.end.next'],
   };
+  /** Which of a title line's forms holds: of a run of one, of four, or of four to the bus in the yard. */
+  const roadForm = () => (fourUp() && config.campaign.yard ? 2 : fourUp());
   $('end-next').dataset.i18n = CG_WORDS.next[fourUp()];
   const twoStep = {
     fresh: { button: btnFresh, label: btnFresh, get key() { return CG_WORDS.fresh[fourUp()]; } },
@@ -3817,9 +3867,11 @@ export function createHud(ctx) {
       place.textContent = placeName(shownStored);
       setFramed(roadLine, t('campaign.title.continue'), { name: place });
     } else if (shownRecord && shownRecord.done && shownRecord.best > 0) {
-      setPhrases(roadLine, t(CG_WORDS.done[fourUp()], { time: formatTime(shownRecord.best) }));
+      // (A result kept from before lamps were counted has none: its line says the time alone.)
+      const lamps = shownRecord.lamps | 0;
+      setPhrases(roadLine, t(CG_WORDS.done[lamps > 0 ? roadForm() : fourUp()], { time: formatTime(shownRecord.best), n: lamps }));
     } else {
-      setPhrases(roadLine, t(CG_WORDS.about[fourUp()]));
+      setPhrases(roadLine, t(CG_WORDS.about[roadForm()]));
     }
     roadLine.classList.toggle('is-continue', goesOn);
   }
@@ -3923,6 +3975,11 @@ export function createHud(ctx) {
     const lamps = failed || !end.lamps ? [] : end.lamps;
     const four = lamps.length > 0;
     $('end-lamps-row').hidden = !four;
+    // A chapter that ends at the bus says who is on it, and names who is not (owner's decision L-6).
+    const byBus = four && Array.isArray(end.aboard);
+    const label = $('end-lamps-row').firstElementChild;
+    label.dataset.i18n = byBus ? 'campaign.squad.end.aboard' : 'campaign.squad.end.lamps';
+    label.textContent = t(label.dataset.i18n);
     $('end-metres-row').hidden = !four;
     $('end-downs-row').hidden = failed || four;
     $('end-retries-row').hidden = failed || four;
@@ -3952,6 +4009,7 @@ export function createHud(ctx) {
     const from = $('end-from');
     const next = failed ? end.next : null;
     let line = '';
+    let names = false;
     if (next && next.beyond === true) {
       // "At least" is the rules' promise for every start beyond the first (stored().floor), not the health
       // this one start happens to give: with 62 stored the line read "at least 62 health".
@@ -3959,8 +4017,12 @@ export function createHud(ctx) {
       if (floor > 0) line = t('campaign.end.from', { name: placeName(next), n: Math.round(floor), time: formatTime(next.clock) });
     } else if (next) {
       line = t('campaign.end.fromStart', { name: placeName(next) });
+    } else if (byBus) {
+      line = leftLine(end.left);
+      names = line !== '';
     }
     from.hidden = line === '';
+    from.classList.toggle('is-names', names);
     fillPhrases(from, line);
     $('btn-retry-text').textContent = t(beyond ? 'campaign.menu.retry' : 'campaign.end.again');
   }
@@ -4018,12 +4080,13 @@ export function createHud(ctx) {
 
   function showScreen(name, data) {
     screen = name === 'title' || name === 'pause' || name === 'gameover' || name === 'chapterend' ? name : null;
-    root.dataset.screen = screen || 'play';
+    // 'scene': nothing of the HUD and no menu, while a chapter's last scene is looked at (src/main.js).
+    root.dataset.screen = screen || (name === 'scene' ? 'scene' : 'play');
     // The parts of the play HUD that belong to one game only are told apart by this in the style sheet.
     root.dataset.game = ctx.game === 'campaign' && screen !== 'title' ? 'campaign' : 'wave';
     // How a chapter ended belongs to its end screen alone (fillChapterEnd sets it below).
     if (screen !== 'chapterend') delete root.dataset.end;
-    if (screen === 'chapterend') shownEnd = { failed: !!(data && data.failed) };      // the spine's title is worded below, from this
+    if (screen === 'chapterend') shownEnd = { failed: !!(data && data.failed), aboard: data ? data.aboard : null };      // the spine's title is worded below, from this
     focusWanted = null;             // a request left over from the screen before belongs to that screen
     unsure();                       // ... and so does a first press that waited for its second
     // Storage is read for the title, every time it comes up, and for a campaign run's own screens: never

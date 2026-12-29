@@ -3,7 +3,9 @@
 // walks to the place where one stands to pull it, and stands; where standing does not work the
 // chain it holds the use control, as the prompt says. It does so for a shutter that is
 // shut and in its way out of the shelter it stands in, and for the last shutter once it is
-// inside the hall, which finishes the chapter.
+// inside the hall, which finishes the chapter. (Where the way goes on beyond the hall it is the
+// hall's south shutter that comes down first, and then the north one goes up: the chains stand in
+// that order in the level's list.)
 //
 // It needs the run it plays in (ctx.campaign and its part 'doors'); a bot that is only handed a
 // level has no chain to work and walks on.

@@ -52,6 +52,16 @@ function gunless(scene) {
   S.hit = [[0, 0]];
   try { return scene(); } finally { S.hit = hit; }
 }
+/**
+ * The chapter in its form that ends in the waiting hall (CONFIG.campaign.yard 0): a whole walk here ends behind the last shutter.
+ * The form the game ships goes on to the bus: test/campaign-yard.test.js, test/campaign-bus.test.js.
+ */
+function endsInTheHall(scene) {
+  const C = CONFIG.campaign;
+  const was = C.yard;
+  C.yard = 0;
+  try { return scene(); } finally { C.yard = was; }
+}
 const MATERIALS = ['concrete', 'metal', 'wood', 'paint', 'matte', 'glow', 'signGlow', 'signLit', 'signFlicker'];
 const CAMPAIGN_EVENTS = ['campaign:door', 'campaign:state', 'campaign:tide', 'campaign:spawn', 'campaign:stander', 'campaign:wake', 'campaign:cull', 'campaign:item',
   'campaign:gate', 'campaign:notice', 'campaign:speaker'];
@@ -212,9 +222,9 @@ test('parts: an end asked for from inside an event is carried out before anythin
   assert.deepEqual([s.campaign.snapshot().state, s.campaign.snapshot().failed, log.length], ['failed', true, 1], 'the part did not step in the step that ended the run');
 });
 
-test('parts: the list of a run is checkpoint, use, doors, gate, squad, road, specials, items, survivor, touch, guide, omens, sound, coach, squadtalk, squadblip, tidy; leaving asks the HUD for a fresh play HUD, once', () => {
+test('parts: the list of a run is checkpoint, use, doors, gate, bus, squad, road, specials, items, survivor, touch, guide, omens, sound, coach, squadtalk, squadblip, tidy; leaving asks the HUD for a fresh play HUD, once', () => {
   const s = stage();
-  assert.deepEqual(s.campaign.parts.map((p) => p.name), ['checkpoint', 'use', 'doors', 'gate', 'squad', 'road', 'specials', 'items', 'survivor', 'touch', 'guide', 'omens', 'sound', 'coach', 'squadtalk', 'squadblip', 'tidy']);
+  assert.deepEqual(s.campaign.parts.map((p) => p.name), ['checkpoint', 'use', 'doors', 'gate', 'bus', 'squad', 'road', 'specials', 'items', 'survivor', 'touch', 'guide', 'omens', 'sound', 'coach', 'squadtalk', 'squadblip', 'tidy']);
   assert.equal(s.campaign.botKind, 'shooter');
   let asked = 0;
   s.start();
@@ -257,9 +267,11 @@ test('road: in a step the fields follow first, then the director is asked with t
   s.ctx.zombies.spawn('walker', 3, -24, undefined, { rise: false, dormant: true });
   for (let i = 0; i < 15; i++) s.campaign.step(STEP);
   const alive = s.ctx.zombies.count;
+  // (Which lamps the Lamp-Snuffer goes for is the seed's: where it is on its way already, it is awake too.)
+  const awake = 1 + (s.campaign.part('specials').alive('snuffer') ? 1 : 0);
   log.length = 0;
   s.campaign.step(STEP);
-  assert.deepEqual(log.slice(0, 4), ['fields.update', `director.update(hunt 1, near 1, awake 1, alive ${alive}, close 1, at -20, pending 0)`, 'spawns.take', 'spawns.update']);
+  assert.deepEqual(log.slice(0, 4), ['fields.update', `director.update(hunt 1, near 1, awake ${awake}, alive ${alive}, close 1, at -20, pending 0)`, 'spawns.take', 'spawns.update']);
 
   // A cull beat: the removal is the last thing in its step, after the orders and the Standers.
   s.player.pos.set(0, 0, -250);
@@ -777,7 +789,7 @@ function walk(seed, { speed = 2.2, max = 420, watch = null, each = null } = {}) 
   }
 }
 
-test('road: over whole walks the cast is four types by the way, never a Butcher or a Horde King, never more than 24 alive', () => alone(() => {
+test('road: over whole walks the cast is four types by the way, never a Butcher or a Horde King, never more than 24 alive', () => alone(() => endsInTheHall(() => {
   const T = D.tide;
   const types = new Set();
   let tides = 0;
@@ -809,11 +821,11 @@ test('road: over whole walks the cast is four types by the way, never a Butcher 
   assert.ok(tides >= 3, `${tides} tides in three walks`);
   assert.ok(!types.has('brute') && !types.has('boss'));
   assert.ok(types.has('walker') && types.has('runner'), 'walkers and runners came');
-}));
+})));
 
 // ---- the squad on whole walks (its own rules are in test/campaign-squad.test.js) ------------------------
 
-test('squad: over whole walks the companions come along on their own feet: nobody stands in a solid or is put anywhere, nothing is created in view of one, and all four are hunted', () => {
+test('squad: over whole walks the companions come along on their own feet: nobody stands in a solid or is put anywhere, nothing is created in view of one, and all four are hunted', () => endsInTheHall(() => {
   const hunted = [0, 0, 0, 0];
   let seen = 0;
   let created = 0;
@@ -851,7 +863,7 @@ test('squad: over whole walks the companions come along on their own feet: nobod
   const all = hunted.reduce((a, b) => a + b, 0);
   assert.ok(all > 100, `${all.toFixed(0)} zombie-seconds of hunting`);
   for (let i = 0; i < 4; i++) assert.ok(hunted[i] / all > 0.05, `survivor ${i} was hunted ${(100 * hunted[i] / all).toFixed(0)} % of the zombie-seconds`);
-});
+}));
 
 test('road: the same seed gives the same run, event for event; another seed gives another', () => {
   const a = walk(5, { max: 200 });
@@ -1004,14 +1016,14 @@ test('bot: the kinds are shooter, idle and thumbs; every bot walks, only the idl
     const bot = createBot(s.ctx, () => null, () => kind);
     return HABITS.filter((h) => h.bots.includes(kind)).length + (bot ? 0 : 1);
   };
-  assert.equal(names('idle'), 4, 'lying still for a lift, the chains, the gate, the way');
+  assert.equal(names('idle'), 5, 'lying still for a lift, the chains, the gate, the bus at the end of the yard, the way');
   assert.ok(names('shooter') >= 7);
-  assert.deepEqual(HABITS.filter((h) => h.bots.includes('idle')).map((h) => h.make({}, {}).name), ['lie', 'chain', 'gate', 'walk']);
-  assert.deepEqual(HABITS.filter((h) => !h.bots.includes('idle')).map((h) => h.make({}, { rand: () => 0.5 }).name), ['reload', 'medicine', 'hands', 'mole', 'speaker', 'gong', 'fight', 'careful', 'lift', 'fuse', 'take']);
+  assert.deepEqual(HABITS.filter((h) => h.bots.includes('idle')).map((h) => h.make({}, {}).name), ['lie', 'chain', 'gate', 'bus', 'walk']);
+  assert.deepEqual(HABITS.filter((h) => !h.bots.includes('idle')).map((h) => h.make({}, { rand: () => 0.5 }).name), ['reload', 'medicine', 'hands', 'mole', 'speaker', 'board', 'gong', 'fight', 'careful', 'lift', 'fuse', 'take']);
   // The order they are tried in: a companion on the ground comes after the fight and before
   // anything that lies near; a thing that lies near comes before a chain and the gate. Out of the
   // Gong-Beater's light comes before a fight that is not at arm's length.
-  assert.deepEqual(HABITS.map((h) => h.make({}, { rand: () => 0.5 }).name), ['reload', 'medicine', 'hands', 'mole', 'speaker', 'gong', 'fight', 'careful', 'lie', 'lift', 'fuse', 'take', 'chain', 'gate', 'walk']);
+  assert.deepEqual(HABITS.map((h) => h.make({}, { rand: () => 0.5 }).name), ['reload', 'medicine', 'hands', 'mole', 'speaker', 'board', 'gong', 'fight', 'careful', 'lie', 'lift', 'fuse', 'take', 'chain', 'gate', 'bus', 'walk']);
 });
 
 test('bot: the idle bot walks past an awake zombie and never fires; the shooter stops and shoots it', () => {

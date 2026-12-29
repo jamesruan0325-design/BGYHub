@@ -41,6 +41,10 @@
 // 22 the Mole, 24 the Gong-Beater, 26 the Lamp-Snuffer, 27 how many of the three a run meets
 // (tools/lib/specials-count.mjs). They have no row in runs without them.
 //
+// Where the chapter goes on to the bus (campaign.yard at 1) four rows tell of its end: 30 who leaves
+// with the bus, 31 the infected of the yard, 34 how soon a lost try is at the bus again, 35 the clock
+// there (tools/lib/bus-count.mjs). Its other rows are measured by tools/bus-hold.mjs.
+//
 // The director's two rules beside the states have rows of their own (firstTides and passed below):
 // no tide in the first steps (no first tide warned before tide.firstAfter, the dwell rule's
 // breaks counted apart; 0, always), where and when the first tide was warned (mean and standard
@@ -70,6 +74,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { fateCounts, huntedShares, THUMBS_NEED_TOUCH } from './campaign-sim.mjs';
 import { specialsAmong, specialsLines } from './lib/specials-count.mjs';
+import { busAmong, busLines } from './lib/bus-count.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 
@@ -226,6 +231,8 @@ export function rowOf(res) {
     care: res.care || null,
     // The journey's own three, over all tries (null in a run that has none, and in an older run file).
     specials: res.specials || null,
+    // The end at the Route 13 bus, over all tries (null in a chapter that ends in the waiting hall).
+    bus: res.bus || null,
     // At the doors and in the gate's hold, over all tries (null in a run of one, and in a run file from before the tool counted them).
     doors: res.doors || null,
     // The companions that walked: what the game and the tool counted of each (without the tracks).
@@ -892,6 +899,7 @@ export function bands(rows) {
   out.care = careAmong(rows);
   out.doors = atDoors(rows);
   out.specials = specialsAmong(rows);
+  out.bus = busAmong(rows);
   out.squad = squadWalk(rows);
   out.fight = squadFight(rows);
   out.company = companyVisible(rows);
@@ -1034,6 +1042,7 @@ export function table(rows, bot) {
     lines.push(`  sound (at most ${LIMITS.voices.all} voices, ${LIMITS.voices.free} never theirs)  not read here: a run of this tool has no sound system. Read by npm test (test/campaign-sound.test.js, "the scripted minute with all three companions firing") and by tools/sound-render.mjs (check 5), which play that minute through the sound system and read its own counts`);
   }
   for (const line of specialsLines(b.specials)) lines.push(line);
+  for (const line of busLines(b.bus)) lines.push(line);
   const co = b.company;
   if (co.runs > 0) {
     lines.push(`  company is visible (at least ${LIMITS.company} %)   ${co.seen.toFixed(1)} % of ${co.frames} frames of Quiet with the player walking forward, in ${co.runs} runs${co.ok ? '' : ' !'} (a lamp in the picture, not hidden by the spawn picks' test); run by run ${co.perRun.seen.text} %; ` +

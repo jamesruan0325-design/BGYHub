@@ -5,9 +5,12 @@
 // The stored form:
 //
 //   { v: 1,
-//     chapters: { [chapterId]: { done, lamps, time, best } },   what was finished, and how well:
+//     chapters: { [chapterId]: { done, lamps, time, best, end } },   what was finished, and how well:
 //                               `time` is the time of the best result (more lamps; with as many,
-//                               the shorter time), `best` the least clock of any finished run
+//                               the shorter time), `best` the least clock of any finished run;
+//                               `end`: where the chapter ended then, 'bus' for the one that goes on
+//                               to the bus. Without it (no such field): in the waiting hall, as
+//                               every chapter did that a preview before the bus finished
 //     checkpoint: null | {
 //       chapter, id,            the chapter and the checkpoint of it that was reached
 //       time,                   seconds of the run so far
@@ -34,6 +37,8 @@
 //   }
 //
 // The version stays 1: a preview of the game is in players' hands, and a save it wrote must load.
+// (A best result is one of the chapter as it ends now: what was finished at another end is kept,
+// and is no result of this one. A best time to the hall could never be beaten on the way to the bus.)
 // What was added since (`best` of a chapter, `downsAll` of a tally) is read with a default where
 // an older save lacks it: the best time is the time it kept, and every try's times down are at
 // least those of the line of play that reached the checkpoint. The companions' block (`squad`)
@@ -186,6 +191,7 @@ export function validateSave(value) {
         time,
         // A save written before the best time was kept: the time it holds is the best it knows.
         best: isSeconds(ch.best) ? ch.best : done ? time : null,
+        ...(isId(ch.end) ? { end: ch.end } : null),
       };
     }
   }
@@ -254,29 +260,33 @@ export function clearCheckpoint() {
 
 /**
  * A chapter was finished: its best result is kept (more lamps; with as many lamps, the shorter
- * time), and beside it `best`, the least clock of any finished run, whatever its lamps.
+ * time), and beside it `best`, the least clock of any finished run, whatever its lamps. `end`: where it
+ * ended (null: in the waiting hall); a result from another end gives way to the first from this one.
  */
-export function finishChapter(chapter, result) {
+export function finishChapter(chapter, result, end = null) {
   return amend((save) => {
     const old = save.chapters[chapter];
-    const was = old && old.done ? old : null;
+    const was = old && old.done && (old.end || null) === end ? old : null;
     const lamps = isCount(result && result.lamps) ? Math.min(4, result.lamps) : 0;
     const time = isSeconds(result && result.time) ? result.time : null;
     const better = !was || lamps > was.lamps || (lamps === was.lamps && time !== null && (was.time === null || time < was.time));
     const least = was && was.best !== null && (time === null || was.best <= time) ? was.best : time;
-    save.chapters[chapter] = better ? { done: true, lamps, time, best: least } : { ...was, best: least };
+    save.chapters[chapter] = better ? { done: true, lamps, time, best: least, ...(end ? { end } : null) } : { ...was, best: least };
     if (save.checkpoint && save.checkpoint.chapter === chapter) save.checkpoint = null;
   });
 }
 
 /**
- * What the save holds of a chapter, for a screen: null when nothing, else {done, best}: whether
- * it was ever finished, and the least clock of a finished run in seconds (null when none).
+ * What the save holds of a chapter, for a screen: null when nothing, else {done, best, lamps}:
+ * whether it was ever finished, the least clock of a finished run in seconds (null when none), and
+ * how many survivors arrived in the best result, which is the most that ever did (0: not kept).
+ * `end`: where the chapter ends now (null: in the waiting hall). Finished at another end only, it is not finished.
  */
-export function chapterRecord(chapter) {
+export function chapterRecord(chapter, end = null) {
   const save = readSave();
   const ch = save ? save.chapters[chapter] : null;
-  return ch ? { done: ch.done, best: ch.best } : null;
+  if (!ch) return null;
+  return ch.done && (ch.end || null) !== end ? { done: false, best: null, lamps: 0 } : { done: ch.done, best: ch.best, lamps: ch.lamps };
 }
 
 /** A coach line was shown. Returns true when it was new, so the caller shows each line once per save. */

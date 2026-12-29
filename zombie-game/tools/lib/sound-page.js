@@ -37,7 +37,7 @@ import { CONFIG } from '../../src/config.js';
 import { createEvents } from '../../src/events.js';
 import { mulberry32 } from '../../src/mathutil.js';
 import { createSound } from '../../src/campaign/sound.js';
-import { createMinuteStage, MINUTE_SECONDS, MINUTE_STEP } from './sound-minute.js';
+import { createMinuteStage, FINALE_SECONDS, MINUTE_SECONDS, MINUTE_STEP } from './sound-minute.js';
 
 const RATE = 48000;
 const REPEATS = 4;
@@ -178,6 +178,13 @@ const LIST = [
   { name: 'gate-motor', of: A, kind: 'cue', scene: cue('gateMotor', { seconds: CONFIG.campaign.events.gate.slide }), marks: [2350] },
   { name: 'gate-stop', of: A, kind: 'cue', scene: cue('gateStop') },
   { name: 'gate-open', of: A, kind: 'cue', scene: cue('gateOpen'), marks: [2350] },
+  { name: 'bus-try-first', of: A, kind: 'cue', scene: cue('busTry', { hope: 0 }) },
+  { name: 'bus-try-fourth', of: A, kind: 'cue', scene: cue('busTry', { hope: 1 }) },
+  { name: 'bus-catch', of: A, kind: 'cue', scene: cue('busCatch') },
+  { name: 'bus-idle', of: A, kind: 'cue', scene: cue('busIdle', { seconds: 6 }), marks: [27, 162] },
+  { name: 'bus-door-opens', of: A, kind: 'cue', scene: cue('busDoor', { open: true }) },
+  { name: 'bus-door-shuts', of: A, kind: 'cue', scene: cue('busDoor', { open: false }) },
+  { name: 'bus-leave', of: A, kind: 'cue', scene: cue('busLeave', { seconds: CONFIG.campaign.bus.leave.time + 3 }) },
   { name: 'notice', of: A, kind: 'cue', scene: cue('notice', { seconds: S.notice.seconds, lead: S.notice.lead }), marks: [528, 660], role: 'notice' },
   { name: 'notice-shot-out', of: A, kind: 'cue', scene: noticeShot(S.notice.lead + 2.6), marks: [528, 660] },
   { name: 'speaker-hit', of: A, kind: 'cue', scene: cue('speakerHit') },
@@ -662,11 +669,13 @@ async function measure(item, files) {
  * that stands in for the page's AudioContext, at full volume, frame by frame at 60 a second.
  * campaign false: the same minute without the mode's part (the wave game's sounds alone).
  * squad true: with the three companions firing through all of it (createMinuteStage's `squad`).
+ * finale true: the yard's last three quarters of a minute instead (its `finale`).
  * What comes back is measured on the output, which is the signal after the master chain, and
  * counted by the sound system itself (its stats and those of its road).
  */
-async function minute(campaign, files, squad) {
-  const seconds = MINUTE_SECONDS + 3;
+async function minute(campaign, files, squad, finale) {
+  const whole = finale ? FINALE_SECONDS : MINUTE_SECONDS;
+  const seconds = whole + 3;
   const real = new OfflineAudioContext(2, Math.ceil(RATE * seconds), RATE);
   const standIn = new Proxy(real, {
     get(target, key) {
@@ -680,10 +689,10 @@ async function minute(campaign, files, squad) {
   window.AudioContext = function OfflineStandIn() { return standIn; };
   Math.random = mulberry32(60);
   try {
-    const stage = createMinuteStage({ CONFIG, createEvents, createAudio, createSound }, { campaign, squad: !!squad });
+    const stage = createMinuteStage({ CONFIG, createEvents, createAudio, createSound }, { campaign, squad: !!squad, finale: !!finale });
     stage.ctx.settings.volume = 1;
     stage.begin();
-    const frames = Math.round(MINUTE_SECONDS / MINUTE_STEP);
+    const frames = Math.round(whole / MINUTE_STEP);
     const tail = Math.round(2.5 / MINUTE_STEP);
     let frame = 0;
     const next = () => {
@@ -734,11 +743,11 @@ async function minute(campaign, files, squad) {
       if (a === peak) peakAt = i / RATE;
     }
     const out = {
-      name: !campaign ? 'minute-wave-only' : squad ? 'minute-squad' : 'minute', seconds,
+      name: finale ? 'finale-squad' : !campaign ? 'minute-wave-only' : squad ? 'minute-squad' : 'minute', seconds,
       peak: Math.round(db(peak) * 100) / 100, peakSample: Math.round(peak * 1e4) / 1e4, peakAt: Math.round(peakAt * 100) / 100,
       knee: Math.round(knee / l.length * 1e6) / 1e4, full,
       loud: Math.round(lufs(windowMax(both, Math.round(RATE * 0.4))) * 100) / 100,
-      level: Math.round(lufs(meanSquare(both, 0, Math.round(MINUTE_SECONDS * RATE))) * 100) / 100,
+      level: Math.round(lufs(meanSquare(both, 0, Math.round(whole * RATE))) * 100) / 100,
       played: stats.played, dropped: stats.dropped, stolen: stats.stolen, peakVoices: stats.peakVoices,
       cues: road.played, cuePeak: road.peakCues, cuesLeftOut: road.dropped, cuesGaveWay: road.stolen,
       // The companions' guns: rounds and reloads sent, played and left out, the most voices they held at once,

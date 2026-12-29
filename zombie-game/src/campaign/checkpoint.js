@@ -12,6 +12,9 @@
 // one too, crawling past its place (owner's decision D-3). A checkpoint that names a door lies
 // behind a door an event opens: it counts as passed only when that event says a body is through
 // (the gate: beyond its line once the hold is over, or from the step at which passing ends it).
+// A checkpoint that names a shutter in `shut` is a room on the way, the waiting hall before the
+// bus yard: it counts when that shutter has come down behind the squad (src/campaign/doors.js),
+// and a run that starts there finds it down and the room's other shutter as it stood.
 // Beside companions a checkpoint is a shelter: everybody's count of falls starts again when it is
 // passed, before it is written, so the next fall has the longest bar. A run of one has no such
 // rule. The dead stand again there (src/campaign/squadlife.js, back), after it is written.
@@ -44,7 +47,8 @@
 // draws; the part of the journey's own infected their plans).
 //
 // The end of a run: a failed one adds a retry to the stored checkpoint; a finished one clears
-// the checkpoint and records the chapter as done with its time. The run's result carries
+// the checkpoint and records the chapter as done with its time and where it ends (endOf: a time to
+// the waiting hall is none to the bus). The run's result carries
 // `retries` (and `downs` from the survivor part, `time` from the frame): the time and the times
 // down of the line of play that got there, and how often it was taken up again after failing.
 // It carries `downsAll` as well: the times down in every try since the chapter was begun (D-10).
@@ -56,6 +60,12 @@
 // campaign.snapshot() carries as `checkpoint`; stored() and record() for the screens.
 import { CONFIG } from '../config.js';
 import { writeCheckpoint, readCheckpoint, readSave, finishChapter, countRetry, chapterRecord } from './save.js';
+
+/**
+ * A list of draws made for a shorter list of spots, filled up with nothing: how a checkpoint that
+ * was stored before the level got more spots goes on (the level's `grown`; drawsFit below).
+ */
+const filled = (list, of) => (list.length < of.length ? [...list, ...new Array(of.length - list.length).fill(null)] : list);
 
 const PAST = 0.5;      // metres of the way beyond a checkpoint's place at which it counts as passed
 
@@ -96,11 +106,13 @@ export function resumeGuns(weapons, beyond, magazines = CONFIG.campaign.rules.re
  * Are the draws of a stored checkpoint (guns, things, sleepers) as many as `spots` of its level
  * ({weapon, item, dormant}; the level as written or as built, the lists are alike)? Drawn for
  * other spots, it is a checkpoint of another level's: no run goes on from it, and no screen
- * offers to.
+ * offers to. `grown` ({weapon?, item?, dormant?}): how many spots the level had before it was
+ * made longer at its far end: draws for exactly that many fit too, and at the new spots lies
+ * nothing.
  */
-export function drawsFit(draws, spots) {
-  const same = (list, of) => list.length === (of || []).length;
-  return !!spots && same(draws.guns, spots.weapon) && same(draws.items, spots.item) && same(draws.standers, spots.dormant);
+export function drawsFit(draws, spots, grown = {}) {
+  const same = (list, of, was) => list.length === (of || []).length || (was > 0 && list.length === was);
+  return !!spots && same(draws.guns, spots.weapon, grown.weapon) && same(draws.items, spots.item, grown.item) && same(draws.standers, spots.dormant, grown.dormant);
 }
 
 /**
@@ -109,6 +121,7 @@ export function drawsFit(draws, spots) {
  * @returns the part {name: 'checkpoint', enter, ready, step, end, snapshot} and:
  *     resume      null, or the stored checkpoint this run started at (src/campaign/save.js)
  *     beyond      true when this run started at a checkpoint beyond the chapter's start
+ *     sealed      true when it started at one that is a room on the way (`shut`)
  *     armed       null, or what this run starts armed with, in the stored form: the guns of
  *                 `resume`, loaded beyond the chapter's start (resumeGuns), with its grenades
  *     reached     the id of the last checkpoint of this run
@@ -130,6 +143,7 @@ export function createCheckpoint(ctx, host) {
   const R = CONFIG.campaign.rules;
   let chapter = null;
   let resume = null;
+  let sealed = false;         // `resume` lies in a room on the way, whose shutter is down
   let reached = null;         // the level's checkpoint record that was reached last
   let waiting = [];           // the level's checkpoints still ahead
   let retries = 0;
@@ -147,6 +161,7 @@ export function createCheckpoint(ctx, host) {
   function enter(c, payload) {
     chapter = c;
     resume = null;
+    sealed = false;
     retries = 0;
     wrote = 0;
     refused = 0;
@@ -164,15 +179,22 @@ export function createCheckpoint(ctx, host) {
       const at = kept && kept.chapter === c.id ? named(level, kept.id) : null;
       // A checkpoint this build cannot place (another level's, an edited one) is no checkpoint:
       // the run begins at the beginning.
-      if (at && drawsFit(kept.draws, level.spots)) {
+      if (at && drawsFit(kept.draws, level.spots, level.grown)) {
         resume = kept;
+        kept.draws.guns = filled(kept.draws.guns, level.spots.weapon);
+        kept.draws.items = filled(kept.draws.items, level.spots.item);
+        kept.draws.standers = filled(kept.draws.standers, level.spots.dormant);
         reached = at;
         retries = kept.tally.retries;
         lost = kept.tally.downsAll - kept.tally.downs;
         // A checkpoint behind a door an event opens (the gate, owner's decision D-1): the run
         // finds that door open all the way, whatever step it had reached when this was written.
         // The motor has run on to its end since, and the part of the event finds its event had.
-        if (at.door && level.doors[at.door]) kept.doors[at.door] = level.doors[at.door].steps;
+        // The same goes for such a door behind a checkpoint farther up the way.
+        for (const cp of level.checkpoints) if (cp.door && cp.metres <= at.metres) kept.doors[cp.door] = level.doors[cp.door].steps;
+        // In a room on the way the shutter behind the squad is down: that is what made it count.
+        sealed = !!at.shut;
+        if (sealed) kept.doors[at.shut] = 0;
         const spot = at.spawn[0];
         host.place(spot.x, spot.z, Number.isFinite(at.yaw) ? at.yaw : level.start.yaw, kept.time);
       }
@@ -245,7 +267,11 @@ export function createCheckpoint(ctx, host) {
     // From the ground as well (D-3): a start from here stands, whoever wrote it.
     if (!ctx.player.alive) return;
     const next = waiting[0];
-    if (host.run.metres < next.metres + PAST) return;
+    const level = chapter.level;
+    // A room on the way counts when its shutter is down behind the squad, wherever in the room
+    // whoever pulled it stands. (The doors part closes it later in a step than this one looks:
+    // the place is stored in the step after.) Any other place counts once it is passed.
+    if (next.shut ? level.doors[next.shut].step > 0 : host.run.metres < next.metres + PAST) return;
     // Behind a door an event opens: only when that event says a body is through it.
     if (next.door) {
       const gate = host.part('gate');
@@ -277,7 +303,7 @@ export function createCheckpoint(ctx, host) {
       } else {
         for (const s of host.squad) if (s.alive !== false && !s.standIn) lamps += 1;
       }
-      finishChapter(result.chapter, { lamps, time: result.time });
+      finishChapter(result.chapter, { lamps, time: result.time }, endOf(result.chapter));
     } else if (result.failed) {
       countRetry(result.chapter, result.downsAll);
       result.next = nextStart(result.chapter);
@@ -297,6 +323,15 @@ export function createCheckpoint(ctx, host) {
     return Math.min(most, Math.max(R.resumeHealth, human.health));
   }
 
+  /**
+   * Where a chapter ends, for its record: 'bus' where its level has the bus (src/campaign/bus.js), else null, the
+   * waiting hall. Read from the level as it is written: the title asks before any chapter is built.
+   */
+  function endOf(chapterId) {
+    const source = host.source(chapterId);
+    return source && (source.events || []).some((e) => e.kind === 'bus') ? 'bus' : null;
+  }
+
   function stored() {
     const save = readSave();
     const kept = save ? save.checkpoint : null;
@@ -307,7 +342,7 @@ export function createCheckpoint(ctx, host) {
     const source = host.source(kept.chapter);
     const list = source ? source.checkpoints || [] : [];
     const cp = list.find((c) => c.id === kept.id) || null;
-    if (!cp || !drawsFit(kept.draws, source.spots)) return null;
+    if (!cp || !drawsFit(kept.draws, source.spots, source.grown)) return null;
     // The chapter's start is the checkpoint a run begins at (enter() above takes the same one).
     const beyond = cp !== startOf(list);
     return {
@@ -344,9 +379,11 @@ export function createCheckpoint(ctx, host) {
   return {
     name: 'checkpoint',
     enter, ready, step, end, leave, snapshot, stored, write,
-    record: (id) => chapterRecord(id),
+    record: (id) => chapterRecord(id, endOf(id)),
     get resume() { return resume; },
     get beyond() { return beyond(); },
+    /** This run started in a room on the way, whose shutter is down behind it. */
+    get sealed() { return sealed; },
     get armed() { return resume ? resumeGuns(resume.weapons, beyond()) : null; },
     get reached() { return reached ? reached.id : null; },
     get retries() { return retries; },

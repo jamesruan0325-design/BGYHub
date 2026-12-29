@@ -149,6 +149,24 @@ test('row 26: every infected made nearer than the band stands in a dark zone; ro
   assert.deepEqual([met.share.share, met.share.n, met.ok], [100, 1, true]);
 });
 
+test('row 26 tells of the bus yard\'s own Lamp-Snuffer apart from the road\'s: how many came, what they did, and how long it took them', () => {
+  const run = (yard) => {
+    const raw = none();
+    raw.made = [made('snuffer', 1, { zone: 'oldstreet', how: 'dead', end: 30 }), ...yard.map(([t, more]) => made('snuffer', t, { zone: 'yard', made: 230, ...more }))];
+    raw.events = [[1, 20, 'lamp', { phase: 'out', zone: 'oldstreet', lamp: 0 }]];
+    return raw;
+  };
+  const none26 = specialsAmong([row(specialsOf(run([])))]);
+  assert.equal(none26.lamp.yard, null);
+  assert.doesNotMatch(specialsLines(none26)[2], /bus yard/);
+  const one = run([[1, { met: 233, how: 'dead', end: 250 }], [2, { met: null, how: 'left', end: 270 }]]);
+  one.events.push([1, 240, 'lamp', { phase: 'out', zone: 'yard', lamp: 12 }], [1, 246, 'lamp', { phase: 'out', zone: 'yard', lamp: 13 }], [1, 255, 'lamp', { phase: 'lit', zone: 'yard', lamp: 12 }]);
+  for (const [i, at] of [240, 246, 252, 258].entries()) one.events.push([2, at, 'lamp', { phase: 'out', zone: 'yard', lamp: 12 + i }]);
+  const b = specialsAmong([row(specialsOf(one))]);
+  assert.deepEqual(b.lamp.yard, { n: 2, met: 1, killed: 1, lit: 1, out: { 2: 1, 4: 1 }, last: 22 });
+  assert.match(specialsLines(b)[2], /in the bus yard 2 came, 1 seen, 1 killed, lamps out: 2 in 1, 4 in 1, the last a median 22\.0 s after it came; lit again in 1/);
+});
+
 test('the band table has the four rows of runs that have the block, and none for an older run file', () => {
   const file = (specials) => ({
     page: 'desktop', seed: 4401, bot: 'shooter', end: { state: 'done', metres: 312, zone: 'shelterB', clock: 200, time: 210, health: 50, road: { mostAlive: 12, stuckSeconds: 0 } },

@@ -6,8 +6,13 @@
 // Its numbers are a person's. It picks the zombie that will reach it first, aims for the head of
 // one that walks and for the chest of one that runs, and its aim is off by a little that is drawn
 // again for every shot: so it misses, more often the farther the target.
+//
+// While the Route 13 bus is being started it does not give way along the street, back into the
+// hall it came from: it has ground to stay on (groundOf in src/campaign/bot/bus.js), steps aside
+// there, and walks back to it with its gun on what comes.
 import { angleDelta } from '../../mathutil.js';
 import { sparesTrigger } from '../../minds.js';
+import { groundOf } from './bus.js';
 
 export const ENGAGE_RANGE = 22; // metres: nearer than this an awake zombie in sight is shot at; farther off the bot walks on
 const BACK_OFF = 6;            // metres: nearer than this it backs away while it shoots
@@ -21,6 +26,7 @@ const BURST_PAUSE = 0.18;      // seconds between two bursts: the view comes bac
 const BURST_WITHIN = 0.03;     // radians: a burst goes on while the view is this near the point aimed at
 const HEAD_BELOW_SPEED = 3;    // metres a second: slower than this a zombie's head is aimed at, faster its chest
 const CHEST = 0.72;            // share of a zombie's height at which its chest is
+const INTO_CROWD = -0.4;       // how far a way back to its ground may point into the crowd (the cosine) before it steps aside instead
 const PROBE = 1.2;             // metres ahead that must be open ground for a step back
 const RINGING = 3;             // seconds: the Gong-Beater that has rung (it calls others as long as it lives) is shot before all that needs longer than this to come
 
@@ -63,27 +69,39 @@ export function createFight(ctx, me) {
     return entry.d / speed;
   }
 
-  /** A step away from the crowd, along the street if the street leads away from it. */
-  function backOff(dt, awayX, awayZ) {
+  /** The legs' step back to the ground it holds, when it is off it and the way does not lead into the crowd it steps away from. */
+  function backTo(ground, awayX, awayZ) {
+    const pos = ctx.player.pos;
+    if (Math.hypot(pos.x - ground.x, pos.z - ground.z) <= ground.within) return false;
+    const to = me.wayTo(ground.x, ground.z);
+    if ((to.x === 0 && to.z === 0) || to.x * awayX + to.z * awayZ < INTO_CROWD) return false;
+    me.walk(to.x, to.z);
+    return true;
+  }
+
+  /** A step away from the crowd, along the street if the street leads away from it; with `ground` to hold, on that ground. */
+  function backOff(dt, awayX, awayZ, ground = null) {
     const pos = ctx.player.pos;
     const nav = me.chapter.fields.route;
     // The route knows the way with every door open; where a body can step now is asked of the
     // grid that knows the doors as they stand, so that nobody backs into a shut gate.
-    const ground = me.chapter.fields.bySurvivor && me.chapter.fields.bySurvivor[0] ? me.chapter.fields.bySurvivor[0] : nav;
+    const open = me.chapter.fields.bySurvivor && me.chapter.fields.bySurvivor[0] ? me.chapter.fields.bySurvivor[0] : nav;
     nav.sampleDir(pos.x, pos.z, way);
     // The way on, or the way back: whichever leads away. A person backs along the street they
     // know, not into a wall.
     const dot = way.x * awayX + way.z * awayZ;
     const tries = [];
-    if (dot > 0.3) tries.push([way.x, way.z]);
-    else if (dot < -0.3) tries.push([-way.x, -way.z]);
+    // (From ground that is held nobody leaves along the street.)
+    if (!ground && dot > 0.3) tries.push([way.x, way.z]);
+    else if (!ground && dot < -0.3) tries.push([-way.x, -way.z]);
     tries.push([awayX, awayZ]);
     // Blocked both ways: along the wall, one side and then the other.
     tries.push([-awayZ * side, awayX * side], [awayZ * side, -awayX * side]);
     for (const [x, z] of tries) {
       // Two probes, the nearer at half the reach: a cell of the grid is a metre wide, so a wall
       // as thin as a gate's leaf is not stepped over by the farther one.
-      if (!ground.isWalkable(pos.x + x * PROBE * 0.5, pos.z + z * PROBE * 0.5) || !ground.isWalkable(pos.x + x * PROBE, pos.z + z * PROBE)) continue;
+      if (!open.isWalkable(pos.x + x * PROBE * 0.5, pos.z + z * PROBE * 0.5) || !open.isWalkable(pos.x + x * PROBE, pos.z + z * PROBE)) continue;
+      if (ground && Math.hypot(pos.x + x * PROBE - ground.x, pos.z + z * PROBE - ground.z) > Math.max(ground.within, Math.hypot(pos.x - ground.x, pos.z - ground.z))) continue;
       me.walk(x, z);
       me.stats.backed += 1;
       return;
@@ -116,9 +134,10 @@ export function createFight(ctx, me) {
     if (!best && !crowded) { target = null; return false; }
 
     // ---- the legs: away from what is close, otherwise stand ----
+    const ground = groundOf(ctx, me);
+    let ax = 0;
+    let az = 0;
     if (crowded) {
-      let ax = 0;
-      let az = 0;
       for (const e of awake) {
         if (e.d > keep + 3) break;
         if (harmless(e)) continue;
@@ -127,8 +146,9 @@ export function createFight(ctx, me) {
         az += (player.pos.z - e.z.pos.z) * w;
       }
       const len = Math.hypot(ax, az);
-      if (len > 1e-6) backOff(dt, ax / len, az / len);
-    }
+      if (len > 1e-6) { ax /= len; az /= len; }
+      if (len > 1e-6 && !(ground && backTo(ground, ax, az))) backOff(dt, ax, az, ground);
+    } else if (ground) backTo(ground, 0, 0);
 
     // ---- the eyes and the trigger ----
     const aimAt = best || nearest;

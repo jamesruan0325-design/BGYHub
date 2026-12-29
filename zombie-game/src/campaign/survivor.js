@@ -157,6 +157,8 @@ export function createSurvivor(ctx, host) {
    */
   function shielded(amount, sourcePos, kind) {
     if (grace > 0) return 0;
+    const bus = host.part('bus');
+    if (bus && bus.safe) return 0;             // the player is in (src/campaign/bus.js)
     return bodyDamage.call(player, amount, sourcePos, kind);
   }
 

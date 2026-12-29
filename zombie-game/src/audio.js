@@ -1557,6 +1557,223 @@ function buildGateOpen(ac, dest, t0) {
   return 0.86;
 }
 
+// The Route 13 bus (src/campaign/bus.js): an old diesel with a flat starter motor. Its engine is one
+// source for all that is heard of it: `diesel` below, held at a pace or taken from one to another.
+const DIESEL_IDLE = 27;          // firings a second at rest: six cylinders at some 540 turns a minute
+
+/**
+ * A diesel engine from t0 to t1: the firing as a saw behind a low-pass, the iron knock of every
+ * firing as noise cut to its beat, and a limp, one cylinder in six that pulls less than the others.
+ * paces: [seconds after t0, firings a second], glided from one to the next. knock: how loud the iron is.
+ */
+function diesel(ac, dest, t0, t1, paces, knock) {
+  const turning = [];
+  const osc = (type, times, out) => {
+    const o = mkOsc(ac, type, paces[0][1] * times, t0, t1);
+    o.frequency.setValueAtTime(paces[0][1] * times, t0);
+    for (let i = 1; i < paces.length; i++) o.frequency.exponentialRampToValueAtTime(paces[i][1] * times, t0 + paces[i][0]);
+    o.connect(out);
+    turning.push(o);
+  };
+  const body = mkGain(ac, 0.8);
+  const limp = mkGain(ac, 0.22);
+  osc('triangle', 1 / 6, limp);
+  limp.connect(body.gain);
+  const deep = mkFilter(ac, 'lowpass', 180, 1.2);
+  const deepLevel = mkGain(ac, 0.5);
+  const chest = mkFilter(ac, 'bandpass', 430, 1.1);     // what is left of it on a small speaker
+  const chestLevel = mkGain(ac, 2.4);
+  const firing = mkGain(ac, 0.9);
+  // Every edge of a saw is a stroke of all its harmonics at once: spread out in time they are as loud and half as high.
+  const early = mkFilter(ac, 'allpass', 170, 0.6);
+  const late = mkFilter(ac, 'allpass', 420, 0.6);
+  osc('sawtooth', 1, firing);
+  firing.connect(early);
+  early.connect(late);
+  late.connect(deep);
+  late.connect(chest);
+  chest.connect(chestLevel);
+  deep.connect(deepLevel);
+  deepLevel.connect(body);
+  chestLevel.connect(body);
+  // The knock: a gain that a saw at the firing's beat throws open and lets fall.
+  const iron = mkNoise(ac, 'white', t0, t1);
+  const ring = mkFilter(ac, 'bandpass', 1250, 0.9);
+  const cut = mkGain(ac, 0.36 * knock);
+  const beat = mkGain(ac, -0.36 * knock);
+  osc('sawtooth', 1, beat);
+  beat.connect(cut.gain);
+  iron.connect(ring);
+  ring.connect(cut);
+  cut.connect(body);
+  const floor = mkFilter(ac, 'highpass', 75, 0.7);      // under it is only what moves a loudspeaker and is not heard
+  body.connect(floor);
+  floor.connect(dest);
+}
+
+/** The starter motor from t0 for `seconds`: its howl sags with every stroke it has to push over, `strokes` of them a second at first and `last` at the end. */
+function starter(ac, dest, t0, seconds, strokes, last, level) {
+  const end = t0 + seconds + 0.28;
+  click(ac, dest, t0, 0.5 * level, 1050, 0.035);           // the solenoid throws the pinion in
+  toneHit(ac, dest, t0, 0.5 * level, 0.001, 0.08, 'triangle', 175, 80, 0.05);
+  const env = mkGain(ac, 0);
+  env.gain.setValueAtTime(0, t0 + 0.03);
+  env.gain.linearRampToValueAtTime(level, t0 + 0.07);
+  env.connect(dest);
+  const motor = mkOsc(ac, 'sawtooth', 150, t0, end);
+  const teeth = mkOsc(ac, 'square', 610, t0, end);
+  const howl = mkFilter(ac, 'bandpass', 560, 1.5);
+  const teethLevel = mkGain(ac, 0.1);
+  const howlLevel = mkGain(ac, 1.1);
+  motor.connect(howl);
+  teeth.connect(teethLevel);
+  teethLevel.connect(howlLevel);
+  howl.connect(howlLevel);
+  howlLevel.connect(env);
+  let t = t0 + 0.05;
+  let k = 0;
+  while (t < t0 + seconds - 0.05) {
+    const share = (t - t0) / seconds;
+    const gap = 1 / (strokes + (last - strokes) * share);
+    const high = 205 - 60 * share;
+    // Up to the stroke it slows and grows loud, over it it runs free again.
+    for (const [osc, times] of [[motor, 1], [teeth, 4.1]]) {
+      osc.frequency.setValueAtTime(high * times, t);
+      osc.frequency.exponentialRampToValueAtTime(high * 0.62 * times, t + gap * 0.72);
+      osc.frequency.exponentialRampToValueAtTime(high * 0.96 * times, t + gap);
+    }
+    env.gain.setValueAtTime(level * 0.55, t);
+    env.gain.linearRampToValueAtTime(level, t + gap * 0.7);
+    env.gain.linearRampToValueAtTime(level * 0.55, t + gap);
+    noiseHit(ac, dest, t + gap * 0.72, 0.55 * level, 0.02, 0.09, 'lowpass', 420, 160, 0.8, 'brown');
+    t += gap;
+    k += 1;
+  }
+  // Let go: the motor runs down by itself.
+  for (const [osc, times] of [[motor, 1], [teeth, 4.1]]) {
+    osc.frequency.setValueAtTime(140 * times, t);
+    osc.frequency.exponentialRampToValueAtTime(48 * times, t + 0.26);
+  }
+  env.gain.setValueAtTime(level * 0.5, t);
+  env.gain.linearRampToValueAtTime(0, t + 0.26);
+  return t + 0.28 - t0;
+}
+
+/** One firing that is not followed by a second: the engine coughs. */
+function cough(ac, dest, t0, level) {
+  toneHit(ac, dest, t0, 0.75 * level, 0.004, 0.2, 'triangle', 92, 44, 0.1);
+  noiseHit(ac, dest, t0, 0.5 * level, 0.004, 0.16, 'bandpass', 700, 260, 0.8, 'white');
+}
+
+/**
+ * The key is turned and the engine does not catch. p.hope: 0 at the first try, 1 at the last that
+ * fails: the starter pushes the engine over faster each time and it coughs more often, so that the
+ * ear knows how far this has got. What is always the same is the end: a last cough, and nothing.
+ */
+function buildBusTry(ac, dest, t0, p) {
+  const hope = clamp01(p.hope || 0);
+  const seconds = 1.18 + 0.1 * hope;
+  const long = starter(ac, dest, t0, seconds, 5.2 + 2 * hope, 3 + 1.4 * hope, 0.8);
+  const coughs = 1 + Math.round(3 * hope);
+  for (let i = 0; i < coughs; i++) cough(ac, dest, t0 + seconds - 0.12 - 0.17 * i * (1 + 0.15 * i), 0.95 - 0.14 * i);
+  noiseHit(ac, dest, t0 + seconds, 0.2, 0.05, 0.3, 'bandpass', 900, 380, 1, 'white');        // the air goes out of it
+  return Math.max(long, seconds + 0.38);
+}
+
+const CATCH_SECONDS = 3;
+
+/** The try that catches: two strokes of the starter, a cough, another, and the engine is there, runs up and settles. */
+function buildBusCatch(ac, dest, t0) {
+  starter(ac, dest, t0, 0.42, 7.5, 6, 0.75);
+  cough(ac, dest, t0 + 0.26, 0.7);
+  cough(ac, dest, t0 + 0.42, 1);
+  const from = 0.46;
+  const env = mkGain(ac, 0);
+  env.gain.setValueAtTime(0, t0 + from);
+  env.gain.linearRampToValueAtTime(0.9, t0 + from + 0.1);
+  env.gain.linearRampToValueAtTime(1.15, t0 + 1.25);
+  env.gain.linearRampToValueAtTime(0.62, t0 + 2.2);
+  env.gain.linearRampToValueAtTime(0, t0 + CATCH_SECONDS);       // the idle has come up under it
+  env.connect(dest);
+  diesel(ac, env, t0 + from, t0 + CATCH_SECONDS + 0.02, [[0, 13], [0.22, 24], [0.8, 58], [1.75, DIESEL_IDLE * 0.94], [2.1, DIESEL_IDLE]], 1.2);
+  noiseHit(ac, dest, t0 + from + 0.1, 0.35, 0.25, 0.9, 'lowpass', 1500, 300, 0.7, 'brown');
+  return CATCH_SECONDS + 0.02;
+}
+
+/** The engine at rest for p.seconds. p.lead: seconds in which it comes up (under the catch, or out of the one before it). */
+function buildBusIdle(ac, dest, t0, p) {
+  const dur = clamp(p.seconds || 6, 0.5, 60) + 0.4;
+  const rise = Math.min(dur / 2, p.lead > 0 ? p.lead : 0.4);
+  const env = mkGain(ac, 0);
+  env.gain.setValueAtTime(0, t0);
+  env.gain.linearRampToValueAtTime(0.62, t0 + rise);
+  env.gain.setValueAtTime(0.62, t0 + dur - 0.4);
+  env.gain.linearRampToValueAtTime(0, t0 + dur);
+  env.connect(dest);
+  diesel(ac, env, t0, t0 + dur + 0.02, [[0, DIESEL_IDLE]], 1);
+  return dur + 0.02;
+}
+
+/** The bus's folding door, p.seconds on its way. p.open: it folds back; else it folds shut, and its rubber edges meet. Air, a dry hinge, the leaves' knock. */
+function buildBusDoor(ac, dest, t0, p) {
+  const at = clamp(p.seconds || 0.7, 0.4, 2) - 0.1;          // the leaves are there
+  noiseHit(ac, dest, t0, 0.5, 0.012, p.open ? 0.4 : 0.3, 'bandpass', 3300, 2100, 0.7, 'white');
+  click(ac, dest, t0, 0.35, 1500, 0.025);
+  const hinge = mkOsc(ac, 'sawtooth', 300, t0, t0 + at + 0.05);
+  glide(hinge.frequency, t0 + 0.06, p.open ? 262 : 330, p.open ? 330 : 247, at - 0.1);
+  const dry = mkFilter(ac, 'bandpass', 1450, 6);
+  const env = mkGain(ac, 0);
+  swell(env.gain, t0 + 0.06, 0.3, 0.1, at - 0.26, 0.1);
+  hinge.connect(dry);
+  dry.connect(env);
+  env.connect(dest);
+  for (let i = 0; i < 2; i++) {                              // two leaves, one after the other
+    const t = t0 + at + i * 0.085;
+    const level = i === 0 ? 0.55 : 0.8;
+    toneHit(ac, dest, t, level, 0.002, 0.14, 'triangle', p.open ? 150 : 118, 60, 0.07);
+    noiseHit(ac, dest, t, 0.55 * level, 0.001, 0.07, 'bandpass', p.open ? 900 : 420, 0, 1, 'white');
+  }
+  if (!p.open) click(ac, dest, t0 + at + 0.17, 0.4, 1150, 0.03);       // the bolt falls
+  return at + 0.32;
+}
+
+/**
+ * The bus pulls out, p.seconds long and longer: the brake lets its air go, first gear goes in with
+ * a knock, the engine takes the weight; a gear up, and up again on the road.
+ */
+function buildBusLeave(ac, dest, t0, p) {
+  const dur = clamp(p.seconds || 6, 2, 12);
+  noiseHit(ac, dest, t0 + 0.12, 0.6, 0.01, 0.42, 'highpass', 2300, 3800, 0.7, 'white');
+  toneHit(ac, dest, t0 + 0.4, 0.7, 0.002, 0.12, 'triangle', 130, 66, 0.07);
+  click(ac, dest, t0 + 0.4, 0.4, 800, 0.04);
+  const env = mkGain(ac, 0);
+  env.gain.setValueAtTime(0, t0);
+  env.gain.linearRampToValueAtTime(0.62, t0 + 0.08);
+  env.gain.linearRampToValueAtTime(0.6, t0 + 0.42);
+  env.gain.linearRampToValueAtTime(1.15, t0 + 1.5);
+  env.gain.setValueAtTime(1.15, t0 + 2.75);
+  env.gain.linearRampToValueAtTime(0.5, t0 + 2.95);          // the clutch
+  env.gain.linearRampToValueAtTime(1.15, t0 + 3.3);
+  env.gain.setValueAtTime(1.15, t0 + 5.1);
+  env.gain.linearRampToValueAtTime(0.5, t0 + 5.3);
+  env.gain.linearRampToValueAtTime(0.95, t0 + 5.7);
+  env.gain.setValueAtTime(0.95, t0 + Math.max(5.7, dur - 0.5));
+  env.gain.linearRampToValueAtTime(0, t0 + Math.max(6.2, dur));
+  env.connect(dest);
+  const end = Math.max(6.2, dur);
+  const I = DIESEL_IDLE;
+  diesel(ac, env, t0, t0 + end + 0.02, [[0, I], [0.42, I], [0.8, I * 0.86], [2.75, 61], [2.98, 36], [5.1, 63], [5.33, 42], [end, 58]], 1.35);
+  const wheels = mkNoise(ac, 'brown', t0, t0 + end + 0.02);          // tyres over the yard's gravel
+  const ground = mkFilter(ac, 'bandpass', 520, 0.6);
+  const rolling = mkGain(ac, 0);
+  rolling.gain.setValueAtTime(0, t0 + 0.45);
+  rolling.gain.linearRampToValueAtTime(0.7, t0 + 2.2);
+  wheels.connect(ground);
+  ground.connect(rolling);
+  rolling.connect(env);
+  return end + 0.02;
+}
+
 const NOTICE_LEAD = 1.15;        // seconds of chime before the voice, unless the cue says otherwise (p.lead)
 // Vowel shapes the voice moves between: the three formants of each, in Hz.
 const NOTICE_VOWELS = [[750, 1250, 2550], [420, 2050, 2750], [330, 880, 2450], [540, 1750, 2500], [600, 1000, 2650], [300, 2250, 3000]];
@@ -2144,6 +2361,13 @@ export const SOUNDS = {
   gateMotor:     sound(buildGateMotor, 'sfx', 0.6, 6, { reverb: 0.15, near: 6, far: 70, floor: 0.2, follow: true, demos: [{ seconds: 1.5 }] }),
   gateStop:      sound(buildGateStop, 'sfx', 0.7, 5, { reverb: 0.3, near: 6, far: 70, floor: 0.2 }),
   gateOpen:      sound(buildGateOpen, 'sfx', 0.7, 6, { reverb: 0.3, near: 6, far: 80, floor: 0.3 }),
+  // The Route 13 bus: heard from anywhere in the yard, and in the hall behind it. The idle and the way out
+  // are held for as long as the engine runs (src/campaign/sound.js), and go with the bus.
+  busTry:        sound(buildBusTry, 'sfx', 0.62, 7, { reverb: 0.25, near: 8, far: 110, floor: 0.35, demos: [{ hope: 0 }, { hope: 1 }] }),
+  busCatch:      sound(buildBusCatch, 'sfx', 0.45, 7, { reverb: 0.25, near: 8, far: 110, floor: 0.35 }),
+  busIdle:       sound(buildBusIdle, 'sfx', 0.26, 6, { near: 6, far: 90, floor: 0.16, follow: true, demos: [{ seconds: 6 }] }),
+  busDoor:       sound(buildBusDoor, 'sfx', 0.6, 6, { reverb: 0.15, near: 4, far: 50, floor: 0.3, demos: [{ open: true }, { open: false }] }),
+  busLeave:      sound(buildBusLeave, 'sfx', 0.42, 7, { reverb: 0.2, near: 9, far: 130, floor: 0.12, follow: true, demos: [{ seconds: 9 }] }),
   notice:        sound(buildNotice, 'sfx', 0.45, 7, { reverb: 0.5, near: 12, far: 110, floor: 0.2, follow: true, demos: [{ seconds: 6 }] }),
   speakerHit:    sound(buildSpeakerHit, 'sfx', 0.6, 4, { gap: 0.08, near: 12, far: 110, floor: 0.2 }),
   speakerDie:    sound(buildSpeakerDie, 'sfx', 0.8, 7, { reverb: 0.4, near: 12, far: 110, floor: 0.3 }),
@@ -3448,6 +3672,11 @@ export function createAudio(ctx) {
     if (v.end > now + fade * 6) v.end = now + fade * 6;
   }
 
+  /** Does that cue still sound? (A long one can have lost its voice to something that mattered more.) */
+  function cueSounds(handle) {
+    return !!handle && !failed && ac !== null && cueAlive(handle) && ac.currentTime < handle.voice.end;
+  }
+
   /** Once a frame of a run: the long cues that have a place are heard from where the listener is now. */
   function followCues() {
     if (!roadOn || failed || ac === null || roadCues.length === 0) return;
@@ -3490,6 +3719,7 @@ export function createAudio(ctx) {
     cue: roadCue,
     gun: roadGun,
     stop: stopCue,
+    sounds: cueSounds,
     follow: followCues,
     bed: setRoadBed,
     /** true: the run beats the heart itself (cue 'heartbeat'), and the wave game's rule by health is silent. */

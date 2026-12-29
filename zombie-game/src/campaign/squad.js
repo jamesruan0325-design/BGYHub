@@ -32,9 +32,11 @@
 //                ahead of the player, on into the room, and not behind them in the doorway.
 //   the hold     while a gate opens (src/campaign/events.js) the town comes up the road from behind:
 //                the slots lie on the gate's side of the player, and 阿慧 and 石头 keep the two
-//                places the level gives them, at the wall's ends beside the opening (an event's
+//                places the level gives them, at the wall and before the opening (an event's
 //                `posts`), as long as the player is near enough to theirs (CONFIG.campaign.squad.hold).
-//                When the player goes through, everybody falls in behind.
+//                When the player goes through, everybody falls in behind. While the bus is held
+//                (src/campaign/bus.js) they keep the level's places at its door for as long as its
+//                clock runs, wherever in the yard the player stands.
 //   the lane     a goal inside the player's line of fire (lane.angle degrees to either side of
 //                the aim, out to lane.length metres, with a free line) is moved out of it
 //                sideways, to the side the body is on. A goal across the line of fire from the
@@ -398,6 +400,7 @@ export function createSquad(ctx, host) {
   let shelter = null;             // the shelter the player stands in now, or null
   let gong = null;                // the Gong-Beater's brain while no goal may lie in its light (walk), or null
   let hold = null;                // the gate whose hold runs with the player on this side of it (holdHere), or null
+  let yard = null;                // the places round the bus that will not start, while it is held (yardHere), or null
   let stood = false;              // everybody was stood somewhere and nobody has taken a step since
   let look = null;                // the companions' figures, while a run with companions is on
   let guns = null;                // their guns (src/campaign/squadguns.js): made at the first run with companions
@@ -419,7 +422,11 @@ export function createSquad(ctx, host) {
     // The owner's decision H-5: with the player in a shelter up the road, whoever or whatever
     // lies outside it is left there. Nobody goes out again past the door the player waits to shut.
     left: (x, z) => !!shelter && !!chapter && shelter.id !== chapter.level.start.zone && !whollyIn(shelter, x, z),
+    // Whoever has to run to the bus (to drive, or to get in) sets out for nobody else.
+    called: (m) => toBus(m) !== null,
   });
+  // The bus at the end of a chapter with the yard (src/campaign/bus.js): where it wants a companion now, or null.
+  const toBus = (m) => { const bus = host.part('bus'); return bus && bus.wanted ? bus.wanted(m.body.id) : null; };
 
   function build(c) {
     const level = c.level;
@@ -561,7 +568,7 @@ export function createSquad(ctx, host) {
 
   function newTally() {
     return {
-      seconds: { slot: 0, sprint: 0, placed: 0, fight: 0, lift: 0, give: 0, heal: 0, fetch: 0, free: 0, held: 0, down: 0, dead: 0 },
+      seconds: { slot: 0, sprint: 0, placed: 0, fight: 0, lift: 0, give: 0, heal: 0, fetch: 0, free: 0, held: 0, down: 0, dead: 0, aboard: 0 },
       placed: 0, why: { far: 0, lost: 0 }, brought: 0, farthest: 0, shortened: 0,
       lane: 0, walled: 0, close: 0, crowd: 0, nearest: Infinity, miss: 0, time: 0, poses: 0, briefest: Infinity,
     };
@@ -598,12 +605,13 @@ export function createSquad(ctx, host) {
     last.z = pz;
     shelter = shelterHere();
     hold = fresh ? null : holdHere();         // a run that begins has no hold: the gate's part enters after this
+    yard = fresh ? null : yardHere();
     taken.length = 0;
     const posts = postsHere();
     const nav = grid();
     for (const m of mates) {
       const b = m.body;
-      if (fresh) b.reset();
+      if (fresh) { b.reset(); b.aboard = false; }
       // Whoever is on the ground or dead stays where they lie when the others are stood somewhere.
       else if (b.alive === false || b.downed) { taken.push({ x: b.pos.x, z: b.pos.z }); continue; }
       b.vel.set(0, 0, 0);
@@ -788,6 +796,15 @@ export function createSquad(ctx, host) {
     return G;
   }
 
+  /** The bus's places, while it is held and the player is by it (src/campaign/bus.js, posts): in the hall nobody keeps one. */
+  function yardHere() {
+    const bus = host.part('bus');
+    const posts = bus ? bus.posts : null;
+    return posts && bus.by(px, pz) ? posts : null;
+  }
+  /** The place of the level's a companion keeps in the hold that runs now, or null. */
+  const postOf = (m) => (hold ? hold.posts[m.who.slot] : yard ? yard[m.who.slot] : null) || null;
+
   /** Metres a place lies short of the gate's leaves; negative: between them, or beyond. */
   const shortOf = (gate, x, z) => gate.face - (x * gate.x + z * gate.z);
 
@@ -797,14 +814,17 @@ export function createSquad(ctx, host) {
   /**
    * Who keeps a place of the level's in this step's hold: whoever has one that the player is near
    * enough to and that is free. Settled before anybody's slot is laid out, so that no slot is
-   * laid on such a place.
+   * laid on such a place. At the bus every place on which its clock runs is near enough: with the
+   * two at their side whoever stood by the hall's wall, far from every way in, was never
+   * touched in the whole hold.
    */
   function settlePosts() {
     for (const m of mates) {
-      const p = hold ? hold.posts[m.who.slot] : null;
+      const p = postOf(m);
       // Once there, it is not left for a step the player takes to and fro.
       const far = p ? Math.hypot(p.x - px, p.z - pz) : 0;
-      m.posted = !!p && far >= S.keep + SOFT && far <= S.hold.within + (m.posted ? POST_SLACK : 0) && grid().isWalkable(p.x, p.z) && fit(p.x, p.z);
+      const near = !hold || far <= S.hold.within + (m.posted ? POST_SLACK : 0);
+      m.posted = !!p && far >= S.keep + SOFT && near && grid().isWalkable(p.x, p.z) && fit(p.x, p.z);
       if (m.posted) taken.push(p);
     }
   }
@@ -925,7 +945,7 @@ export function createSquad(ctx, host) {
         at.x = m.post.x;
         at.z = m.post.z;
       } else {
-        const p = m.posted ? hold.posts[m.who.slot] : null;
+        const p = m.posted ? postOf(m) : null;
         if (p) { at.x = p.x; at.z = p.z; } else {
           offsetOf(b.slot);
           slotPlace(grid(), px, pz, off.x, off.z, at, fit);
@@ -1081,6 +1101,8 @@ export function createSquad(ctx, host) {
 
     // Dead, it lies where it fell. On the ground it crawls toward the player, by the straight
     // line where that is free and else by the player's field, and lies still while it is lifted.
+    // (Nor does anything of somebody who is in the bus.)
+    if (b.aboard) { m.sprint = false; m.lost = null; m.doing = 'aboard'; t.seconds.aboard += dt; return; }
     if (b.alive === false) { d.moveX = 0; d.moveY = 0; d.sprint = false; m.sprint = false; m.lost = null; m.doing = 'dead'; t.seconds.dead += dt; return; }
     if (b.downed) {
       d.moveX = 0; d.moveY = 0; d.sprint = false;
@@ -1116,7 +1138,8 @@ export function createSquad(ctx, host) {
     const metres = nav.distanceTo(bx, bz);
     const way = Number.isFinite(metres);
     if (way) { m.noPath = 0; if (metres > t.farthest) t.farthest = metres; } else m.noPath += dt;
-    m.lost = way && metres > S.placeBeyond ? 'far' : m.noPath >= S.placeAfter ? 'lost' : null;
+    // (Whoever keeps the bus is where they should be, however far the player has gone from it.)
+    m.lost = way && metres > S.placeBeyond && !(yard && m.posted) ? 'far' : m.noPath >= S.placeAfter ? 'lost' : null;
     if (m.lost) {
       m.beat -= dt;
       if (m.beat <= 0) {
@@ -1129,7 +1152,7 @@ export function createSquad(ctx, host) {
     // speed is the player's own and what closes the metres left; it runs when the player does,
     // when it has fallen behind its goal, and when the way to the player is long.
     const pace = Math.hypot(hvx, hvz);
-    const E = m.care ? m.care.errand : null;
+    const E = (m.care ? m.care.errand : null) || toBus(m);
     let vx = 0;
     let vz = 0;
     let e = 0;
@@ -1143,7 +1166,7 @@ export function createSquad(ctx, host) {
       m.settled = false;
       if (far > ERRAND_AT) {
         const most = E.run ? P.sprintSpeed : P.walkSpeed + S.brisk;
-        const lead = E.k >= 0 ? life.fieldTo(E.k) : nav;
+        const lead = E.door ? chapter.fields.route : E.k >= 0 ? life.fieldTo(E.k) : nav;      // (the way ends at the bus's door)
         if (nav.hasLineOfSight(bx, bz, E.x, E.z)) {
           const fast = Math.min(most, far * GAIN + (E.k === 0 ? pace : 0));
           vx = (ex / far) * fast;
@@ -1182,9 +1205,10 @@ export function createSquad(ctx, host) {
       if (m.settled && e > START_BEYOND) m.settled = false;
       if (!m.settled && e < STOP_WITHIN && gait < 0.3) m.settled = true;
       if (!m.settled) { vx = hx + ex * GAIN; vz = hz + ez * GAIN; straight = true; }
-    } else if (e > 1e-6 && (m.posted && shortOf(hold, bx, bz) > ROUTE_UNTIL ? chapter.fields.route : nav).sampleDir(bx, bz, dir)) {
+    } else if (e > 1e-6 && (m.posted && (hold ? shortOf(hold, bx, bz) > ROUTE_UNTIL : yard) ? chapter.fields.route : nav).sampleDir(bx, bz, dir)) {
       // (To a place beside the gate by the way that leads to the gate, not by the way to the
-      // player; but by that one from the gateway and beyond, where the way leads on up the road.)
+      // player; but by that one from the gateway and beyond, where the way leads on up the road.
+      // To a place at the bus by the chapter's way too: it ends at the bus's door.)
       m.settled = false;
       vx = dir.x * P.sprintSpeed;
       vz = dir.z * P.sprintSpeed;
@@ -1342,6 +1366,7 @@ export function createSquad(ctx, host) {
     last.z = pz;
     shelter = shelterHere();
     hold = holdHere();
+    yard = yardHere();
     const wait = waiting();
     // Nobody walks JUMP metres in a step: the player has been put somewhere (a tool does that; in
     // play only a start at a checkpoint, which calls fallIn). The squad is put there with them.
@@ -1416,6 +1441,8 @@ export function createSquad(ctx, host) {
     facts.target = g.target;
     facts.reloading = g.reloading > 0;
     m.what = decide(life.facts(m, facts));
+    // On the run to the bus nobody stops for a box, their own or another's.
+    if ((m.what === 'give' || m.what === 'heal' || m.what === 'fetch') && toBus(m)) m.what = facts.target ? 'fight' : 'slot';
     m.fight = m.what === 'fight';
     m.busy = life.act(m, m.what, dt);
   }
@@ -1508,9 +1535,58 @@ export function createSquad(ctx, host) {
     m.late = 0;
   }
 
+  // ---- in the bus ---------------------------------------------------------------------------------
+
+  const mateOf = (id) => mates.find((m) => m.body.id === id) || null;
+
+  /**
+   * A companion on their feet gets into the bus (src/campaign/bus.js says who and when): out of the
+   * yard. Their body is `aboard` and not `alive`: everything that asks who is about (the horde, the
+   * lines of fire, the doors, the talk) leaves them out as it leaves out the dead, and their record
+   * among the survivors stays that of somebody on their feet. True when they are in.
+   */
+  function board(id) {
+    const m = mateOf(id);
+    if (!m || m.body.aboard || m.body.alive === false || m.body.downed) return false;
+    const b = m.body;
+    const V = CONFIG.campaign.bus.seatView;
+    life.rest(m);
+    b.aboard = true;
+    b.alive = false;
+    b.pos.set(V.x, 0, V.z - 1.3);          // at the wheel, behind the door's step
+    b.vel.set(0, 0, 0);
+    const d = b.drive;
+    d.moveX = 0; d.moveY = 0; d.sprint = false;
+    m.fight = false;
+    m.fires = false;
+    m.busy = null;
+    m.late = 0;
+    return true;
+  }
+
+  /** And out again, at (x, z), with the moment in which nothing harms them that a lift gives. */
+  function alight(id, x, z) {
+    const m = mateOf(id);
+    if (!m || !m.body.aboard) return false;
+    const b = m.body;
+    b.aboard = false;
+    b.alive = true;
+    b.pos.set(x, 0, z);
+    b.vel.set(0, 0, 0);
+    b.spared = CONFIG.campaign.rules.stand.grace;
+    m.fresh = true;
+    m.settled = false;
+    m.noPath = 0;
+    m.lost = null;
+    return true;
+  }
+
   /** Who has arrived when the chapter ends: the player, and every companion who is alive and on their feet or lies inside the last room. */
   function arrived() {
     const out = ['you'];
+    // At the bus it is who is in it.
+    const bus = host.part('bus');
+    if (bus && bus.left) { for (const m of mates) if (m.body.aboard) out.push(m.body.id); return out; }
     const level = chapter ? chapter.level : null;
     const way = level ? level.route.filter((p) => !p.optional) : [];
     const end = way.length ? level.zoneAt(way[way.length - 1].x, way[way.length - 1].z) : null;
@@ -1568,7 +1644,8 @@ export function createSquad(ctx, host) {
       const b = m.body;
       const s = m.shown;
       // Put somewhere in this step: not drawn in it, and from the next step on drawn where it is.
-      if (m.away) {
+      // (In the bus: not drawn at all.)
+      if (m.away || b.aboard) {
         m.away = false;
         m.fresh = true;
         m.pose = 'stand';
@@ -1623,6 +1700,7 @@ export function createSquad(ctx, host) {
         if (threat) want = Math.atan2(b.pos.x - threat.pos.x, b.pos.z - threat.pos.z);
         else if (wait) want = Math.atan2(b.pos.x - player.pos.x, b.pos.z - player.pos.z);
         else if (hold) want = Math.atan2(hold.x, hold.z);        // back over the ground the town comes by
+        else if (yard) want = Math.atan2(yard.x - b.pos.x, yard.z - b.pos.z);        // away from the bus's door, over the yard
         else want = Math.atan2(-frame.x, -frame.z);
       }
       const turn = angleDelta(m.face, want);
@@ -1650,7 +1728,7 @@ export function createSquad(ctx, host) {
       const s = m.shown;
       m.away = false;
       m.fires = false;
-      m.pose = figurePose(F, 'stand', 0, !!b.downed, b.alive);
+      m.pose = b.aboard ? 'away' : figurePose(F, 'stand', 0, !!b.downed, b.alive);
       s.x = b.pos.x; s.y = b.pos.y; s.z = b.pos.z; s.yaw = m.face; s.pose = m.pose; s.speed = 0; s.aim = 0; s.t = host.run.time; s.snap = true;
       s.firing = false;
       s.lamp = b.alive !== false;
@@ -1683,7 +1761,7 @@ export function createSquad(ctx, host) {
       if (i === 0) {
         out.push({
           id: 'you', x: b.pos.x, z: b.pos.z, yaw: b.yaw, health: b.health,
-          down: !!b.downed, held: b.held === true, dead: !b.alive, downs: me ? me.downs : 0, bar: me ? me.bar : 0, barMax: me && me.down ? me.barMax : 0,
+          down: !!b.downed, held: b.held === true, dead: !b.alive, aboard: !!host.part('bus') && host.part('bus').aboard.includes('you'), downs: me ? me.downs : 0, bar: me ? me.bar : 0, barMax: me && me.down ? me.barMax : 0,
           boxes: me ? me.boxes : 0, coming: null,
           slot: null, doing: 'free', hunters: hunters[0] || 0, hunted: hunted[0] || 0,
           gun: null, mag: 0, reloading: false, target: null,
@@ -1693,7 +1771,7 @@ export function createSquad(ctx, host) {
         const g = guns && m ? guns.of(i - 1) : null;
         out.push({
           id: b.id, x: b.pos.x, z: b.pos.z, yaw: b.yaw, health: b.health,
-          down: !!b.downed, held: b.held === true, dead: !b.alive, ...(m ? life.row(m) : { downs: 0, bar: 0, barMax: 0, boxes: 0, coming: null }),
+          down: !!b.downed, held: b.held === true, dead: !b.alive && !b.aboard, aboard: !!b.aboard, ...(m ? life.row(m) : { downs: 0, bar: 0, barMax: 0, boxes: 0, coming: null }),
           slot: b.slot, doing: m ? m.doing : 'slot', hunters: hunters[i] || 0, hunted: hunted[i] || 0,
           gun: g ? g.gun : null, mag: g ? g.mag : 0, reloading: !!g && g.reloading > 0, target: g && g.target ? g.targetId : null,
         });
@@ -1734,6 +1812,10 @@ export function createSquad(ctx, host) {
     /** The companions as a checkpoint keeps them, or null in a run without any (src/campaign/squadlife.js). */
     store: () => life.store(),
     life,
+    // For the bus (src/campaign/bus.js): in and out of it, whether one lifts somebody now, and whether the player sees a body at a place.
+    board, alight, mateOf,
+    lifts: (id) => { const m = mateOf(id); return !!m && life.atLift(m); },
+    inView: (x, z) => inPlayersView(x, z),
     get look() { return look; },
     get lookMs() { return lookMs; },
     get guns() { return mates.length > 0 ? guns : null; },

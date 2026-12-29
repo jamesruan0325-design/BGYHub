@@ -32,6 +32,16 @@ export function withSquad(numbers, scene) {
   try { return scene(); } finally { Object.assign(S, was); }
 }
 export const alone = (scene) => withSquad({ size: 1 }, scene);
+/**
+ * Runs `scene` in the chapter's form that ends in the waiting hall (CONFIG.campaign.yard 0): what a last shutter does
+ * when the chapter ends behind it. The form the game ships goes on to the bus (test/campaign-yard.test.js).
+ */
+export function endsInTheHall(scene) {
+  const C = CONFIG.campaign;
+  const was = C.yard;
+  C.yard = 0;
+  try { return scene(); } finally { C.yard = was; }
+}
 /** Runs `scene` with nobody leading: the third companion keeps its side slot whatever the road's state. */
 export function noLead(scene) {
   const who = COMPANIONS.find((w) => w.quiet);

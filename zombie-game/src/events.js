@@ -24,7 +24,12 @@
 //                                                      begun, the lost ones included. A failed run has next {id, zh, en,
 //                                                      beyond, health, clock}: the checkpoint the next try starts at, its
 //                                                      two names, whether it lies beyond the chapter's start, and the
-//                                                      health and the clock that try begins with
+//                                                      health and the clock that try begins with. A chapter finished at the
+//                                                      Route 13 bus has view 'bus': where its last picture is taken from
+//                                                      (CONFIG.campaign.screens.endView), aboard: ['you', ...ids], who
+//                                                      left with it, and left: the ids of who lay on the ground or was
+//                                                      dead then. It is sent with the end screen: after the scene
+//                                                      in which that bus drives away
 //  campaign:door     { id, kind:'shutter'|'gate', step, open, resumed? }   a door of the chapter has moved; open: a body
 //                                                      can pass. A shutter that opens while the director rests starts the road.
 //                                                      resumed: nobody worked it, the run began beyond it
@@ -34,12 +39,23 @@
 //                                                      beside it works it; refused: null, or why it cannot be worked now, the
 //                                                      short name of `blocked`: at the last shutter 'outside' (another
 //                                                      survivor is not in yet) or 'doorway' (step further in); at the first
-//                                                      shutter 'gear' (the room's found gun lies untaken)
+//                                                      shutter 'gear' (the room's found gun lies untaken), at the bus's
+//                                                      door 'driver' (who is to drive lies on the ground), and at
+//                                                      the shutter that leads out of a room on the way 'south' (the
+//                                                      one the squad came in by still stands open)
 //  campaign:ring     { id, kind, by:'use'|'still', state:'begin'|'break'|'done', progress }   the ring on that thing began
-//                                                      to fill, emptied before it was full, or is full (the thing is done)
+//                                                      to fill, emptied before it was full, or is full (the thing is done).
+//                                                      When the thing names somebody new it breaks and begins in one step
 //  campaign:gate     { id, state:'start'|'step'|'end'|'open', step, steps, elapsed, remaining, seconds, why? }   the gate's
 //                                                      event: the control box was used; a step began (the leaves slide); the hold
 //                                                      ended (why 'time'|'passed'); the gate stands open
+//  campaign:bus      { phase, n, of, who, x, z }        the Route 13 bus in the yard (src/campaign/bus.js). phase 'seat': `who`
+//                                                      is to drive and on the way to the wheel (null: nobody lives who
+//                                                      could, the player turned the key; again when it passes to another
+//                                                      or when the driver got out to lift the player); 'board': `who`
+//                                                      ('you' or a companion) is in; 'try': try number n of `of`; 'catch':
+//                                                      that one caught, the engine runs; 'door': the door opens;
+//                                                      'leave': it leaves, and the run ends. x, z: its front door
 //  campaign:notice   { id, n, runners, elapsed }        the loudspeaker played notice number n, which calls that many runners
 //  campaign:speaker  { id, state:'hit'|'out', health, saved, amount }   the loudspeaker was hurt, or shot out (saved: seconds
 //                                                      taken off the gate's remaining time)
@@ -128,7 +144,9 @@
 //                                                      at the stored one
 //  campaign:goal     { id, key, place, from }           what the player is to do next has changed, or the named place
 //                                                      it lies at: id 'gear'|'raise'|'go'|'start'|'hold'|'pass'|'end'|'close'|
-//                                                      'none' (src/campaign/guide.js), key: the objective line's key in
+//                                                      'north'|'bus'|'engine'|'wheel'|'driver'|'back'|'door'|'board'|
+//                                                      'none' (src/campaign/guide.js; 'north' and those of the bus only in
+//                                                      a chapter with the bus yard), key: the objective line's key in
 //                                                      the string table, place: the id of the next named place ahead
 //  campaign:coach    { id, args }                       a coach line came up: id 'take'|'box'|'cap'|'sleeper'|'saved'|
 //                                                      'gate'|'speaker', and in a run with companions 'lift'|'down'|

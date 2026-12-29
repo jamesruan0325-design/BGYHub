@@ -371,7 +371,7 @@ test('a Stander whose lamp goes out turns to the nearest that burns, slowly, and
 
 // ---- a hold that asks for one ----------------------------------------------------------------------------
 
-test('a hold with a zone of four lamps: asked for, it comes at once, puts out three of them, and the box of that zone lights them again', () => only(() => {
+test('a hold with a zone of four lamps: asked for, it comes at once by an entry of that zone, puts out all of them, and the box of that zone lights them again', () => only(() => {
   const s = street({ at: [2, -238], zone: 'forecourt', lamps: [10, 11], guns: false });
   // A made-up yard: the zone behind the gate, with two lamps more.
   for (const [i, x, z] of [[8, -10, -252], [9, 10, -252]]) Object.assign(s.level.lamps[i], { zone: 'forecourt', x, z, stand: { x, z: z + 0.95 } });
@@ -382,15 +382,16 @@ test('a hold with a zone of four lamps: asked for, it comes at once, puts out th
   assert.equal(s.specials.call('snuffer', 'forecourt'), true);
   const took = s.until(() => s.row().alive, 10);
   assert.ok(took < 3, `${took.toFixed(1)} s`);
+  assert.ok(s.level.spots.entry.some((e) => e.zone === 'forecourt' && Math.hypot(e.x - s.row().x, e.z - s.row().z) < 2.5), `made at ${s.row().x}, ${s.row().z}`);
   s.specials.alive('snuffer').health = 1e6;
   assert.equal(s.row().zone, 'forecourt');
   assert.equal(s.row().lamps.length, 4);
   assert.ok(s.until(() => s.row().alive === false, 90) < 90);
   const out = s.told('out').map((e) => e.lamp);
-  assert.equal(out.length, 3);
-  assert.equal(new Set(out).size, 3);
+  assert.equal(out.length, 4, 'the road\'s three are the road\'s');
+  assert.equal(new Set(out).size, 4);
   assert.ok(out.every((i) => [8, 9, 10, 11].includes(i)));
-  assert.ok(s.specials.dark(0, -255) && !s.specials.dark(0, -30), 'three out: that zone is dark');
+  assert.ok(s.specials.dark(0, -255) && !s.specials.dark(0, -30), 'that zone is dark');
   s.run(0.1);
   assert.equal(s.row().done, true, 'and nobody comes a second time');
   const f = boxOf(s, 'forecourt');
@@ -401,8 +402,8 @@ test('a hold with a zone of four lamps: asked for, it comes at once, puts out th
 }));
 
 test('a hold that asks while the chapter\'s own one is alive gets it when that one is gone', () => only(() => {
-  const s = street({ at: [0, -30] });
-  const z = s.make(-6, -20);
+  const s = street({ at: [0, -62] });               // (an entry of the next zone is near enough from here)
+  const z = s.make(-6, -56);
   assert.equal(s.specials.call('snuffer', 'oldstreet'), true);
   s.run(0.5);
   assert.equal(s.row().zone, 'road');

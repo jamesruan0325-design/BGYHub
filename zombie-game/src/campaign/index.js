@@ -33,6 +33,8 @@
 //     end?(result)             the run has ended, finished or failed (result.done, result.failed):
 //                              the part adds what it counted to `result`, which the end screen
 //                              and 'campaign:end' carry, and does what an end means for it
+//     scene?                   what a run that was just finished is seen off with: {on, step, skip,
+//                              settle} (src/campaign/busout.js); main.js asks for it (scene())
 //     snapshot?()              plain data: campaign.snapshot() carries it under the part's name
 //   }
 //   The factory is called once, with the page, while the context still holds the arena. It may
@@ -60,7 +62,8 @@
 //                             runs on from there (a start at a checkpoint)
 //     part(name)              another part, to call what it offers
 //     source(id)              a chapter's level as it is written (src/campaign/levels/), or null:
-//                             for what must be known of a chapter that is not built yet
+//                             for what must be known of a chapter that is not built yet. Of a
+//                             chapter that is built, the form it was built from
 //     group                   the THREE.Group everything of the mode hangs under (it is never
 //                             moved or turned): for what a part draws for the length of a run and
 //                             takes out again when the run is left
@@ -84,6 +87,7 @@ import { createBot } from './bot.js';
 import { createUse } from './use.js';
 import { createDoors } from './doors.js';
 import { createGateEvent } from './events.js';
+import { createBusDoor } from './bus.js';
 import { createSquad } from './squad.js';
 import { createRoad } from './road.js';
 import { createCheckpoint } from './checkpoint.js';
@@ -98,10 +102,16 @@ import { createCoach } from './coach.js';
 import { createSquadTalk } from './squadtalk.js';
 import { createSquadBlip } from './squadblip.js';
 import { createTidy } from './tidy.js';
-import { LEVEL as C1_OLD_STREET } from './levels/c1-oldstreet.js';
+import { LEVEL as C1_OLD_STREET, LEVEL_YARD as C1_WITH_YARD } from './levels/c1-oldstreet.js';
 
-/** The chapters by their short id, the one the save data and the string table use ('campaign.chapter.c1'). */
-export const CHAPTERS = { c1: C1_OLD_STREET };
+/**
+ * The chapters by their short id, the one the save data and the string table use ('campaign.chapter.c1').
+ * The first has two forms, one that ends in the waiting hall and one that goes on to the bus yard
+ * behind it: CONFIG.campaign.yard says which it is now. A page keeps the form it built (source()).
+ */
+export const CHAPTERS = {
+  get c1() { return CONFIG.campaign.yard ? C1_WITH_YARD : C1_OLD_STREET; },
+};
 export const FIRST_CHAPTER = 'c1';
 
 /**
@@ -116,6 +126,8 @@ export const FIRST_CHAPTER = 'c1';
  *               chapter's clock and wakes the director; the last is pulled down from inside,
  *               which finishes the chapter
  *   gate        the gate's event: its clock, its steps, the hold, the loudspeaker
+ *   bus         the Route 13 bus at the end of the yard: what its door does (nothing in a chapter
+ *               that ends in the waiting hall)
  *   squad       the companions: who is in the run's list after the player, where each wants
  *               to stand and how its body gets there. After the doors and the gate (a shutter
  *               that went up or a gate that moved in this step is followed in it: the grids are
@@ -146,7 +158,7 @@ export const FIRST_CHAPTER = 'c1';
  *   tidy        last: when the run is left, the play HUD goes back to what a fresh page has
  */
 export const PARTS = [
-  createCheckpoint, createUse, createDoors, createGateEvent, createSquad, createRoad, createSpecials, createItems, createSurvivor,
+  createCheckpoint, createUse, createDoors, createGateEvent, createBusDoor, createSquad, createRoad, createSpecials, createItems, createSurvivor,
   createTouch, createGuide, createOmens, createSound, createCoach,
   createSquadTalk, createSquadBlip,
   createTidy,
@@ -161,8 +173,8 @@ export const PARTS = [
  *   step: (dt: number) => void, bot: (dt: number) => void,
  *   snapshot: () => object, fail: () => boolean, finish: () => boolean,
  *   setDoor: (id: string, step: number) => object|null, stored: () => object|null,
- *   record: (chapter: string) => {done: boolean, best: number|null}|null,
- *   part: (name: string) => object|null, botKind: string,
+ *   record: (chapter: string) => {done: boolean, best: number|null, lamps: number}|null,
+ *   part: (name: string) => object|null, scene: () => object|null, botKind: string,
  * }}
  *   enter     chapter: a key of CHAPTERS (the first chapter when none is named). resume: true
  *             starts at the stored checkpoint when there is one for this chapter (the part
@@ -176,8 +188,11 @@ export const PARTS = [
  *             chapter's start gives, and the guns a start there gives ([{id, mag, reserve}],
  *             loaded beyond the chapter's start). It reads storage; no chapter is built
  *   record    what storage holds of a chapter that was played, for the screens: null, or {done,
- *             best}: whether it was finished, and the least clock of a finished run in seconds
+ *             best, lamps}: whether it was finished, the least clock of a finished run in seconds and the most who arrived
  *             (null when none). It reads storage; no chapter is built
+ *   scene     what a run that has just been finished is seen off with, or null: the `scene` of the
+ *             part that has one on (src/campaign/busout.js): {on, step(dt, camera), skip(), settle()}.
+ *             The run is over and stored by then; main.js shows it before the end screen
  *   snapshot  {chapter, progress (0 to 1), metres, far, zone, state ('none' | 'playing' | 'done' |
  *             'failed'), time, clock, done, failed, walked, buildMs}: metres of the way behind the
  *             player now, `far` the most there has been, `walked` the metres the body has moved;
@@ -218,7 +233,7 @@ export function createCampaign(ctx, partFactories = PARTS) {
   ctx.navs = null;
   const squad = [player];
 
-  const built = {};               // chapter id -> {id, level, world, fields, barrels}
+  const built = {};               // chapter id -> {id, source, level, world, fields, barrels}
   let current = null;             // the chapter of the run being played
   let pendingEnd = null;          // 'failed' | 'done': decided inside an event, carried out by the next step
   const run = {
@@ -230,7 +245,7 @@ export function createCampaign(ctx, partFactories = PARTS) {
   let lastZ = 0;
 
   const api = {
-    enter, leave, step, bot, snapshot, fail, finish, setDoor, part, stored, record,
+    enter, leave, step, bot, snapshot, fail, finish, setDoor, part, stored, record, scene,
     chapter: null,
     group,
     parts: [],
@@ -246,7 +261,7 @@ export function createCampaign(ctx, partFactories = PARTS) {
     // The director's and the gate's numbers are those of a survivor alone: the player walks
     // alone, or the companions are stand-ins that do not fight (CONFIG.campaign.squad.armed).
     get solo() { return squad.length <= 1 || !CONFIG.campaign.squad.armed; },
-    source: (id) => CHAPTERS[id] || null,
+    source: (id) => (built[id] ? built[id].source : CHAPTERS[id] || null),
     get chapter() { return current; },
     get playing() { return !!current && run.state === 'playing' && ctx.game === 'campaign'; },
     endAtNextStep(how) { if (current && run.state === 'playing') pendingEnd = how === 'done' ? 'done' : 'failed'; },
@@ -269,13 +284,14 @@ export function createCampaign(ctx, partFactories = PARTS) {
   function build(id) {
     if (built[id]) return built[id];
     const t0 = api.clock();
-    const level = compileLevel(CHAPTERS[id]);
+    const source = CHAPTERS[id];
+    const level = compileLevel(source);
     const world = createLevelWorld(ctx, level, { parent: group });
     const barrels = createBarrels(ctx, world, world.group);
     barrels.setActive(false);
     const fields = createFields(level, { survivors: squad.length });
     fields.now = () => api.clock();
-    built[id] = { id, level, world, fields, barrels };
+    built[id] = { id, source, level, world, fields, barrels };
     // A door that moves makes the survivors' grids again (fields.onDoorChange). Everything that
     // paths reads ctx.nav at each use, so the new grid is handed out here, whoever moved the
     // door; a chapter that is not being played has nothing in the context to replace.
@@ -438,6 +454,12 @@ export function createCampaign(ctx, partFactories = PARTS) {
       if (p.step) p.step(dt);
       if (run.state !== 'playing' || current !== c) return;      // a part ended the run
     }
+  }
+
+  /** What a run that has just been finished is seen off with, or null: the `scene` of the part that has one on. */
+  function scene() {
+    for (const p of parts) if (p.scene && p.scene.on) return p.scene;
+    return null;
   }
 
   function bot(dt) {

@@ -16,10 +16,18 @@
 // its gun fires, magazine after magazine (the submachine gun without the rests between its
 // bursts): more than any tide asks of them, and what the sound system must still carry.
 //
+// With `finale` asked for, another script is played instead: the last three quarters of a minute of
+// the yard (src/campaign/bus.js), drawn together to where most is heard at once. The fourth try and
+// the one that catches, the door, the player and a companion getting in, the bus pulling out, with
+// gunfire, runners, a companion down and the player's own hands on a medicine box all the way; the
+// Lamp-Snuffer at one of the yard's lamps under each of the two tries and both lit again from the box, and
+// the warning of a tide the road had begun before the hand was on the door.
+//
 // Plain JavaScript with no import: it runs in Node and in a page alike.
 
 export const MINUTE_SECONDS = 60;
 export const MINUTE_STEP = 1 / 60;
+export const FINALE_SECONDS = 45;
 
 /** Where the three companions stand round a player at the origin who looks north, and what each carries. */
 export const MINUTE_COMPANY = [
@@ -37,6 +45,82 @@ export const MINUTE_LEVEL = {
   lamps: [{ x: -6, z: -14 }],
   events: [{ id: 'gate', kind: 'gate', x: 5.5, z: -10.5, door: 'gate', speaker: { at: [9, -9], height: 5.5 } }],
 };
+
+/** The level of the finale: a bus to the player's front left, whose door is a step before them. */
+export const FINALE_LEVEL = {
+  doors: {},
+  lamps: [{ x: -12, z: 6 }, { x: 12, z: 6 }],
+  events: [{ id: 'bus', kind: 'bus', x: -1, z: -2.5 }],
+};
+
+/**
+ * The finale in the form of minuteScript. One more word: 'door' ({to}), the bus's door folds back
+ * (1) or shut (0), as the bus itself does it.
+ */
+export function finaleScript(CONFIG) {
+  const list = [];
+  const at = (t, what, payload) => list.push([t, what, payload || {}]);
+  const shots = (from, to, weaponId) => {
+    for (let t = from; t < to - 1e-9; t += 60 / CONFIG.weapons[weaponId].rpm) at(t, 'weapon:fire', { weaponId, muzzle: null, dir: null, hitZombie: true });
+  };
+  const B = CONFIG.campaign.bus;
+  const of = B.tries.length;
+  const bus = (t, phase, more) => at(t, 'campaign:bus', { phase, n: of, of, who: 'zhou', x: -1, z: -2.5, ...more });
+
+  for (let t = 0.5; t < 34; t += 0.45) at(t, 'player:step', { sprinting: false });
+  at(0, 'director', { state: 'hold', resting: false });
+  at(0.5, 'door', { to: 1 });
+  bus(1.2, 'board');
+  at(1.3, 'door', { to: 0 });
+  for (let t = 1; t < 34; t += 0.29) at(t, 'zombie:hit', { zombie: null, type: 'walker', headshot: (Math.round(t * 100) % 3) === 0, point: { x: 3, y: 1.5, z: -6 }, source: 'bullet' });
+  for (let t = 1.4; t < 34; t += 1.1) at(t, 'zombie:killed', { type: 'walker', position: { x: -2, y: 1, z: -8 }, headshot: false, source: 'bullet' });
+  for (let t = 1.2; t < 40; t += 0.6) at(t, 'zombie:groan', { type: (Math.round(t * 10) % 2) ? 'walker' : 'runner', position: { x: 6, y: 1, z: -14 } });
+  for (let t = 1.1; t < 34; t += 0.8) at(t, 'zombie:attack', { type: 'walker', position: { x: 1, y: 1, z: -2 } });
+  shots(2, 4.6, 'rifle');
+  bus(5, 'try', { n: of - 1 });
+  shots(5, 7.5, 'smg');
+  at(5.4, 'campaign:take', { id: 'a1', kind: 'ammo', x: 0, z: -9 });
+  at(6, 'campaign:heal', { phase: 'start', seconds: 3, down: false });
+  at(9, 'player:heal', { amount: 60, health: 85 });
+  at(9, 'campaign:heal', { phase: 'done', healed: 60, health: 85, stood: false, boxes: 0 });
+  shots(9.4, 13, 'rifle');
+  shots(13.4, 16, 'smg');
+  at(16.6, 'campaign:heal', { phase: 'start', seconds: 3, down: false });
+  // the densest seconds: the engine catches with the hands on a box, ammunition and a grenade picked up
+  bus(18, 'try');
+  bus(18, 'catch');
+  shots(18, 21, 'rifle');
+  at(18.6, 'campaign:take', { id: 'a2', kind: 'ammo', x: 0, z: -9 });
+  at(19.1, 'campaign:take', { id: 'g1', kind: 'grenade', x: 0, z: -9 });
+  at(19.6, 'campaign:heal', { phase: 'done', healed: 60, health: 85, stood: false, boxes: 0 });
+  // The lamps go one after the other while the starter turns, and come on again under the running engine.
+  const { strike } = CONFIG.campaign.specials.snuffer;
+  const lamp = (t, phase, i) => at(t, 'campaign:special:lamp', { phase, lamp: i, zone: 'yard', ...FINALE_LEVEL.lamps[i] });
+  for (const [t, i] of [[4.4, 0], [17.4, 1]]) { lamp(t, 'strike', i); lamp(t + strike, 'out', i); }
+  lamp(20.4, 'lit', 1);
+  lamp(21, 'lit', 0);
+  at(17.2, 'campaign:tide', { index: 3, side: 'ahead', seconds: CONFIG.campaign.director.tide.warn, total: 9 });
+  bus(21, 'door');
+  at(21, 'door', { to: 1 });
+  shots(21.4, 25, 'smg');
+  at(25, 'health', 1);
+  at(25, 'bar', { bar: 40, barMax: 40 });
+  at(25, 'player:hurt', { amount: 30, health: 1, kind: 'melee' });
+  at(25, 'campaign:down', { count: 1, bar: 40 });
+  shots(25.6, 29, 'pistol');
+  at(29.5, 'health', 25);
+  at(29.5, 'campaign:stand', { health: 25, by: 'hui', boxes: 0 });
+  shots(30, 33.5, 'rifle');
+  bus(34, 'board', { who: 'you' });
+  bus(35, 'board', { who: 'hui' });
+  bus(36, 'leave');
+  at(36, 'end', { done: true, view: 'bus', aboard: ['zhou', 'you', 'hui'], left: ['shitou'] });
+  at(36, 'door', { to: 0 });
+  at(36 + B.leave.time, 'campaign:end', { failed: false });
+
+  list.sort((a, b) => a[0] - b[0]);
+  return list;
+}
 
 /**
  * The minute as a list of [seconds, what, payload], in order of time. `what` is an event of the
@@ -174,7 +258,8 @@ export function minuteScript(CONFIG) {
  *   left out, so that only the wave game's sounds are heard (what the mix is compared with).
  *   squad true: the three companions fire through the whole minute (their rounds' streaks and
  *   their reloads are sent as the game sends them); `squad` of the stage then counts
- *   {rounds, reloads} sent
+ *   {rounds, reloads} sent.
+ *   finale true: the script of the yard, finaleScript(), in the minute's place
  * @returns {{ctx, events, audio, part, script, squad, begin(), frame(time, dt): number, end()}}
  *   begin: the run is entered. frame: send what the script holds up to `time`, step the part and
  *   the sound system; returns how many entries were sent. end: the run is left
@@ -191,14 +276,18 @@ export function createMinuteStage(modules, options = {}) {
     player, zombies: null, audio: null,
   };
   ctx.audio = createAudio(ctx);
-  const chapter = { level: MINUTE_LEVEL, fields: { route: { sampleDir(x, z, out) { out.x = 0; out.z = -1; return true; } } } };
+  // The bus as the sound part reads it: where it stands and how far its door is folded back.
+  const bus = options.finale ? { state: { door: 0, x: -3.5, z: -4, ry: 0 } } : null;
+  const chapter = { level: options.finale ? FINALE_LEVEL : MINUTE_LEVEL, world: { bus }, fields: { route: { sampleDir(x, z, out) { out.x = 0; out.z = -1; return true; } } } };
   const host = {
     run: { time: 0 }, chapter, playing: true,
     part: (name) => (name === 'road' ? { director } : name === 'survivor' ? survivor : null),
   };
   const part = options.campaign === false ? null : createSound(ctx, host);
-  const script = minuteScript(CONFIG);
+  const script = options.finale ? finaleScript(CONFIG) : minuteScript(CONFIG);
   let next = 0;
+  let doorTo = 0;
+  let over = false;
   // The companions' guns, when asked for: when each fires next, and what its magazine holds.
   const squad = { rounds: 0, reloads: 0 };
   const guns = options.squad && part ? MINUTE_COMPANY.map((w) => ({ ...w, def: CONFIG.campaign.squad.guns[w.gun], next: 0, left: CONFIG.campaign.squad.guns[w.gun].mag })) : [];
@@ -233,11 +322,19 @@ export function createMinuteStage(modules, options = {}) {
       if (what === 'director') Object.assign(director, payload);
       else if (what === 'bar') Object.assign(survivor, payload);
       else if (what === 'health') player.health = payload;
+      else if (what === 'door') doorTo = payload.to;
+      else if (what === 'end') { over = true; if (part) part.end(payload); }
       else if (part || !what.startsWith('campaign:')) events.emit(what, payload);
     }
-    if (guns.length) fireSquad(time);
+    if (guns.length && !over) fireSquad(time);
     host.run.time = time;
-    if (part) part.step(dt);
+    if (bus) {
+      const by = dt / CONFIG.campaign.bus.slide;
+      bus.state.door = doorTo > bus.state.door ? Math.min(doorTo, bus.state.door + by) : Math.max(doorTo, bus.state.door - by);
+      if (over) bus.state.x += dt * 3;
+    }
+    if (part && over) part.during();
+    else if (part) part.step(dt);
     ctx.audio.update(dt);
     return sent;
   }
@@ -246,5 +343,5 @@ export function createMinuteStage(modules, options = {}) {
     if (part) part.leave();
   }
 
-  return { ctx, events, audio: ctx.audio, part, script, squad, director, survivor, host, chapter, begin, frame, end };
+  return { ctx, events, audio: ctx.audio, part, script, squad, director, survivor, host, chapter, bus, begin, frame, end };
 }

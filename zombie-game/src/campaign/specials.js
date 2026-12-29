@@ -16,6 +16,10 @@
 //     of a kind lives, and never more infected than CONFIG.campaign.aliveCap, these three included.
 //   How it goes. Killed; or by its own leave (it was let go, it ran home); or left behind: farther
 //     behind the player than the road keeps anything, and unseen, it is taken out.
+//   Where the road ends for them. When the squad shuts itself in a room on the way (the waiting hall
+//     before the bus yard: a checkpoint's `shut`), what is still about of the three stays outside:
+//     shut() below takes it out and has each file end what it had going, and from then on none of
+//     them comes by its plan. Only what a hold of the level asks for by name does (call() below).
 //   What else is another run with them. The hold at the gate: fewer of the horde at once and fewer a
 //     notice (`gate` in the same numbers; gateSize in src/campaign/pacing.js). Nothing more.
 //   What is kept. The plans as they stand, in the checkpoint (`specials`): a new try meets what was
@@ -41,10 +45,14 @@
 //     gone(z, how, asked)    'dead' | 'left' | 'behind'
 //     step?(dt)              once a step of the run, whether one lives or not, after due(): for what
 //                            outlives it (the lamps that come on again, the runners of an alarm)
+//     end?()                 the run is over, and its last picture stays: step() is not called any more
 //     leave?()               the run was left: give back what it put on a shared system
 //     row()                  -> what its row of the snapshot has besides what this part writes
 //     store()                -> its plan as a checkpoint is to keep it now
+//     shut?()                the squad has shut itself in (above): what outlives it ends too, a lamp that
+//                            is out, somebody who is called. (The living one is taken out by this part.)
 //     call?(zone)            a hold asks for one in a zone of its own (call() below): -> whether it will come
+//     callOff?()             and wants none any more: one that has not come yet does not come
 //     dark?(x, z)            -> whether that place lies in the dark it has made
 //   }
 //
@@ -60,7 +68,8 @@
 //                            leads, and farther than their path fields reach (campaign.fields.reach)
 //   hidden(id, side, band)   a place out of everybody's sight, 'ahead' or 'behind', band[0] to band[1]
 //                            metres of path from the nearest survivor, or null: from that kind's stream
-//   entry(id, side)          the same for one of the level's entry yards: {x, z} or null
+//   entry(id, side)          the same for one of the level's entry yards: {x, z} or null; side null: one
+//                            drawn at random of all that lie right, whichever side they are on
 //   random(id)               a number of that kind's stream
 //   way(id)                  a path field of its own for that kind: way(id).to(x, z) puts its goal there
 //                            and returns it for tools.along(); it knows the doors as they stand
@@ -111,7 +120,7 @@ export function streamSeed(...values) {
 /**
  * @param {object} ctx   the shared context (events, player, zombies)
  * @param {object} host  the frame of the run (src/campaign/index.js)
- * @returns the part {name: 'specials', enter, leave, step, snapshot} and:
+ * @returns the part {name: 'specials', enter, leave, step, end, snapshot} and:
  *     on              whether this run has the three
  *     store()         null, or {[id]: plan}: what a checkpoint keeps of them
  *     log             [{id, made, met, end, how, by, x, z, asked}]: for each that was made the run's
@@ -121,6 +130,7 @@ export function streamSeed(...values) {
  *                     says; null when this run has none of them or one of that kind lives. It is no
  *                     part of the plan and is not counted off it
  *     call(id, zone)  a hold of the level wants one of that kind in a zone of its own, now
+ *     callOff(id)     and wants none any more, if it has not come yet
  *     dark(x, z)      whether so many lamps are out there that hidden places may be nearer
  * snapshot(): {on, mole, gong, snuffer}; a row is null for a kind this run does not have, and else
  *   {made, met, alive, x, z, left, behind, dead, ...its own}: how many were made and met (in some
@@ -137,6 +147,8 @@ export function createSpecials(ctx, host) {
   let chapter = null;
   let road = null;
   let on = false;
+  let closed = false;            // the squad has shut itself in a room on the way: none comes by its plan any more
+  const called = new Set();      // the kinds a hold has asked for: they come all the same
   let beat = 0;
   const live = new Map();        // id -> {z, mind, asked, entry}: the living one of a kind
   const streams = {};            // id -> its random stream in this run
@@ -160,7 +172,7 @@ export function createSpecials(ctx, host) {
     seen: (x, z) => road.spawns.seen(x, z, road.survivors),
     near: (x, z) => road.spawns.nearest(x, z, road.survivors),
     hidden: (id, side, band) => places[id].pickHidden(side, band, road.survivors),
-    entry: (id, side) => places[id].pickEntry(side, road.survivors, false),
+    entry: (id, side) => places[id].pickEntry(side, road.survivors, side === null),
     random: (id) => streams[id](),
     way,
     say(id, phase, more) {
@@ -198,6 +210,8 @@ export function createSpecials(ctx, host) {
     live.clear();
     cull.clear();
     log.length = 0;
+    closed = false;
+    called.clear();
     beat = 0;
     for (const id of Object.keys(ways)) delete ways[id];
   }
@@ -222,6 +236,8 @@ export function createSpecials(ctx, host) {
     // run that never was.
     const kept = resume && resume.specials;
     const stored = kept && mine.every((k) => kept[k.id] && k.fits(kept[k.id], c.level)) ? kept : null;
+    // A run that begins in such a room begins with its shutter down.
+    closed = !!resume && checkpoint.sealed === true;
     const draws = road.draws;
     const tries = checkpoint ? checkpoint.retries : 0;
     ctx.zombieBrains = {};
@@ -286,6 +302,34 @@ export function createSpecials(ctx, host) {
     if (k && live.has(k.id) && live.get(k.id).z === zombie) ends(k, 'dead', { source, weapon: weaponId || null, headshot: !!headshot });
   });
 
+  /** Taken out, as what is left behind is: without a corpse, and nobody has killed it. */
+  function takeOut(k, z) {
+    const { x, z: zz } = z.pos;
+    if (!zombies.remove(z)) return;
+    events.emit('campaign:cull', { why: 'behind', type: k.id, x, z: zz, asleep: false });
+    ends(k, 'behind', null);
+  }
+
+  /**
+   * The squad has shut itself in a room on the way. What lives of the three is outside, where nobody
+   * sees it any more, and is taken out; one that stands in the room with them stays, and is shot.
+   */
+  function shut() {
+    closed = true;
+    called.clear();
+    for (const k of playing()) {
+      const z = alive(k.id);
+      if (z && !desk.seen(z.pos.x, z.pos.z)) takeOut(k, z);
+      if (k.shut) k.shut();
+    }
+  }
+
+  // (The road hears the same: src/campaign/road.js. The place is stored in the step after, with what is left then.)
+  events.on('campaign:door', (door) => {
+    if (!on || !host.playing || !door || door.open || !chapter) return;
+    if (chapter.level.checkpoints.some((cp) => cp.shut && cp.shut === door.id)) shut();
+  });
+
   /** Somebody has had it in free sight, near enough to tell what it is. */
   function meets(z) {
     if (isUnder(z) && !(z.mind.heap > 0)) return false;
@@ -316,7 +360,7 @@ export function createSpecials(ctx, host) {
       for (const k of mine) {
         const one = live.get(k.id);
         if (!one) {
-          const at = zombies.count < cfg.aliveCap ? k.due(facts) : null;
+          const at = zombies.count < cfg.aliveCap && (!closed || called.has(k.id)) ? k.due(facts) : null;
           if (at) create(k, at, false);
           continue;
         }
@@ -327,15 +371,15 @@ export function createSpecials(ctx, host) {
         }
         const at = chapter.fields.metresAt(x, zz);
         const behind = at === null ? 0 : run.metres - at;
-        if (cull.judge(one.z, S.beat, { behind, seen: behind > D.behind.metres && desk.seen(x, zz), lost: false })) {
-          if (zombies.remove(one.z)) {
-            events.emit('campaign:cull', { why: 'behind', type: k.id, x, z: zz, asleep: false });
-            ends(k, 'behind', null);
-          }
-        }
+        if (cull.judge(one.z, S.beat, { behind, seen: behind > D.behind.metres && desk.seen(x, zz), lost: false })) takeOut(k, one.z);
       }
     }
     for (const k of mine) if (k.step) k.step(dt);
+  }
+
+  /** The run is over: what a file had begun and would have gone on with step by step is done. */
+  function end() {
+    if (on) for (const k of playing()) if (k.end) k.end();
   }
 
   function store() {
@@ -360,7 +404,15 @@ export function createSpecials(ctx, host) {
   /** One of a kind is wanted in a zone, whatever its plan was: a hold of the level asks. False when this run has none of it. */
   function call(id, zone) {
     const k = on ? playing().find((one) => one.id === id) : null;
-    return !!k && !!k.call && k.call(zone);
+    if (!k || !k.call || !k.call(zone)) return false;
+    called.add(id);
+    return true;
+  }
+
+  /** It is wanted no more: one that has not come yet does not come. */
+  function callOff(id) {
+    const k = on && called.delete(id) ? playing().find((one) => one.id === id) : null;
+    if (k && k.callOff) k.callOff();
   }
 
   /** Does the dark hold at (x, z)? */
@@ -368,7 +420,7 @@ export function createSpecials(ctx, host) {
 
   return {
     name: 'specials',
-    enter, leave, step, snapshot, store, make, alive, log, call, dark,
+    enter, leave, step, end, snapshot, store, make, alive, log, call, callOff, dark,
     get on() { return on; },
   };
 }

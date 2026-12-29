@@ -344,7 +344,8 @@ export function createMole(ctx, host, desk) {
       const zone = level.zones.find((one) => one.id === M.from);
       const inZone = level.route.filter((p) => !p.optional && p.metres !== null && p.z <= zone.r[3]);
       const from = inZone.length ? inZone[0].metres : 0;
-      const step = (level.length - from) / M.count;
+      // (To where the road ends: beyond it none may dig, and the third of three would never come.)
+      const step = (level.paceLength - from) / M.count;
       const at = [];
       for (let i = 0; i < M.count; i++) at.push(Math.round((from + (i + rand()) * step) * 10) / 10);
       return { at };

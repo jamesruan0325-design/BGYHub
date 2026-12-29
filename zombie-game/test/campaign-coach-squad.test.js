@@ -22,7 +22,7 @@ const C = CONFIG.campaign.coach;
 const S = CONFIG.campaign.squad;
 const R = CONFIG.campaign.rules;
 const KEY = 'zombie-night:campaign';
-const SEVEN = COACH_LINES.filter((id) => !SQUAD_LINES.includes(id));
+const SEVEN = COACH_LINES.filter((id) => !SQUAD_LINES.includes(id) && id !== 'bus');     // (the bus's line came with the yard, after them)
 const STILL = { hpMul: 50, speedMul: 0.001 };     // an infected that stays where it is put and outlasts a scene
 
 /** Storage that keeps what it is given, as a page's does, and can be read by the test. */
@@ -79,10 +79,10 @@ const quietly = (scene) => noLead(() => noLifts(() => handsOff(scene)));
 const body = (id, more = {}) => ({ id, alive: true, downed: false, pos: { x: 0, z: 0 }, ...more });
 const straight = (px, pz) => (x, z) => Math.hypot(x - px, z - pz);
 
-test('the lines: those of a run with companions, the special infected after the three of the squad, before the seven; one of them is read on the ground', () => {
-  assert.deepEqual(SQUAD_LINES, ['lift', 'down', 'rejoin', 'mole', 'gong', 'lamps']);
+test('the lines: those of a run with companions, the special infected after the four of the squad, before the seven and the bus\'s; one of them is read on the ground', () => {
+  assert.deepEqual(SQUAD_LINES, ['lift', 'down', 'rejoin', 'board', 'mole', 'gong', 'lamps']);
   assert.deepEqual(GROUND_LINES, ['down']);
-  assert.deepEqual(COACH_LINES, ['lift', 'down', 'rejoin', 'mole', 'gong', 'lamps', 'take', 'box', 'cap', 'sleeper', 'saved', 'gate', 'speaker']);
+  assert.deepEqual(COACH_LINES, ['lift', 'down', 'rejoin', 'board', 'mole', 'gong', 'lamps', 'take', 'box', 'cap', 'sleeper', 'saved', 'gate', 'speaker', 'bus']);
   assert.deepEqual(SEVEN, ['take', 'box', 'cap', 'sleeper', 'saved', 'gate', 'speaker']);
   for (const id of COACH_LINES) assert.ok(id.length <= 40, `${id}: the save keeps ids of 40 characters at the most`);
 });
@@ -429,15 +429,16 @@ test('down: with nobody on their feet nothing is promised; and a run of one is t
     s.events.emit('campaign:squad:dead', { who: 'hui', x: 0, z: 0 });
     s.run(3);
     assert.deepEqual([s.told(), s.coach().waiting, s.coach().lane], [[], [], false]);
-    assert.deepEqual(s.coach().taught, SEVEN);
-    assert.deepEqual(stored(storage).taught, SEVEN, 'the save is as it was');
+    const known = COACH_LINES.filter((id) => !SQUAD_LINES.includes(id));
+    assert.deepEqual(s.coach().taught, known);
+    assert.deepEqual(stored(storage).taught, known, 'the save is as it was');
   });
 });
 
 test('rejoin: a companion dies with a checkpoint ahead: the line names them, once for the save', () => quietly(() => {
   const storage = taughtBut('rejoin');
   const s = street({ storage });
-  assert.deepEqual(s.campaign.part('checkpoint').snapshot().ahead, ['market', 'beyond']);
+  assert.deepEqual(s.campaign.part('checkpoint').snapshot().ahead, ['market', 'beyond', 'hall']);
   s.fell(s.mate('shitou'));
   s.run(1);
   assert.deepEqual(s.told(), [], 'on the ground is not dead');
@@ -495,6 +496,15 @@ test('rejoin: after the last checkpoint nobody comes back, and nothing is promis
   assert.equal(t.campaign.part('gate').start(), true, 'the gate starts');
   t.run(gate.seconds + 8);
   pass2('beyond');
+  assert.deepEqual(t.campaign.part('checkpoint').snapshot().ahead, ['hall'], 'the waiting hall is one more: whoever dies on the forecourt is back in it');
+  // The hall, its shutter pulled down behind the squad: no checkpoint is left.
+  const down = level.doors.shutterB.chain;
+  t.put(down.stand.x, down.stand.z, NORTH);
+  t.mates().forEach((m, i) => { m.pos.x = -1 + i; m.pos.z = -276; });
+  t.st.use = true;
+  t.run(R.chainTime + 0.5);
+  t.st.use = false;
+  assert.equal(t.campaign.part('checkpoint').snapshot().reached, 'hall');
   assert.deepEqual(t.campaign.part('checkpoint').snapshot().ahead, []);
   t.kill('zhou');
   t.run(3);
@@ -524,7 +534,7 @@ test('order: a companion on the ground is spoken of before what lies about; the 
   // Health stands at the cap (the line about it waits), and a companion falls: both lines wait under a toast.
   s.screen.busy = true;
   s.ctx.debug.god = false;
-  s.rec('shitou').boxes = 0;              // nobody brings the player a box: their health stays where it stands
+  for (const id of ['shitou', 'hui']) s.rec(id).boxes = 0;     // nobody brings the player a box: their health stays where it stands
   s.player.damage(s.player.health - R.regenCap, null, 'acid');
   s.run(C.cap + 0.5);
   s.fell(s.mate('hui'));

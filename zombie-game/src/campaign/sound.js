@@ -13,6 +13,11 @@
 //                 on a medicine box, a notice until the loudspeaker is shot out, a tide's
 //                 warning. The part counts each one's seconds in the game's time: a pause stops
 //                 it, and what is left of it is taken up again when the game goes on
+//   the bus       the Route 13 bus of the yard (src/campaign/bus.js): its starter at every try, the
+//                 engine that catches and then runs for as long as it runs, its door whenever that
+//                 folds, and the way out. The engine is a held cue made of pieces, each coming up as
+//                 the one before it goes; it stops where every held cue stops (a pause, a run that
+//                 is over or left), and once the scene of the end is over it fades (S.bus.fade)
 //   the heart     while the player is down the heartbeat is this part's: slow with a full bar,
 //                 racing with an empty one. The wave game's rule (by health) is held off for
 //                 that time, or a player with 1 health would hear it race from the first second
@@ -46,10 +51,11 @@ export const GUN_SOUNDS = { smg: 'squadSmg', rifle: 'squadRifle', shotgun: 'squa
  *   cues, peak, played, dropped, heart, held}: the sound system has the mode's sound open; the
  *   bed asked for; cues sounding now and the most at once in this run; cues played and left
  *   out; the part beats the heart; which held cues run ('work', 'motor', 'notice', 'hands',
- *   'warning', of the Mole 'dig', 'crack', 'hold', and of the Lamp-Snuffer 'hook'); guns {now,
- *   peak, played, dropped, own, live}: the voices the companions' guns hold now and the most they
- *   held in this run, their rounds played and left out, the most voices companions and cues held
- *   together, and the most one-shot voices of the whole pool that sounded at once in this run
+ *   'warning', of the Mole 'dig', 'crack', 'hold', of the Lamp-Snuffer 'hook', and of the bus
+ *   'engine'); guns {now, peak, played, dropped, own, live}: the voices the companions' guns hold
+ *   now and the most they held in this run, their rounds played and left out, the most voices
+ *   companions and cues held together, and the most one-shot voices of the whole pool that
+ *   sounded at once in this run
  */
 export function createSound(ctx, host) {
   const S = CONFIG.campaign.sound;
@@ -70,10 +76,15 @@ export function createSound(ctx, host) {
   let bed = '';
   let ended = false;
   // The cues that are held until something ends, by what they are: null, or {handle, id, pos, total, left, voice}.
-  const held = { work: null, motor: null, notice: null, hands: null, warning: null, dig: null, crack: null, hold: null, hook: null };
+  const held = { work: null, motor: null, notice: null, hands: null, warning: null, dig: null, crack: null, hold: null, hook: null, engine: null };
   const SLOTS = Object.keys(held);
   const heap = { x: 0, y: 0.1, z: 0 };       // where the Mole's heap is now: what is heard of it follows it
   let rings = null;               // the handle of the gong's last stroke
+  let bus = null;                 // the chapter's bus as the world has it, or null
+  let runs = false;               // its engine runs
+  let doorAt = 0;                 // how far its door was folded back a step ago, and the way it was moving
+  let doorGoes = 0;
+  const engine = { x: 0, y: S.bus.y, z: 0 };      // where the engine is heard from: it goes with the bus
   let down = false;
   let beatIn = 0;
   let creakIn = 0;
@@ -128,7 +139,7 @@ export function createSound(ctx, host) {
 
   /** Where the things an event names by id stand, from the level (y: the height they sound at). */
   function placesOf(level) {
-    const found = { chains: {}, gates: {}, boxes: {}, horns: {} };
+    const found = { chains: {}, gates: {}, boxes: {}, horns: {}, bus: null };
     for (const id of Object.keys(level.doors)) {
       const door = level.doors[id];
       if (door.chain) found.chains[id] = { x: door.chain.x, y: S.chainY, z: door.chain.z };
@@ -140,6 +151,7 @@ export function createSound(ctx, host) {
     for (const e of level.events) {
       found.boxes[e.id] = { x: e.x, y: S.chainY, z: e.z };
       if (e.door && found.gates[e.door]) found.gates[e.id] = found.gates[e.door];
+      if (e.kind === 'bus') found.bus = { x: e.x, y: S.bus.y, z: e.z };
       if (e.speaker) found.horns[e.id] = { x: e.speaker.at[0], y: e.speaker.height, z: e.speaker.at[1] };
     }
     return found;
@@ -152,12 +164,56 @@ export function createSound(ctx, host) {
   }
 
   function letGo() {
-    for (const slot of SLOTS) drop(slot, slot === 'warning' ? 0.1 : 0.04);
+    for (const slot of SLOTS) drop(slot, slot === 'warning' || slot === 'engine' ? 0.1 : 0.04);
   }
 
   function heartOff() {
     down = false;
     if (road) road.holdHeart(false);
+  }
+
+  // ---- the bus --------------------------------------------------------------------------------------
+
+  /** A sound of the engine that is held: it begins `after` seconds from now and comes up in `rise`. */
+  function run(id, seconds, after, rise) {
+    const handle = road ? road.cue(id, { seconds, lead: rise }, engine, after) : null;
+    // (No voice to be had: asked for again in a second.)
+    held.engine = { handle, id, pos: engine, total: seconds, left: handle ? seconds + after : 1 };
+  }
+
+  function onBus(p) {
+    if (!bus) return;
+    if (p.phase === 'try' && p.n < p.of) cue('busTry', { hope: (p.n - 1) / Math.max(1, p.of - 2) }, engine);
+    else if (p.phase === 'catch') {
+      cue('busCatch', null, engine);
+      runs = true;
+      run('busIdle', S.bus.piece, S.bus.under, S.bus.rise);
+    }
+  }
+
+  /** Where the engine is now, and the door: whoever moves it, it is heard as it begins to fold. */
+  function watchBus() {
+    const at = bus.state;
+    engine.x = at.x + S.bus.engine * Math.cos(at.ry);
+    engine.z = at.z - S.bus.engine * Math.sin(at.ry);
+    const goes = Math.sign(at.door - doorAt);
+    doorAt = at.door;
+    if (goes !== 0 && goes !== doorGoes) cue('busDoor', { open: goes > 0, seconds: CONFIG.campaign.bus.slide }, places.bus);
+    doorGoes = goes;
+  }
+
+  /** The engine runs on: the next piece comes up as this one goes, and one that lost its voice is begun again. */
+  function keepRunning() {
+    const h = held.engine;
+    if (h && h.left > S.bus.join && (!h.handle || road.sounds(h.handle))) return;
+    run('busIdle', S.bus.piece, 0, S.bus.join);
+  }
+
+  /** One step of the scene the run ends with (src/campaign/busout.js): the run stands, and the bus goes. */
+  function during() {
+    if (!on || !bus) return;
+    watchBus();
+    if (road) road.follow();
   }
 
   // ---- what the run's events sound like ------------------------------------------------------------
@@ -207,6 +263,8 @@ export function createSound(ctx, host) {
     }
     if (p.resumed) return;                    // nobody worked it: the run began beyond it
     drop('work', 0.03);
+    // Behind a shutter that has come down the journey's own are gone, and what was still heard of them.
+    if (!p.open) { for (const slot of ['dig', 'crack', 'hold', 'hook']) drop(slot, 0.1); damp(0.3); }
     cue(p.open ? 'shutterStop' : 'shutterClose', null, places.chains[p.id]);
   }
 
@@ -321,6 +379,8 @@ export function createSound(ctx, host) {
     for (const slot of SLOTS) held[slot] = null;       // close() below stops every cue there is
     rings = null;
     down = false;
+    runs = false;
+    bus = null;
     bed = '';
     if (road) road.close();
     road = null;
@@ -331,6 +391,9 @@ export function createSound(ctx, host) {
     on = true;
     ended = false;
     places = placesOf(chapter.level);
+    bus = places.bus && chapter.world ? chapter.world.bus : null;
+    doorAt = bus ? bus.state.door : 0;
+    doorGoes = 0;
     const roadPart = host.part('road');
     director = roadPart ? roadPart.director : null;
     survivor = host.part('survivor');
@@ -359,9 +422,11 @@ export function createSound(ctx, host) {
     hear('campaign:checkpoint', onCheckpoint);
     hear('campaign:take', onTake);
     hear('campaign:wake', onWake);
-    hear('campaign:special:mole', onMole);
-    hear('campaign:special:gong', onGong);
-    hear('campaign:special:lamp', onLamp);
+    // (After the run's end the horde goes on behind the scene and the screens: nothing of the three is heard there.)
+    for (const [name, fn] of [['mole', onMole], ['gong', onGong], ['lamp', onLamp]]) hear(`campaign:special:${name}`, (p) => { if (!ended) fn(p); });
+    hear('campaign:bus', onBus);
+    // The end screen is there: what was still to be heard of the bus goes with it down the road.
+    hear('campaign:end', () => drop('engine', S.bus.fade));
     hear('weapon:trace', onRound);
     hear('campaign:squad:reload', onReload);
     hear('game:pause', onPause);
@@ -383,6 +448,10 @@ export function createSound(ctx, host) {
       if (h && (h.left -= dt) <= 0) held[slot] = null;         // it has run its length
     }
     listenToHeap();
+    if (bus) {
+      watchBus();
+      if (runs && road) keepRunning();
+    }
     if (director) {
       const want = director.resting ? 'room' : director.state;
       if (want !== bed) setBed(want, want === 'lull' ? S.lullFade : S.cross);
@@ -408,13 +477,18 @@ export function createSound(ctx, host) {
     if (road) road.follow();
   }
 
-  /** The run is over. Finished: the last shutter has closed on it, and nothing sounds after that. */
+  /**
+   * The run is over. Finished in the hall: the last shutter has closed on it, and nothing sounds after
+   * that. Finished on the bus: it pulls out into the open night, and only the wind is left behind it.
+   */
   function end(result) {
     ended = true;
+    const leaves = !!(result && result.done && result.view === 'bus' && bus);
     letGo();
     damp(0.3);
+    if (leaves) run('busLeave', CONFIG.campaign.bus.leave.time + S.bus.fade * 5, 0, 0);
     heartOff();
-    setBed(result && result.done ? 'shut' : 'none', S.cross);
+    setBed(result && result.done && !leaves ? 'shut' : 'none', S.cross);
   }
 
   function snapshot() {
@@ -432,5 +506,5 @@ export function createSound(ctx, host) {
     };
   }
 
-  return { name: 'sound', enter, leave, step, end, snapshot };
+  return { name: 'sound', enter, leave, step, during, end, snapshot };
 }

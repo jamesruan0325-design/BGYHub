@@ -1,9 +1,14 @@
 // A part of a campaign run (src/campaign/index.js): what the companions say (design 4.5, owner's
-// decision H-7). Twenty-seven occasions with a line each, as text in the notice lane with a two-note
+// decision H-7). Twenty-seven occasions on the road with a line each, as text in the notice lane with a two-note
 // blip before it; no voice is recorded or made. One occasion has two wordings (owner's decision
 // I-5): a medicine box handed to the player is 'give' while the giver has another and 'giveLast'
 // when it was their last, so nobody says "there's more in the box" over an empty one. One has
 // four: a lamp that went out is said with where its fuse box is, ahead, behind, left or right.
+//
+// The end of the chapter at the Route 13 bus has seven occasions of its own (BUS_LINES). They come
+// round again with every new try of the yard, so each has several wordings and a try begins with
+// others than the one before it (wordingOf); who drives speaks in their own voice, and is heard
+// from the wheel, where they are neither about nor hunted.
 //
 // The part listens to the run's facts and looks at the road, and each thing worth a line is an
 // OCCASION: its line, who would say it, who it is about. The choosing is a small thing of its
@@ -85,7 +90,34 @@ export const LINES = {
   lampBehind: { by: 'hui',  rank: 'special' },
   lampLeft:   { by: 'hui',  rank: 'special' },
   lampRight:  { by: 'hui',  rank: 'special' },
+  // The bus (src/campaign/bus.js). `ways`: how many wordings the line has, or how many each speaker
+  // has. `wheel`: it can be said from the bus. `repeat`: seconds, where the rule's own do not hold.
+  busGo:    { by: 'zhou',   rank: 'special', own: true, wheel: true, repeat: 0, ways: { zhou: 2, hui: 2, shitou: 2 } },
+  busTry:   { by: 'zhou',   rank: 'special', own: true, wheel: true, repeat: 0, ways: { zhou: 8, hui: 5, shitou: 5 } },
+  busCatch: { by: 'zhou',   rank: 'special', own: true, wheel: true, repeat: 0, ways: { zhou: 2, hui: 2, shitou: 2 } },
+  busDoor:  { by: 'zhou',   rank: 'special', own: true, wheel: true, repeat: 0, ways: { zhou: 2, hui: 2, shitou: 2 } },
+  busWait:  { by: 'zhou',   rank: 'rescue',  wheel: true, repeat: 12, ways: 3 },
+  busSit:   { by: 'zhou',   rank: 'special', own: true, wheel: true, repeat: 0, ways: { zhou: 2, hui: 2, shitou: 2 } },
 };
+
+/** The lines of the bus: what no run without the yard says. */
+export const BUS_LINES = Object.keys(LINES).filter((name) => name.startsWith('bus'));
+
+/**
+ * Which wording of a line with several is said: '.zhou.3', '.2', or '' for a line with one.
+ * @param {string} name   a key of LINES
+ * @param {string} who    the speaker
+ * @param {number} yard   how often the bus was begun before on this page (0: this is the first time)
+ * @param {number} n      which of the line's own turns this is, from 0 (the tries of the starter: n - 1)
+ */
+export function wordingOf(name, who, yard, n) {
+  const ways = LINES[name].ways;
+  if (!ways) return '';
+  // (Four turns to a try of the yard: the next begins where the last one ended.)
+  if (typeof ways === 'number') return `.${1 + ((yard + n) % ways)}`;
+  const step = name === 'busTry' ? 4 : 1;
+  return `.${who}.${1 + ((yard * step + n) % ways[who])}`;
+}
 
 /**
  * Which of the four a place at (x, z) asks for, seen by `eye` {x, z, yaw}: a quarter of the round
@@ -130,7 +162,8 @@ export function speakerOf(line, wanted, about, able) {
  *       answers false the occasion is gone). An occasion that waits already is not doubled (who,
  *       about and still are brought up to date). false when the line was said less than
  *       `repeat` seconds ago and the occasion is not taken
- *   choose(now, able, grave?)  the line to say now, {name, who, about}, or null. Said is said: the
+ *   choose(now, able, grave?)  the line to say now, {name, who, about}, or null. able(id, name): can
+ *       that companion say that line now. Said is said: the
  *       clock of the `every` seconds and of the line's `repeat` run from `now`. grave: this is no
  *       moment for small talk (the class 'talk' waits, and is dropped when its time is over)
  *   clear()            nothing waits and nothing was said (a run begins)
@@ -140,11 +173,13 @@ export function createTalk(rules) {
   const waiting = [];
   const said = {};
   let last = -Infinity;
+  /** The line was said, and too short a time ago to be said again. */
+  const fresh = (name, now) => name in said && now - said[name] < (LINES[name].repeat === undefined ? rules.repeat : LINES[name].repeat);
 
   function raise(name, now, who, about, still) {
     const line = LINES[name];
     if (!line) return false;
-    if (name in said && now - said[name] < rules.repeat) return false;
+    if (fresh(name, now)) return false;
     for (const w of waiting) {
       if (w.name !== name) continue;
       w.who = who || w.who;
@@ -166,10 +201,10 @@ export function createTalk(rules) {
     let best = null;
     let who = null;
     for (const w of waiting) {
-      if (w.name in said && now - said[w.name] < rules.repeat) continue;
+      if (fresh(w.name, now)) continue;
       if (grave && LINES[w.name].rank === 'talk') continue;
       if (best && (w.rank < best.rank || (w.rank === best.rank && w.at >= best.at))) continue;
-      const speaker = speakerOf(LINES[w.name], w.who, w.about, able);
+      const speaker = speakerOf(LINES[w.name], w.who, w.about, (id) => able(id, w.name));
       if (!speaker) continue;
       best = w;
       who = speaker;
@@ -210,8 +245,8 @@ export function createSquadTalk(ctx, host) {
   const talk = createTalk({ every: L.every, repeat: L.repeat, keep: T.keep });
   const offs = [];                // what takes this run's listeners off the bus again
   const sights = new Map();       // chapter -> the sight test over its level
-  const able = (id) => {
-    for (const s of host.squad) if (s.id === id) return s.alive !== false && !s.downed;
+  const able = (id, name) => {
+    for (const s of host.squad) if (s.id === id) return (s.alive !== false && !s.downed) || (s.aboard === true && LINES[name].wheel === true);
     return false;
   };
 
@@ -231,6 +266,11 @@ export function createSquadTalk(ctx, host) {
   let farFor = 0;
   let diedAt = -Infinity;         // when a companion died last
   const called = new Set();       // rounds on the road that were called, by the thing's id
+  let yard = -1;                  // how often the bus was begun before this time, on this page
+  let begun = false;              // it was begun in this try
+  let turn = 0;                   // which of the starter's tries is spoken of
+  const failing = { n: 0, at: 0 };      // the try the starter is at now (0: none), and when it is over
+  const waits = { times: 0, for: '', next: 0 };      // how often it was said that the bus waits, for whom, and when it may be said again
   const stats = { lines: 0, said: {}, silence: 0, last: 0 };
 
   const hear = (name, fn) => offs.push(events.on(name, (e) => { if (on) fn(e || {}); }));
@@ -284,6 +324,16 @@ export function createSquadTalk(ctx, host) {
     const row = three ? three.snapshot().snuffer : null;
     return row ? row.box : null;
   };
+  /** What the bus says of itself, or null where there is none. */
+  const bus = () => {
+    const part = host.part('bus');
+    return part && part.clock ? part : null;
+  };
+  /** The first companion who lies on the ground, alive; null: nobody does. */
+  const fallen = () => {
+    for (let i = 1; i < host.squad.length; i++) if (host.squad[i].alive !== false && host.squad[i].downed === true) return host.squad[i].id;
+    return null;
+  };
   const STILL = {
     mole: () => flags.mole && moleDoes().phase === 'dig',
     moleYou: (w) => moleHas() !== null && moleHas().k === 0 && aimsAtMole(w.who),
@@ -291,6 +341,14 @@ export function createSquadTalk(ctx, host) {
     gong: () => gongWalks() !== null,
     gongSeen: () => flags.gongSeen && gongWalks() !== null,
     lamp: () => fuseBox() !== null,
+    // No try made yet; the try failed and none has caught since; the engine runs, the door shut;
+    // the door open with nobody on the ground; the same with somebody there; the player in, nobody left.
+    busGo: () => { const b = bus(); return !!b && b.clock.n === 0; },
+    busTry: () => { const b = bus(); return !!b && !b.clock.caught; },
+    busCatch: () => { const b = bus(); return !!b && b.clock.caught && b.clock.state === 'trying'; },
+    busDoor: () => { const b = bus(); return !!b && b.clock.state === 'open' && fallen() === null; },
+    busWait: (w) => { const b = bus(); return !!b && b.clock.state === 'open' && lies(w.about); },
+    busSit: () => { const b = bus(); return !!b && b.clock.state === 'leaving' && fallen() === null; },
     mateDown: (w) => lies(w.about),
     // "I'm coming" is for the way there: once a hand is on the player the other line is the one.
     hang: () => youDown() && liftBy === null,
@@ -347,8 +405,45 @@ export function createSquadTalk(ctx, host) {
       const lamp = host.chapter.level.lamps[e.lamp];
       if (box && box.zone === e.zone && box.out === 1 && Math.hypot(lamp.x - player.pos.x, lamp.z - player.pos.z) <= CONFIG.campaign.specials.snuffer.tell) raise('lampAhead', null, null, STILL.lamp);
     });
+    hear('campaign:bus', (e) => {
+      if (e.phase === 'seat') {
+        if (!begun) { begun = true; yard += 1; }
+        // (Whoever got out to lift the player goes back without a word.)
+        if (mate(e.who) && e.n === 0) raise('busGo', e.who, null, STILL.busGo);
+      } else if (e.phase === 'try' && e.n < e.of) {
+        failing.n = e.n;
+        failing.at = clock + CONFIG.campaign.bus.tryTime;
+      } else if (e.phase === 'catch') raise('busCatch', mate(e.who), null, STILL.busCatch);
+      else if (e.phase === 'door') raise('busDoor', mate(e.who), null, STILL.busDoor);
+      else if (e.phase === 'board' && e.who === 'you') raise('busSit', driving(), null, STILL.busSit);
+    });
     // The fact comes when the box has left the giver's pack: what they carry now is what is left.
     hear('campaign:squad:give', (e) => { if (e.whom === 'you' && mate(e.by)) raise(giveLine(boxesOf(e.by)), e.by); });
+  }
+
+  /** Who sits at the wheel, or null. */
+  const driving = () => { const b = bus(); return b ? mate(b.driver) : null; };
+
+  /** The starter has stopped and coughed: only now does whoever drives know what became of the try, and says so. */
+  function lookAtTry() {
+    if (failing.n === 0 || clock < failing.at) return;
+    const who = driving();
+    if (who && raise('busTry', who, null, STILL.busTry)) turn = failing.n - 1;
+    failing.n = 0;
+  }
+
+  /**
+   * The door stands open and a friend lies outside: whoever drives says that the bus waits, for
+   * each who fell once, and again every T.busWait seconds for as long as they lie there.
+   */
+  function lookAtBus() {
+    const b = bus();
+    const who = b && b.clock.state === 'open' ? fallen() : null;
+    if (who === null) { waits.for = ''; return; }
+    if (waits.for === who && clock < waits.next) return;
+    if (!raise('busWait', driving(), who, STILL.busWait)) return;
+    waits.for = who;
+    waits.next = clock + T.busWait;
   }
 
   /** An occasion that lasts is raised once, when it begins; it may be raised again when it has ended and begun anew. */
@@ -377,6 +472,8 @@ export function createSquadTalk(ctx, host) {
     const px = player.pos.x;
     const pz = player.pos.z;
     const up = me.alive !== false && !me.downed;
+
+    lookAtBus();
 
     // The player is hurt, no tide is on, and they carry a medicine box: time to use it. (To a
     // player who carries none the line would ask for what they cannot do; the box that is
@@ -486,6 +583,11 @@ export function createSquadTalk(ctx, host) {
       diedAt = -Infinity;
       for (const name of Object.keys(flags)) flags[name] = false;
       called.clear();
+      begun = false;
+      turn = 0;
+      failing.n = 0;
+      waits.for = '';
+      waits.times = 0;
       stats.lines = 0;
       stats.said = {};
       stats.silence = 0;
@@ -512,15 +614,18 @@ export function createSquadTalk(ctx, host) {
       clock += dt;
       lookIn -= dt;
       if (lookIn <= 0) { lookIn = T.look; look(); }
+      lookAtTry();
       const line = talk.choose(clock, able, grave());
       if (!line) return;
       if (clock - stats.last > stats.silence) stats.silence = clock - stats.last;
       stats.last = clock;
       stats.lines += 1;
+      // The lamp's line says where the box is from where the player looks now; at the bus each speaker has wordings.
       const box = line.name === 'lampAhead' ? fuseBox() : null;
       const name = box ? lampLine({ x: player.pos.x, z: player.pos.z, yaw: player.yaw }, box.x, box.z) : line.name;
       stats.said[name] = (stats.said[name] || 0) + 1;
-      events.emit('campaign:squad:say', { who: line.who, key: LINE_KEY + name, about: line.about });
+      const nth = line.name === 'busTry' ? turn : line.name === 'busWait' ? waits.times++ : 0;
+      events.emit('campaign:squad:say', { who: line.who, key: LINE_KEY + name + wordingOf(line.name, line.who, Math.max(0, yard), nth), about: line.about });
     },
 
     /** The try is over, either way: nobody says anything more. */

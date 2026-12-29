@@ -4,7 +4,7 @@
 //   node tools/campaign-sim.mjs --seed 1 [--page desktop|touch] [--preset low|medium|high]
 //        [--bot shooter|idle|thumbs|none] [--max 900] [--render 6] [--ratio 1.5] [--cpu 1] [--chapter c1]
 //        [--set campaign.director.tide.runners=0.5,...] [--retries 3]
-//        [--god] [--pixels] [--root <built page>] [--out run.json]
+//        [--god] [--pixels] [--from run.json] [--root <built page>] [--out run.json]
 //
 //   --page     desktop: the mouse page at 1280 x 720; touch: the phone page at 844 x 390
 //   --bot      shooter: walks, fights, deals with Standers; idle: walks and never fires (`walk`
@@ -31,6 +31,8 @@
 //              player's {health, downs, boxes}, `kept` the companions' block of the stored
 //              checkpoint or null); the counts that hold always (created
 //              in view, the wave game's events, the touches) are those of all tries together
+//   --from     a run file of this tool: the run starts in the waiting hall, from what that run had
+//              stored there (its `hall`): the end at the bus without the way to it
 //   --ratio    device pixel ratio of the page, which the preset is then allowed to use in full
 //   --cpu      slow the page's processor this many times (the browser's own throttle)
 //   --god      the player takes no damage (to watch crowds on a whole chapter)
@@ -135,7 +137,9 @@
 //              [time, who, metres from the player, degrees off their aim, killed (1/0), type]
 //   care       beside a squad, over all tries: {mates: {id: {downs, deaths, back, liftsGiven,
 //              liftsTaken, broken, boxesGiven, boxesUsed, boxesTaken, boxesGot, secondsDown, harm,
-//              blows}}, human: {downs, downsWith (with a companion on their feet), lifted {by:
+//              blows, from {type: health lost, by the nearest awake infected within 4 m when a blow
+//              fell, 'far' where there was none}, shots [[time, metres to the target] of each shot
+//              or burst]}}, human: {downs, downsWith (with a companion on their feet), lifted {by:
 //              times}, waits [seconds from going down to a lift's start], stood [seconds from
 //              going down, with a companion on their feet, to standing by a lift], begun and
 //              broken (lifts of the player that a companion began, and that broke), eased (blows
@@ -199,6 +203,14 @@
 //              {cracks, missed, holds}, `gong` {strokes, brass, alarms}, `lamp` {strikes, out, lit,
 //              relit}, `near` the infected made nearer than the spawn band's near edge, each with
 //              whether its zone was dark, `tries`. tools/lib/specials-count.mjs has the arithmetic
+//   bus        the end at the Route 13 bus, over all tries (null in a chapter that ends in the waiting
+//              hall): `tries` one row for each try of the run ({try, from, began, clock, driver, tries,
+//              door, aboardAt, left, aboard, behind, health, falls, dead, harm, ends, most, samples,
+//              last}: when the bus was started, its tries and its door in seconds after that, who
+//              left with it, who fell), `made`, `inView`, `edgeInView` (infected made in the yard) and
+//              `stuck`. tools/lib/bus-count.mjs says what each is and has the arithmetic
+//   hall       what the run had stored when it was let into the waiting hall, as text (null: it never
+//              came there): --from takes it up
 //   shots      {fired, hit}: rounds the guns fired ('weapon:fire'), and those that hit a zombie
 //   touches    the phone player only: every touch event as it arrived at the page's touch layer,
 //              [seconds on the tool's clock, type, the control's role, identifier, x, y], and
@@ -246,6 +258,7 @@ import { fileURLToPath } from 'node:url';
 import { openGame, realErrors } from './lib/browser.mjs';
 import { checkTouches, checkNotes } from './lib/thumbs-check.mjs';
 import { specialsOf } from './lib/specials-count.mjs';
+import { busOf, collectBus } from './lib/bus-count.mjs';
 
 export const HZ = 60;
 /**
@@ -360,7 +373,7 @@ export async function openCampaignPage({ root, seed = 1, page = 'desktop', prese
 }
 
 /** Runs in the page: start the chapter as the title's button does, and hang the counters on it. */
-const START = ([seed, chapter, bot, render, god, sets, retries, pixels]) => {
+const START = ([seed, chapter, bot, render, god, sets, retries, pixels, from]) => {
   const G = window.__game; const ctx = G.ctx; const C = G.campaign;
   C.clock = window.__realNow;
   // --set: numbers of the configuration changed for this page only, before the run starts.
@@ -695,6 +708,7 @@ const START = ([seed, chapter, bot, render, god, sets, retries, pixels]) => {
       edge = edge || any;
     }
     T.created.push([now(), zombie.type, +x.toFixed(2), +z.toFixed(2), +d.toFixed(1), zombie.dormant ? 1 : 0, centre ? 1 : 0, edge ? 1 : 0, zoneAt(x, z)]);
+    if (T.bus) T.bus.made(x, z, centre, edge);
     // Who sleeps is the tool's own list: asleep from its creation until the horde says it woke.
     if (zombie.dormant) asleep.add(zombie); else asleep.delete(zombie);
     // What becomes of it: the horde hands its record out again, so the record's id tells it apart.
@@ -737,12 +751,24 @@ const START = ([seed, chapter, bot, render, god, sets, retries, pixels]) => {
   // frame by frame below), and for the player the seconds from going down, with a companion on
   // their feet, to the start of a lift.
   const care = T.care = { mates: {}, human: { downs: 0, downsWith: 0, lifted: {}, waits: [], stood: [], begun: 0, broken: 0, eased: 0, ownEased: 0, unlifted: 0, lifts: 0, gave: 0, boxesGot: 0 }, lost: [], brought: 0, lifts: { begun: 0, eased: 0, broken: 0, done: 0 }, falls: [], least: null };
-  const mateOf = (id) => care.mates[id] || (care.mates[id] = { downs: 0, deaths: 0, liftsGiven: 0, liftsTaken: 0, boxesGiven: 0, boxesUsed: 0, boxesTaken: 0, boxesGot: 0, back: 0, secondsDown: 0, harm: 0, blows: 0, broken: 0, eased: 0 });
+  const mateOf = (id) => care.mates[id] || (care.mates[id] = { downs: 0, deaths: 0, liftsGiven: 0, liftsTaken: 0, boxesGiven: 0, boxesUsed: 0, boxesTaken: 0, boxesGot: 0, back: 0, secondsDown: 0, harm: 0, blows: 0, broken: 0, eased: 0, from: {}, shots: [] });
   let waitFrom = null;            // run time at which the player went down with somebody on their feet
   let downFrom = null;            // the same, kept until they stand or die (waitFrom ends with the first lift's start)
   const standing = () => (ctx.survivors || []).some((b, i) => i > 0 && b.alive !== false && !b.downed);
   const hear = (name, fn) => ctx.events.on(name, (e) => { if (ctx.game === 'campaign' && e) fn(e); });
-  hear('campaign:squad:hurt', (e) => { const m = mateOf(e.who); m.harm += e.amount; m.blows += 1; });
+  const bodyOf = (id) => (ctx.survivors || []).find((b) => b.id === id) || null;
+  hear('campaign:squad:hurt', (e) => {
+    const m = mateOf(e.who); m.harm += e.amount; m.blows += 1;
+    // A blow names nobody: the nearest awake infected within 4 m is taken for it, and what comes from farther is 'far' (acid, a burst).
+    const b = bodyOf(e.who); let what = 'far'; let least = 4;
+    if (b) for (const z of ctx.zombies.list) { if (!z.alive || z.dormant) continue; const d = Math.hypot(z.pos.x - b.pos.x, z.pos.z - b.pos.z); if (d < least) { least = d; what = z.type; } }
+    m.from[what] = +((m.from[what] || 0) + e.amount).toFixed(1);
+  });
+  // How far off a companion shoots: metres to the target of each shot, or of each burst.
+  hear('campaign:squad:fire', (e) => {
+    const b = bodyOf(e.who); const z = ctx.zombies.list.find((q) => q.id === e.target);
+    if (b && z) mateOf(e.who).shots.push([+now().toFixed(1), +Math.hypot(z.pos.x - b.pos.x, z.pos.z - b.pos.z).toFixed(1)]);
+  });
   // Every fall of the run, the player's and the companions', with its try and its place: where a road is too hard.
   const fell = (who, x, z) => { const c = C.snapshot(); care.falls.push([T.tries, +now().toFixed(2), who, zoneAt(x, z), +c.metres.toFixed(1), c.road ? c.road.state : null, +x.toFixed(1), +z.toFixed(1)]); };
   hear('player:hurt', (e) => { if (care.least === null || e.health < care.least) care.least = +e.health.toFixed(1); });
@@ -787,6 +813,7 @@ const START = ([seed, chapter, bot, render, god, sets, retries, pixels]) => {
     if (stretch[id] > w.longest) w.longest = stretch[id];
   };
   const feet = (b) => b.alive !== false && !b.downed;
+  const closes = (id) => C.part('doors').chains().some((c) => c.id === id && c.role === 'close');
   T.atDoors = (squad, dt, lanes) => {
     const level = C.chapter.level; const H = ctx.player;
     const use = C.part('use') ? C.part('use').snapshot() : null;
@@ -797,7 +824,8 @@ const START = ([seed, chapter, bot, render, god, sets, retries, pixels]) => {
       const zone = level.zones.find((z) => z.id === door.chain.zone);
       // Who is through a shutter of a room the player is in: whoever is wholly in the room. (In
       // the room a chapter starts in everybody begins inside.)
-      const inRoom = !!zone && zone.id !== level.start.zone && door.step > 0 && wholly(zone, H);
+      // (A shutter that leads on out of such a room waits for nobody.)
+      const inRoom = !!zone && zone.id !== level.start.zone && door.step > 0 && wholly(zone, H) && closes(id);
       let out = 0;
       if (inRoom) for (let i = 1; i < squad.length; i++) if (feet(squad[i]) && !wholly(zone, squad[i])) out += 1;
       waitAt(id, !!use && use.id === id && use.blocked === 'campaign.use.outside', out > 0, dt);
@@ -859,11 +887,12 @@ const START = ([seed, chapter, bot, render, god, sets, retries, pixels]) => {
   hear('campaign:squad:hurt', (e) => { if (threes()) three.hurts.push([T.tries, now(), e.who, e.amount, '']); });
   hear('campaign:down', () => { if (threes()) three.downs.push([T.tries, now(), 'you']); });
   hear('campaign:squad:down', (e) => { if (threes()) three.downs.push([T.tries, now(), e.who]); });
-  // Nobody but a dark zone lets a hidden place be used nearer than the band's near edge.
+  // Nobody but a dark zone lets a hidden place be used nearer than the band's near edge, or an entry nearer than its own metres.
   hear('campaign:spawn', (e) => {
-    if (!threes() || e.via !== 'cell') return;
+    if (!threes()) return;
     const road = C.part('road'); const away = road.spawns.nearest(e.x, e.z, road.survivors);
-    if (!(away < ctx.config.campaign.director.spawn.band[0])) return;
+    const { band, entryClear } = ctx.config.campaign.director.spawn;
+    if (!(away < (e.via === 'cell' ? band[0] : entryClear))) return;
     const level = C.chapter.level; const zone = zoneAt(e.x, e.z);
     const out = level.lamps.filter((l, i) => l.zone === zone && !l.dead && !C.chapter.world.lampHeads[i].lit).length;
     three.near.push({ try: T.tries, time: now(), type: e.type, x: e.x, z: e.z, away, zone, dark: out >= ctx.config.campaign.specials.snuffer.dark });
@@ -889,10 +918,14 @@ const START = ([seed, chapter, bot, render, god, sets, retries, pixels]) => {
         inView = inView || mid;
         edge = edge || mid || clear(entry.x - (dz / d) * r, entry.z + (dx / d) * r) || clear(entry.x + (dz / d) * r, entry.z - (dx / d) * r);
       }
-      three.made.push({ try: T.tries, entry, away: road.spawns.nearest(entry.x, entry.z, road.survivors), inView: !entry.asked && inView, edgeInView: !entry.asked && edge });
+      three.made.push({ try: T.tries, entry, zone: zoneAt(entry.x, entry.z), away: road.spawns.nearest(entry.x, entry.z, road.survivors), inView: !entry.asked && inView, edgeInView: !entry.asked && edge });
     }
   };
   T.endThree = () => { three.ends.push({ try: T.tries, time: now(), failed: C.snapshot().state === 'failed' }); };
+  // The end at the Route 13 bus (src/campaign/bus.js), over all tries: collected by tools/lib/bus-count.mjs.
+  T.hall = null;
+  hear('campaign:checkpoint', (e) => { if (e.id === 'hall' && T.hall === null) T.hall = localStorage.getItem('zombie-night:campaign'); });
+  T.bus = window.__collectBus({ hear, now, tryNo: () => T.tries, campaign: C, ctx });
   /** The records as plain data (the run is over: what the part's log says of each is its last word). */
   T.threeRecords = () => (C.part('specials') && (threes() || three.made.length) ? { ...three, made: three.made.map(({ entry, ...m }) => ({ ...m, ...entry })) } : null);
 
@@ -923,7 +956,9 @@ const START = ([seed, chapter, bot, render, god, sets, retries, pixels]) => {
     return out;
   };
   window.__pump.reseed(seed);
-  ctx.events.emit('ui:start', { game: 'campaign', chapter });
+  // --from: what another run had stored when it was let into the waiting hall, taken up there.
+  if (from) localStorage.setItem('zombie-night:campaign', from);
+  ctx.events.emit('ui:start', { game: 'campaign', chapter, ...(from ? { resume: true } : null) });
   if (bot !== 'none') C.botKind = bot === 'walk' ? 'idle' : bot;
   G.debug.bot = bot !== 'none';
   G.debug.god = !!god;
@@ -1042,6 +1077,7 @@ const START = ([seed, chapter, bot, render, god, sets, retries, pixels]) => {
         }
       }
       T.watchThree();
+      T.bus.step();
       // Every frame: who has come within 10 m and within 3 m of the player for the first time.
       const P = ctx.player; let t = null;
       for (const z of ctx.zombies.list) {
@@ -1198,6 +1234,8 @@ const RESULT_PARTS = ([waveEvents, BUDGET]) => {
     inView: T.created.filter((c) => c[6]).length, edgeInView: T.created.filter((c) => c[7]).length,
     inViewBy: T.seenBy,
     specials: T.threeRecords(),
+    bus: C.part('bus') && C.part('bus').clock ? T.bus.records : null,
+    hall: T.hall,
     hunted: Object.fromEntries((C.snapshot().squad || []).map((m) => [m.id, +m.hunted.toFixed(2)])),
     care: (G.ctx.survivors || []).length > 1 || Object.keys(T.care.mates).length > 0 ? T.care : null,
     doors: (G.ctx.survivors || []).length > 1 ? T.doors : null,
@@ -1370,13 +1408,14 @@ function fateLine(fates) {
 }
 
 /** One run. @returns the JSON described at the top of this file. */
-export async function runChapter({ root, seed = 1, page = 'desktop', preset = 'low', bot = 'shooter', max = 900, render = 6, ratio = 1.5, cpu = 1, chapter = 'c1', god = false, set = [], retries = 0, pixels = false } = {}) {
+export async function runChapter({ root, seed = 1, page = 'desktop', preset = 'low', bot = 'shooter', max = 900, render = 6, ratio = 1.5, cpu = 1, chapter = 'c1', god = false, set = [], retries = 0, pixels = false, from = null } = {}) {
   if (!['shooter', 'idle', 'walk', 'thumbs', 'none'].includes(bot)) throw new Error(`unknown bot "${bot}": shooter, idle, thumbs or none`);
   if (bot === 'thumbs' && page !== 'touch') throw new Error(THUMBS_NEED_TOUCH);
   const sim = await openCampaignPage({ root, seed, page, preset, ratio, cpu });
   try {
     const wall0 = Date.now();
-    const start = await sim.page.evaluate(START, [seed, chapter, bot, render, god, set, retries, !!pixels && render > 0]);
+    await sim.page.evaluate(`window.__collectBus = ${collectBus.toString()}`);
+    const start = await sim.page.evaluate(START, [seed, chapter, bot, render, god, set, retries, !!pixels && render > 0, from]);
     let lines = [];
     let frames = 0;
     let tries = 1;
@@ -1423,6 +1462,7 @@ export async function runChapter({ root, seed = 1, page = 'desktop', preset = 'l
     const parts = await sim.page.evaluate(RESULT_PARTS, [WAVE_EVENTS, BUDGET]);
     // The records of the three become their block; one of them made in view counts as any other does.
     parts.specials = specialsOf(parts.specials);
+    parts.bus = busOf(parts.bus);
     if (parts.specials) { parts.inView += parts.specials.inView; parts.edgeInView += parts.specials.made.filter((m) => m.edgeInView).length; }
     const res = {
       seed, page, preset, bot, chapter, ratio, cpu, render, god, set, pixels: !!pixels && render > 0,
@@ -1464,6 +1504,10 @@ export function describe(res) {
     const p = res.specials; const when = (v) => (v === null || v === undefined ? '-' : v.toFixed(0));
     out.push(`  the three: ${p.made.length ? p.made.map((m) => `${m.id} made ${when(m.made)} s at (${m.x}, ${m.z}), met ${when(m.met)}, ${m.how === null ? 'there at the end' : `${m.how} ${when(m.end)}`}`).join('; ') : 'none made'}; ` +
       `Mole: ${p.mole.cracks} cracks, ${p.mole.holds.length} holds; gong: ${p.gong.strokes} strokes, ${p.gong.alarms.length} alarms; lamps out ${p.lamp.out.length}, zones lit again ${p.lamp.relit.length}`);
+  }
+  for (const t of res.bus ? res.bus.tries.filter((b) => b.began !== null) : []) {
+    out.push(`  the bus, try ${t.try}: started ${t.began.toFixed(1)} s in, ${t.clock.toFixed(1)} s on the clock, health ${t.health.at}, driver ${t.driver.join(' then ')}; tries at ${t.tries.map((v) => v.toFixed(2)).join(', ')} s, door ${t.door === null ? 'never' : `${t.door.toFixed(2)} s (health ${t.health.door})`}, in ${t.aboardAt === null ? 'never' : `${t.aboardAt.toFixed(1)} s`}; ` +
+      `${t.left ? `left with ${t.aboard.join(', ')}${t.behind.length ? `, without ${t.behind.join(', ')}` : ''}` : `lost (${t.ends ? t.ends.lost : 'not ended'}) at ${t.ends ? t.ends.t : '?'} s of it`}; falls ${t.falls.map((f) => `${f[2]} ${f[1].toFixed(0)} s`).join(', ') || 'none'}; most awake ${t.most}, harm ${t.harm}`);
   }
   out.push(`  director: quiet ${pct(d.shares.quiet)}, dread ${pct(d.shares.dread)}, tide ${pct(d.shares.tide)}, lull ${pct(d.shares.lull)} of ${d.outside.toFixed(0)} s outside the shelter; ` +
     `${d.tides.length} tides${d.tides.map((t) => ` [${t.at} s, ${t.metres} m, ${t.out}/${t.total}, strain ${t.strainBefore} to ${t.strainPeak}, ${t.end}]`).join('')}`);
@@ -1599,6 +1643,11 @@ if (invoked) {
     retries: Math.max(0, Math.floor(Number(arg('retries', 0)) || 0)), pixels: process.argv.includes('--pixels'),
   };
   const out = arg('out', '');
+  const from = arg('from', '');
+  if (from) {
+    options.from = JSON.parse(fs.readFileSync(from, 'utf8')).hall;
+    if (!options.from) { console.error(`${from} holds no run that came into the waiting hall of a chapter that goes on to the bus`); process.exit(2); }
+  }
   if (options.bot === 'thumbs' && options.page !== 'touch') {
     console.error(THUMBS_NEED_TOUCH);
     process.exit(2);

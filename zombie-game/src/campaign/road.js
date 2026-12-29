@@ -86,6 +86,7 @@ export function createRoad(ctx, host) {
   const human = [null];           // the player's record of `survivors`, alone: whom a sleeping Stander notices
   const marks = new Map();            // zombie -> where it stood when it was last seen to get on
   let shutter = false;                // a shutter has opened since the last step
+  let sealed = false;                 // the squad stands in a room on the way, its shutter down behind them (level.checkpoints, `shut`)
   let alarmed = false;                // an alarm has rung since the last step (alarm() below)
   let standerTimer = 0;
   let cullTimer = 0;
@@ -105,6 +106,9 @@ export function createRoad(ctx, host) {
   // The lamps that somebody put out (src/campaign/special/snuffer.js). Where so many are out that the
   // dark holds, a hidden place may be nearer; and a Stander looks at the nearest lamp that burns.
   const dark = (x, z) => { const three = host.part('specials'); return !!three && three.dark(x, z); };
+  // (The bus's hold comes by the yard's entries alone, and there it is these that may be used from nearer. The
+  // gate's, whose street ends at a shut gate, is not asked.)
+  const darkEntry = (x, z) => { const bus = host.part('bus'); return !!bus && !!bus.hold && dark(x, z); };
   const burns = (i) => { const heads = chapter.world.lampHeads; return !heads || !heads[i] || heads[i].lit; };
 
   // The wave game sends a hopelessly stuck zombie underground and lets it climb out near the
@@ -131,7 +135,7 @@ export function createRoad(ctx, host) {
     // first measured run), or a free line over the path grid, which sees over what is low.
     const body = createBodySight(c.level, R.body);
     const wide = (ax, az, bx, bz) => c.fields.bySurvivor[0].hasLineOfSight(ax, az, bx, bz) || body(ax, az, bx, bz);
-    byChapter.set(c.id, { spawns: createSpawns(c.level, c.fields, D, rng, { sight: wide, dark }), eye: sight, wide, zones: zoneMap });
+    byChapter.set(c.id, { spawns: createSpawns(c.level, c.fields, D, rng, { sight: wide, dark, darkEntry }), eye: sight, wide, zones: zoneMap });
   }
 
   function enter(c) {
@@ -163,8 +167,9 @@ export function createRoad(ctx, host) {
       });
       reset.draws = resume.draws;
       reset.taken = settled;
-      reset.shelter = host.run.zone === c.level.start.zone;
+      reset.shelter = host.run.zone === c.level.start.zone || checkpoint.sealed === true;
     }
+    sealed = !!resume && checkpoint.sealed === true;
     const draws = pacing.reset(reset);
     spawns.clear();
     standers = createStanders(c.level, draws.standers, D.standers, resume ? { from: host.run.metres, lit: burns } : { lit: burns });
@@ -248,13 +253,14 @@ export function createRoad(ctx, host) {
   function create(s) {
     // The prologue's cast is four (owner's decision B-4): a type outside it comes as a walker.
     let type = s.type;
-    if (!R.types.includes(type)) { type = 'walker'; stats.refused += 1; }
+    // (But for the one big one an event of the level calls by its name: src/campaign/pacing.js, hold.big.)
+    if (!R.types.includes(type) && s.why !== 'big') { type = 'walker'; stats.refused += 1; }
     if (zombies.count >= cfg.aliveCap) { stats.refused += 1; return; }
     // No wave modifiers: health, speed and damage are the type's own (design 5.1).
     const z = zombies.spawn(type, s.x, s.z, undefined, STANDS);
     if (!z) { stats.refused += 1; return; }
     stats.spawned += 1;
-    stats.types[type] += 1;
+    stats.types[type] = (stats.types[type] || 0) + 1;
     events.emit('campaign:spawn', { type, x: s.x, z: s.z, side: s.side, why: s.why, via: s.via });
   }
 
@@ -371,9 +377,16 @@ export function createRoad(ctx, host) {
     cull.forget(zombie);
   });
   // The director rests until a shutter goes up (design 3.3). The doors say when: 'campaign:door'
-  // (src/campaign/doors.js, when the chain of the first shutter has been worked).
+  // (src/campaign/doors.js, when the chain of the first shutter has been worked). In a room on
+  // the way (the waiting hall before the bus yard) it rests again: from the step its shutter came
+  // down in, or from the start of a run that begins there, until the room's other shutter goes up.
+  // That the chapter's first one stood open when such a run began (`resumed`) wakes nobody.
   events.on('campaign:door', (door) => {
-    if (host.playing && chapter && door && door.kind === 'shutter' && door.open && pacing.resting) shutter = true;
+    if (!host.playing || !chapter || !door || door.kind !== 'shutter') return;
+    if (!door.open) { if (chapter.level.checkpoints.some((cp) => cp.shut && cp.shut === door.id)) sealed = true; return; }
+    if (sealed && door.resumed) return;
+    if (pacing.resting) shutter = true;
+    sealed = false;
   });
 
   // ---- what is left behind, lost or stuck -----------------------------------------------------------
@@ -467,6 +480,7 @@ export function createRoad(ctx, host) {
     if (!c) return;
     const run = host.run;
     const gate = host.part('gate');     // the gate's event says when the director holds (src/campaign/events.js)
+    const bus = host.part('bus');       // and at the end of a chapter with the yard the bus's (src/campaign/bus.js)
     refuseReEmerge();
     mirror();
     count();
@@ -488,7 +502,8 @@ export function createRoad(ctx, host) {
       ammo: items ? items.ammoShare() : 1,
       spare: (!!survivor && survivor.boxes > 0) || (!!items && items.boxWaiting),
       shutter,
-      hold: gate ? gate.hold : null,
+      sealed,
+      hold: (gate && gate.hold) || (bus && bus.hold) || null,
       alarm: alarmed,
     });
     shutter = false;

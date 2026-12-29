@@ -28,7 +28,7 @@ import { compileLevel } from '../src/campaign/level.js';
 import { LEVEL } from '../src/campaign/levels/c1-oldstreet.js';
 import { createSound } from '../src/campaign/sound.js';
 import { createOmens, dipLevel } from '../src/campaign/omens.js';
-import { createMinuteStage, MINUTE_COMPANY, MINUTE_SECONDS, MINUTE_STEP } from '../tools/lib/sound-minute.js';
+import { createMinuteStage, FINALE_SECONDS, MINUTE_COMPANY, MINUTE_SECONDS, MINUTE_STEP } from '../tools/lib/sound-minute.js';
 
 // ---- a stand-in for Web Audio that keeps count ------------------------------------------------
 
@@ -884,6 +884,191 @@ test('campaign sound: volume and mute act on every new sound: none reaches the o
   }
   assert.ok(checked > 400, `${checked} nodes of the mode lead to the output, each through the master`);
   stage.end();
+});
+
+// ---- the bus (src/campaign/bus.js, busout.js) ----------------------------------------------------
+
+const BUS_CUES = ['busTry', 'busCatch', 'busIdle', 'busDoor', 'busLeave'];
+
+/** The finale's stage (tools/lib/sound-minute.js), with every call of one of the bus's cues written down: [second, id, params, from now]. */
+function finaleStage(options = {}) {
+  const stage = minuteStage({ finale: true, ...options });
+  stage.calls = [];
+  const { road } = stage.audio;
+  const { cue } = road;
+  road.cue = (id, params, pos, delay) => {
+    const handle = cue(id, params, pos, delay);
+    if (id.startsWith('bus')) stage.calls.push([Math.round((stage.fake.currentTime - 1) * 100) / 100, id, { ...params }, delay, handle, pos]);
+    return handle;
+  };
+  /** How many of the engine's cues sound now. */
+  stage.engines = () => stage.calls.filter(([, id, , , handle]) => id !== 'busDoor' && id !== 'busTry' && id !== 'busCatch' && road.sounds(handle)).length;
+  return stage;
+}
+
+test('campaign sound: the end in the yard at its loudest, with the three companions firing, two lamps going out and coming on, a tide\'s warning: never more than 24 one-shot voices, 8 of them never the companions\' or a cue\'s, never more than four cues, and every shot heard', () => {
+  const counts = {};
+  const LAMPS = ['lampHook', 'lampOut', 'lampLit'];
+  const restore = watch([...GUNS, ...BUS_CUES, ...LAMPS], counts);
+  try {
+    const stage = finaleStage({ squad: true });
+    const { road } = stage.audio;
+    const { stats } = stage.audio;
+    const shots = { pistol: 0, rifle: 0, smg: 0 };
+    for (const [, what, payload] of stage.script) if (what === 'weapon:fire') shots[payload.weaponId] += 1;
+    let live = 0;
+    stage.run(0, FINALE_SECONDS, () => { live = Math.max(live, stats.live[0] + stats.live[1]); });
+    assert.ok(live <= 24, `one-shot voices at once: ${live} of 24`);
+    assert.ok(road.stats.peakOwn <= 16, `companions and cues together: ${road.stats.peakOwn} of 16`);
+    assert.ok(road.stats.peakCues <= 4 && road.stats.peakCues >= 3, `cues at once: ${road.stats.peakCues}`);
+    for (const id of GUNS) assert.equal(counts[id], shots[id], `${id}: every one of its shots was played`);
+    assert.deepEqual(BUS_CUES.map((id) => counts[id]), [1, 1, 1, 4, 1], 'one try that fails, one that catches, the engine, the door four times, the way out');
+    assert.deepEqual(LAMPS.map((id) => counts[id]), [2, 2, 2], 'and each of the two lamps: the hook, the dark, the light again');
+    stage.end();
+  } finally { restore(); }
+});
+
+test('campaign sound: a try is heard at every try, more hopeful each time; the one that catches is the catch and the engine under it', () => {
+  const stage = finaleStage();
+  const of = CONFIG.campaign.bus.tries.length;
+  const tell = (phase, n) => stage.events.emit('campaign:bus', { phase, n, of, who: 'zhou', x: 0, z: 0 });
+  for (let n = 1; n < of; n++) { tell('try', n); stage.idle(3); }
+  assert.deepEqual(stage.calls.map(([, id, p]) => [id, Math.round(p.hope * 100) / 100]), [['busTry', 0], ['busTry', 0.33], ['busTry', 0.67], ['busTry', 1]]);
+  assert.equal(stage.engines(), 0);
+  stage.calls.length = 0;
+  tell('try', of);
+  tell('catch', of);
+  assert.deepEqual(stage.calls.map(([, id, , delay]) => [id, delay || 0]), [['busCatch', 0], ['busIdle', S.bus.under]], 'one sound, not two on top of each other');
+  assert.ok(stage.part.snapshot().held.includes('engine'));
+  stage.end();
+});
+
+test('campaign sound: the running engine never stops by itself: its pieces join, never more than two at once; one that loses its voice begins again', () => {
+  const stage = finaleStage();
+  const { road } = stage.audio;
+  stage.events.emit('campaign:bus', { phase: 'catch', n: 5, of: 5, who: 'zhou', x: 0, z: 0 });
+  let least = 9;
+  let most = 0;
+  for (let i = 0; i < 60 * 100; i++) {
+    stage.idle(1 / 60);
+    const n = stage.engines();
+    least = Math.min(least, n);
+    most = Math.max(most, n);
+  }
+  assert.deepEqual([least, most], [1, 2], 'through a hundred seconds with the door open');
+  assert.equal(stage.calls.filter(([, id]) => id === 'busIdle').length, 3, 'in three pieces');
+  // The pool takes its voice (or the cap does): it is back at the next step.
+  const last = stage.calls.at(-1)[4];
+  road.stop(last, 0);
+  assert.equal(stage.engines(), 0);
+  stage.idle(2 / 60);
+  assert.equal(stage.engines(), 1);
+  // It is heard from the engine, which goes with the bus.
+  const pos = stage.calls.at(-1)[5];
+  const was = { ...pos };
+  stage.bus.state.x += 5;
+  stage.idle(1 / 60);
+  assert.ok(Math.abs(pos.x - was.x - 5) < 1e-9, 'and with it');
+  stage.end();
+});
+
+test('campaign sound: the engine stops with a pause and is back after it; it ends with a lost try, when the run is left, and after the scene of the end', () => {
+  const running = () => {
+    const stage = finaleStage();
+    stage.events.emit('campaign:bus', { phase: 'catch', n: 5, of: 5, who: 'zhou', x: 0, z: 0 });
+    stage.idle(5);
+    assert.equal(stage.engines(), 1);
+    return stage;
+  };
+  let s = running();
+  s.events.emit('game:pause', {});
+  s.fake.currentTime += 0.5;
+  s.audio.update(1 / 60);
+  assert.equal(s.engines(), 0, 'paused: silent');
+  s.events.emit('game:resume', {});
+  assert.equal(s.engines(), 1, 'and on again');
+
+  s.part.end({ done: false, failed: true });
+  s.fake.currentTime += 1;
+  s.audio.update(1 / 60);
+  assert.equal(s.engines(), 0, 'a lost try');
+  assert.equal(s.audio.road.stats.bed, 'none');
+  s.part.enter(s.chapter, { resume: true });
+  s.idle(3);
+  assert.equal(s.engines(), 0, 'and the next begins with a bus that is still');
+  s.end();
+
+  s = running();
+  s.end();
+  s.fake.currentTime += 1;
+  s.audio.update(1 / 60);
+  assert.equal(s.engines(), 0, 'left for the title');
+  assert.ok(!s.fake.alive().some((n) => n.tag === 'road'), 'with every node of it');
+
+  // The end: the way out takes over from the engine, the wind stays, and with the end screen the bus is lost in the night.
+  s = running();
+  s.part.end({ done: true, view: 'bus', aboard: ['zhou', 'you'], left: [] });
+  assert.deepEqual([s.calls.at(-1)[1], s.engines()], ['busLeave', 1]);
+  assert.equal(s.audio.road.stats.bed, 'none', 'out in the open: the night\'s wind, not the silence behind a shutter');
+  for (let i = 0; i < 60 * CONFIG.campaign.bus.leave.time; i++) { s.fake.currentTime += 1 / 60; s.part.during(); s.audio.update(1 / 60); }
+  assert.equal(s.engines(), 1, 'through the whole of the scene');
+  s.events.emit('campaign:end', { failed: false });
+  assert.equal(s.engines(), 0, 'fading');
+  s.fake.currentTime += S.bus.fade * 6 + 0.1;
+  s.audio.update(1 / 60);
+  assert.equal(s.audio.road.count(), 0);
+  s.end();
+});
+
+test('campaign sound: what is held of the Mole, the Gong-Beater and the Lamp-Snuffer ends when a shutter comes down behind the squad, and after the run\'s end nothing of them is heard at all', () => {
+  const stage = finaleStage();
+  const { events, part, audio } = stage;
+  const begin = () => {
+    events.emit('campaign:special:mole', { phase: 'crack', whom: 'you', x: 0, z: 0, seconds: 3 });
+    events.emit('campaign:special:lamp', { phase: 'strike', lamp: 0, zone: 'yard', x: -12, z: 6 });
+  };
+  const held = () => part.snapshot().held.filter((slot) => ['dig', 'crack', 'hold', 'hook'].includes(slot));
+  begin();
+  assert.deepEqual(held().sort(), ['crack', 'hook']);
+  events.emit('campaign:door', { id: 'shutterC', kind: 'shutter', step: 1, open: true });
+  assert.deepEqual(held().sort(), ['crack', 'hook'], 'one that goes up ends nothing');
+  events.emit('campaign:door', { id: 'shutterB', kind: 'shutter', step: 0, open: false });
+  assert.deepEqual(held(), []);
+  part.end({ done: true, view: 'bus', aboard: ['zhou', 'you'], left: [] });
+  let cues = 0;
+  const { cue } = audio.road;
+  audio.road.cue = (...how) => { cues += 1; return cue(...how); };
+  begin();
+  for (const phase of ['out', 'lit']) events.emit('campaign:special:lamp', { phase, lamp: 0, zone: 'yard', x: -12, z: 6 });
+  events.emit('campaign:special:gong', { phase: 'stroke', x: -4, z: -26, n: 1, of: 3, loud: 1 });
+  assert.deepEqual([cues, held()], [0, []]);
+  stage.end();
+});
+
+test('campaign sound: the bus\'s door is heard whenever it begins to fold, whoever moves it, once each way', () => {
+  const stage = finaleStage();
+  const door = (to) => { for (let i = 0; i < 60; i++) { const d = stage.bus.state.door; stage.bus.state.door = to > d ? Math.min(to, d + 1 / 42) : Math.max(to, d - 1 / 42); stage.idle(1 / 60); } };
+  door(1);
+  stage.idle(2);
+  door(0);
+  assert.deepEqual(stage.calls.map(([, id, p]) => [id, p.open]), [['busDoor', true], ['busDoor', false]]);
+  // Turned round half way, it is heard turning.
+  stage.bus.state.door = 0.3; stage.idle(1 / 60);
+  stage.bus.state.door = 0.2; stage.idle(1 / 60);
+  assert.deepEqual(stage.calls.slice(2).map(([, id, p]) => [id, p.open]), [['busDoor', true], ['busDoor', false]]);
+  stage.end();
+
+  // A chapter without a bus: nothing of this.
+  const road = minuteStage();
+  let asked = 0;
+  const { cue } = road.audio.road;
+  road.audio.road.cue = (id, ...rest) => { if (id.startsWith('bus')) asked += 1; return cue(id, ...rest); };
+  road.events.emit('campaign:bus', { phase: 'try', n: 1, of: 5 });
+  road.events.emit('campaign:bus', { phase: 'catch', n: 5, of: 5 });
+  road.part.during();
+  road.idle(1);
+  assert.equal(asked, 0);
+  road.end();
 });
 
 // ---- the lamps before a tide ------------------------------------------------------------------

@@ -25,6 +25,10 @@
 //                   still, or pressing it during a ring begun by standing, empties nothing
 //   broken          a ring that nothing fills in a step is empty again; so is every ring after a
 //                   pause (resetRing)
+//   somebody new    a thing may name people (`who`: at the bus's open door those who would be left
+//                   behind). When it names somebody it did not name before, its ring begins again
+//                   from nothing: whoever holds the control has the whole time to read the name,
+//                   and nobody is left behind who fell while it ran. A name less changes nothing
 //
 // The decision is stepRing(), a pure function over plain records, with its table of cases in
 // test/campaign-doors.test.js. The part below feeds it the things the other parts offer (the
@@ -44,14 +48,21 @@ export const USE_ORDER = ['kick', 'mate', 'fuse', 'chain', 'event'];
 /** Seconds of slack on a thing's time, so that 180 steps of a sixtieth are three seconds. */
 const TIME_SLACK = 1e-9;
 
-/** A ring with nothing in it: {id, by, seconds, stillFor, x, z}. */
+/** A ring with nothing in it: {id, who, by, seconds, stillFor, x, z}. who: whom its thing named in the last step. */
 export function createRing() {
-  return { id: null, by: null, seconds: 0, stillFor: 0, x: 0, z: 0 };
+  return { id: null, who: null, by: null, seconds: 0, stillFor: 0, x: 0, z: 0 };
+}
+
+/** Does `who` (ids, 'hui,shitou', or null) name somebody `was` did not? */
+export function namesNew(was, who) {
+  if (!who || who === was) return false;
+  return !was || who.split(',').some((id) => !was.split(',').includes(id));
 }
 
 /** Empty the ring, and the count of how long the player has stood still (a pause, a new run). */
 export function resetRing(ring) {
   ring.id = null;
+  ring.who = null;
   ring.by = null;
   ring.seconds = 0;
   ring.stillFor = 0;
@@ -91,13 +102,15 @@ export function inReach(rules, things, x, z, ring) {
  *                blocked?: string|null}>} things
  *   what can be worked now. time: seconds it takes. still: standing beside it works it.
  *   blocked: a reason why it cannot be worked now (it is in reach, and the ring stays empty).
- *   inert: it is only named (another control works it), and the ring stays empty
+ *   inert: it is only named (another control works it), and the ring stays empty.
+ *   who: whom it names, ids with commas between them: somebody new empties the ring
  * @param {{x: number, z: number, speed: number, use: boolean}} me  the player: place, ground
  *   speed in metres a second, and whether the use control is held
  * @param {number} dt
- * @returns {{thing: object|null, by: null|'use'|'still', progress: number, done: object|null}}
+ * @returns {{thing: object|null, by: null|'use'|'still', progress: number, done: object|null, again: boolean}}
  *   thing: what is in reach (null: nothing). by: what fills the ring in this step. progress: 0
  *   to 1. done: the thing whose time is up in this step, once; the ring is empty again after it.
+ *   again: the ring that ran was emptied because its thing names somebody new, and may fill in this step.
  *   The object is reused by the next call.
  */
 export function stepRing(rules, ring, things, me, dt) {
@@ -106,6 +119,7 @@ export function stepRing(rules, ring, things, me, dt) {
   out.by = null;
   out.progress = 0;
   out.done = null;
+  out.again = false;
   if (!(dt > 0)) dt = 0;
   // How long the body has stood still counts everywhere, so that somebody who was standing when
   // a thing came into reach need not stand a second time.
@@ -114,7 +128,10 @@ export function stepRing(rules, ring, things, me, dt) {
   const thing = inReach(rules, things, me.x, me.z, ring);
   out.thing = thing;
   const id = thing ? thing.id : null;
+  const who = (thing && thing.who) || null;
   if (id !== ring.id) { ring.id = id; ring.by = null; ring.seconds = 0; }
+  else if (ring.seconds > 0 && namesNew(ring.who, who)) { ring.seconds = 0; out.again = true; }
+  ring.who = who;
   if (!thing || thing.blocked || thing.inert) { ring.by = null; ring.seconds = 0; return out; }
 
   let by = null;
@@ -145,7 +162,7 @@ export function stepRing(rules, ring, things, me, dt) {
   out.progress = thing.time > 0 ? ring.seconds / thing.time : 1;
   return out;
 }
-const out = { thing: null, by: null, progress: 0, done: null };
+const out = { thing: null, by: null, progress: 0, done: null, again: false };
 
 /**
  * The part: what is in reach of the player, and the ring.
@@ -168,7 +185,8 @@ const out = { thing: null, by: null, progress: 0, done: null };
  *     as the one the medicine box would go to (verb 'give'), which USE does not work. Something
  *     inert is in reach only when nothing that can be worked is: it never stands before a chain.
  *   Snapshot `use`: {id, kind, verb, time, still, blocked, refused, by, progress, speed, who}
- *   (who: the companion's id for a thing of kind 'mate', else null)
+ *   (who: the companion's id for a thing of kind 'mate'; at the bus's door (src/campaign/bus.js) the one
+ *   who is to drive, or with it open the ids of those who lie on the ground, 'hui,shitou'; else null)
  *   (blocked: the key of the string that says why the thing refuses, refused: its short name, as
  *   'outside' or 'doorway' at the last shutter and 'gear' at the first while the room's gun lies
  *   untaken; both null when it does not refuse): the thing in reach (id null when none) and how
@@ -183,7 +201,7 @@ export function createUse(ctx, host) {
   const records = new Map();      // thing -> its plain record, kept so that a step allocates nothing
   const ring = createRing();
   const me = { x: 0, z: 0, speed: 0, use: false };
-  const shown = { id: null, blocked: null, still: false, verb: null };      // what the last 'campaign:use' said
+  const shown = { id: null, blocked: null, still: false, verb: null, who: null };      // what the last 'campaign:use' said
   const state = { id: null, kind: null, verb: null, time: 0, still: false, blocked: null, refused: null, by: null, progress: 0, speed: 0, who: null };
   const idle = [];                // the records of things that are on in this step and only named
   /** The short name of a refusal: the last word of its key ('campaign.use.outside' is 'outside'), or null. */
@@ -196,7 +214,7 @@ export function createUse(ctx, host) {
     if (!thing || !thing.id || typeof thing.done !== 'function') throw new Error('use: a thing needs an id and done()');
     if (!USE_ORDER.includes(thing.kind)) throw new Error(`use: "${thing.id}" has the kind "${thing.kind}"; it must be one of ${USE_ORDER.join(', ')}`);
     offered.push(thing);
-    records.set(thing, { id: thing.id, kind: thing.kind, x: thing.x, z: thing.z, time: thing.time, still: !!thing.still, blocked: null, inert: false, thing });
+    records.set(thing, { id: thing.id, kind: thing.kind, x: thing.x, z: thing.z, time: thing.time, still: !!thing.still, blocked: null, inert: false, who: null, thing });
     return thing;
   }
 
@@ -213,11 +231,13 @@ export function createUse(ctx, host) {
     const still = thing ? !!thing.still && !thing.inert : false;
     const verb = thing ? thing.verb || null : null;
     // (A thing's verb changes only on a companion: on the ground they are lifted, on their feet handed a box.)
-    if ((thing ? thing.id : null) !== shown.id || blocked !== shown.blocked || still !== shown.still || (thing && thing.who && verb !== shown.verb)) {
+    if ((thing ? thing.id : null) !== shown.id || blocked !== shown.blocked || still !== shown.still || (thing && thing.who && verb !== shown.verb)
+      || (thing && thing.kind === 'event' && (thing.who || null) !== shown.who)) {      // (and at the bus: whom its door names)
       shown.id = thing ? thing.id : null;
       shown.blocked = blocked;
       shown.still = still;
       shown.verb = verb;
+      shown.who = thing ? thing.who || null : null;
       const said = thing
         ? { id: thing.id, kind: thing.kind, verb, time: thing.inert ? 0 : thing.time, still, blocked, refused: refusal(blocked) }
         : { id: null, kind: null, verb: null, time: 0, still: false, blocked: null, refused: null };
@@ -241,6 +261,7 @@ export function createUse(ctx, host) {
     shown.blocked = null;
     shown.still = false;
     shown.verb = null;
+    shown.who = null;
     state.who = null;
     state.id = null; state.kind = null; state.verb = null; state.time = 0; state.still = false;
     state.blocked = null; state.refused = null; state.by = null; state.progress = 0; state.speed = 0;
@@ -274,8 +295,10 @@ export function createUse(ctx, host) {
     me.speed = dt > 0 ? Math.hypot(x - lastX, z - lastZ) / dt : 0;
     lastX = x;
     lastZ = z;
-    // Somebody on the ground works nothing; neither does somebody dead.
-    const able = !!player.alive && !player.downed;
+    // Somebody on the ground works nothing; neither does somebody dead, nor the player who is in the bus
+    // (src/campaign/bus.js): whoever lies before its door cannot be lifted from in there.
+    const bus = host.part('bus');
+    const able = !!player.alive && !player.downed && !(bus && bus.safe);
     me.use = able && !!(ctx.input && ctx.input.state && ctx.input.state.use);
 
     now.length = 0;
@@ -295,9 +318,10 @@ export function createUse(ctx, host) {
       // What is only named is in reach when nothing that can be worked is.
       if (idle.length > 0 && !inReach(rules, now, x, z)) for (const record of idle) now.push(record);
     }
-    // Only the thing in reach is asked why it might refuse.
+    // Only the thing in reach is asked why it might refuse, and whom it names.
     const near = inReach(rules, now, x, z, ring);
     if (near && near.thing.blocked) near.blocked = near.thing.blocked() || null;
+    if (near) near.who = near.thing.who || null;
 
     const r = stepRing(rules, ring, now, me, dt);
     const thing = r.thing ? r.thing.thing : null;
@@ -306,7 +330,7 @@ export function createUse(ctx, host) {
 
     // The ring on the thing it was filling on has ended one way or another.
     const filling = r.by && !r.done ? thing : null;
-    if (working && working !== filling && !(r.done && r.done.thing === working)) stop('break');
+    if (working && (r.again || (working !== filling && !(r.done && r.done.thing === working)))) stop('break');
 
     show(thing, blocked);
     state.by = r.by;

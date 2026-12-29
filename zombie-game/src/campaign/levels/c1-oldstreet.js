@@ -8,11 +8,17 @@
 // Metres. +X is east, +Z is south; the squad travels north, toward -Z. A rectangle is
 // [x0, z0, x1, z1] with x0 < x1 and z0 < z1. The rule every solid obeys: the gap between two
 // solids is 0 or at least 3 m, because the path grid and the big infected need 3 m to pass.
+//
+// The chapter has a second form, version 3: the same street with the bus yard 发车场 behind the
+// waiting hall, where the chapter ends (CONFIG.campaign.yard says which form a run plays).
+// It is written at the foot of this file as what it adds to LEVEL and what it takes away:
+//
+//   node tools/level-view.mjs c1-oldstreet --yard     prints and checks that form
 
 export const LEVEL = {
   id: 'c1-oldstreet',
   bounds: { minX: -30, maxX: 30, minZ: -288, maxZ: 20 },
-  sectorLength: 44,          // the strip is drawn in 7 sectors of 44 m, counted from the start
+  sectorLength: 44,          // the strip is drawn in 7 sectors of 44 m, counted from the start (10 with the bus yard)
   drawDistance: 130,         // farther sectors are hidden; 130 m because the river is seen across
   // The first view looks at the table the room's gun lies on, half a right angle to the right of the
   // shutter: the first objective is what lies on the tables, and its mark stands on that gun (owner's
@@ -475,8 +481,13 @@ export const LEVEL = {
     { id: 'west', zone: 'oldstreet', path: [[-3, -84.7], [-3, -108.7], [-19.5, -108.7], [-19.5, -84.7]] },
     // The same on the other side: the squad passes by the west lane, or waits until the street is free.
     { id: 'east', zone: 'oldstreet', path: [[-2.6, -84.7], [-2.6, -108.7], [19, -108.7], [19, -84.7]] },
-    // Up and down the street itself: the lanes behind the houses are free on both sides.
-    { id: 'street', zone: 'oldstreet', path: [[-3, -87.5], [-3, -113.7], [1.7, -113.7], [1.7, -92.5], [-2.2, -92.2], [-2.2, -87.5]] },
+    // From the east lane through the far alley into the street, down it a little way towards whoever comes,
+    // and back the way it came. It is away for longer than it is there, its light ends before the near alley,
+    // and in the street it turns round only with its face to them: they see it come, let it go and walk on
+    // behind it, or go by the west lane, which it never sees. (It walked up and down the street itself
+    // before and had all 10 m of it in its light all the time. Whom a tide drove along the street ran into
+    // it, and whoever walked behind it was found when it turned. The saves know this round by its name.)
+    { id: 'street', zone: 'oldstreet', path: [[17.5, -94], [17.5, -108.7], [-3, -108.7], [-3, -101], [-3, -108.7], [17.5, -108.7]] },
   ],
   variants: [],              // other forms of the street, each a list of added solids and props (milestone 3)
 
@@ -510,4 +521,174 @@ export const LEVEL = {
       { r: [9.5, -24, 12.5, -18], min: 2.99, why: 'between a barrier and the east roadside: 2.99 m' },
     ],
   },
+};
+
+// ---- version 3: the bus yard behind the waiting hall ------------------------------------------
+
+/** The solids of version 2 that give way to the yard: the hall's back wall and the ground behind it. */
+const GIVES_WAY = [[-11, -285, 11, -284.5], [-11, -288, 11, -285]];
+/** The hall's own thing on that wall that gives way as well: the ticket window hung where the north shutter is. */
+const MOVES = (d) => d.use === 'ticketWindow' && d.z === -284.5;
+const sameRect = (a, b) => a.every((v, i) => v === b[i]);
+
+/**
+ * What version 3 adds. What a stored checkpoint knows by its place in a list (the item spots) is
+ * added at the END of its list, and LEVEL_YARD.grown says how long the list was: a checkpoint
+ * that was written before the yard was there still fits (src/campaign/checkpoint.js).
+ */
+const YARD = {
+  minZ: -344,
+  route: [
+    { id: 'shutterC', x: 7, z: -286.5 },
+    { id: 'busDoor', x: 4.4, z: -308.9, zh: '13路车门', en: 'Route 13 door' },      // before the front door of the Route 13 bus
+  ],
+  zones: [
+    { id: 'yard', r: [-29, -344, 29, -285], zh: '发车场', en: 'Bus yard', mood: 'hold' },
+  ],
+  solids: [
+    { r: [-11, -285, 5, -284.5], h: 5, kind: 'wall', look: 'hallWall' },            // hall, north wall west of its shutter
+    { r: [9, -285, 11, -284.5], h: 5, kind: 'wall', look: 'hallWall' },             // hall, north wall east of its shutter
+    // ---- 发车场, the bus yard: x -22..22, z -328..-288, with the porch before the hall's door
+    //      (x -11..11, z -288..-285), a walled pocket on each side and the way out to the ring road ----
+    { r: [-30, -304, -22, -288], h: 3, kind: 'out', look: 'yardPlot' },             // west side, south of the west pocket
+    { r: [-30, -316, -29, -304], h: 3, kind: 'out', look: 'yardPlot' },             // the west pocket's back wall (pocket x -29..-22.5, z -316..-304)
+    { r: [-30, -344, -22, -316], h: 3, kind: 'out', look: 'yardPlot' },             // west side, north of the west pocket
+    { r: [-22.5, -316, -22, -311.5], h: 2.2, kind: 'wall', look: 'yardWall' },      // west pocket wall, north of its 3 m gap
+    { r: [-22.5, -308.5, -22, -304], h: 2.2, kind: 'wall', look: 'yardWall' },      // west pocket wall, south of its 3 m gap
+    { r: [22, -300, 30, -288], h: 3, kind: 'out', look: 'yardPlot' },               // east side, south of the east pocket
+    { r: [29, -312, 30, -300], h: 3, kind: 'out', look: 'yardPlot' },               // the east pocket's back wall (pocket x 22.5..29, z -312..-300)
+    { r: [22, -344, 30, -312], h: 3, kind: 'out', look: 'yardPlot' },               // east side, north of the east pocket
+    { r: [22, -312, 22.5, -307.5], h: 2.2, kind: 'wall', look: 'yardWall' },        // east pocket wall, north of its 3 m gap
+    { r: [22, -304.5, 22.5, -300], h: 2.2, kind: 'wall', look: 'yardWall' },        // east pocket wall, south of its 3 m gap
+    { r: [-22, -344, -6, -328], h: 3, kind: 'out', look: 'yardPlot' },              // north side, west of the way out
+    { r: [6, -344, 22, -328], h: 3, kind: 'out', look: 'yardPlot' },                // north side, east of the way out
+    // The way out is closed at the ring road, the map's north edge: concrete to both sides, and a pole across
+    // the gap between, wide enough for the bus that leaves by it (src/campaign/busout.js).
+    { r: [-6, -344, 0.4, -343], h: 0.9, kind: 'rail', look: 'roadblock' },
+    { r: [0.4, -344, 5, -343], h: 0.9, kind: 'rail', look: 'roadPole' },
+    { r: [5, -344, 6, -343], h: 0.9, kind: 'rail', look: 'roadblock' },
+    { r: [-19, -289.2, -13, -288], h: 0.6, kind: 'stall', look: 'seats' },          // the bench under the rain shelter
+    { r: [13, -289.2, 19, -288], h: 1.0, kind: 'stall', look: 'handcarts' },        // the station's luggage carts, pushed together
+    { r: [-10, -328, -7, -325], h: 2.6, kind: 'building', look: 'booth' },          // the guard's booth at the way out
+  ],
+  doors: [
+    // 7 m off the line of the south shutter, so that nobody sees the yard through the hall.
+    { id: 'shutterC', r: [5, -284.9, 9, -284.6], h: 3, kind: 'shutter', chain: { at: [4.5, -284.5], stand: [4.5, -283.6] } },
+  ],
+  props: [
+    { use: 'routeBus', x: 0, z: -312, ry: 90 },                   // the Route 13 bus, across the yard: its door side to the hall
+    { use: 'busWreck', x: -13, z: -300, ry: 0, dark: true },      // dead bus, west
+    { use: 'busWreck', x: 13, z: -318, ry: 0, dark: true },       // dead bus, east
+  ],
+  dress: [
+    // ---- in the hall: its north wall and the shutter in it ----
+    { use: 'ticketWindow', x: 0.6, z: -284.5, face: 's' },
+    { use: 'shutterFrame', door: 'shutterC', top: 5, inside: 's', tint: 0xc7ba94 },
+    { use: 'sign', atlas: 'yard', id: 'toBuses', x: 7, z: -284.5, y: 4.1, w: 2.2, h: 1.1, face: 's', gain: 1.4, board: 0.05 },
+    // ---- the porch and the hall's outer wall ----
+    { use: 'paving', r: [-11, -288, 11, -285], tint: 0x86857d, tile: 2 },
+    { use: 'canopy', x: 7, z: -285, face: 'n', w: 7.4, d: 2.6, y: 3.35 },
+    { use: 'tube', x: 7, z: -286.5, y: 3.27, axis: 'x', len: 1.5, power: 70, reach: 14 },      // the porch's lamp
+    { use: 'sign', id: 'hall', x: 7, z: -285, y: 4.3, w: 4.4, h: 1.1, face: 'n', gain: 1.6 },
+    { use: 'sign', atlas: 'yard', id: 'slogan', x: -5.4, z: -285, y: 3.7, w: 6.4, h: 1.2, face: 'n' },
+    { use: 'sign', id: 'windowDark', x: -9.4, z: -285, y: 2.0, w: 1.3, h: 1.7, face: 'n', tint: 0xa0a8b0 },
+    { use: 'sign', id: 'windowLit', x: -2.6, z: -285, y: 2.0, w: 1.3, h: 1.7, face: 'n', gain: 1.5 },
+    // ---- the yard: its slabs, the road that leaves it, the bays, the place before the bus's door ----
+    { use: 'paving', r: [-6, -344, 6, -328], tint: 0x44474a, tile: 4 },
+    { use: 'paving', r: [-22, -328, 22, -288], tint: 0x6b6f6e, tile: 4 },
+    { use: 'roadBeyond', x0: -6, x1: 6, z: -344, len: 66 },
+    { use: 'bays', bays: [[-18, 1], [-13, 2], [-8, 3]], w: 5, z0: -306.5, z1: -294.5, at: -293 },
+    { use: 'bays', bays: [[8, 4], [13, 5], [18, 6]], w: 5, z0: -324.5, z1: -312.5, at: -310.6 },
+    { use: 'waitHere', r: [2.6, -310.2, 6.2, -307.9] },
+    { use: 'busShelter', x: -16, z: -288, face: 'n', w: 7, d: 2.4, y: 2.75 },
+    { use: 'sign', atlas: 'yard', id: 'duty', x: -8.5, z: -325, y: 2.2, w: 1.5, h: 0.56, face: 's', board: 0.05 },
+    { use: 'boom', x: -5.6, z: -327.4, side: -1 },
+    { use: 'cones', at: [[-10.6, -307.4], [-15.4, -307.8], [10.4, -311.6], [4.8, -329.4]] },
+    { use: 'tyres', at: [[-28.3, -315.2, 3]] },
+    { use: 'luggage', at: [[-12.4, -288.5], [-11.9, -289.1], [-19.6, -288.6], [28.3, -311.2], [27.5, -311.5], [28.5, -310.3], [10.4, -285.5]] },
+    { use: 'sandbags', x: -3.2, z: -342.5, len: 4.2, rows: 3 },
+    { use: 'sheet', x: 27.6, y: 0.02, z: -301.2, w: 2, d: 1.4 },
+  ],
+  lamps: [
+    { x: -21.2, z: -292, zone: 'yard', arm: 'e' },
+    { x: 21.2, z: -292, zone: 'yard', arm: 'w' },
+    { x: -21.2, z: -324, zone: 'yard', arm: 'e' },
+    { x: 21.2, z: -324, zone: 'yard', arm: 'w' },
+  ],
+  // On the hall's outer wall, west of the porch. The yard is not among the zones of `snuff`: of those one
+  // is drawn for a run, and the yard's lamps are the finale's.
+  fuses: [{ id: 'yardFuse', at: [-6, -285], face: 'n', zone: 'yard' }],
+  item: [
+    { at: [-25.5, -310], tier: 'luck' },                          // the west pocket
+    { at: [25.5, -306], tier: 'need' },                           // the east pocket
+    // What the hold round the bus is stood through with: seen from its door, and no two together.
+    { at: [8.6, -304.6], tier: 'sure', kind: 'ammo' },            // on the bays, east of the door
+    { at: [-8.8, -308.6], tier: 'sure', kind: 'ammo' },           // off the tail of the bus
+    { at: [-1.4, -302.6], tier: 'sure', kind: 'box' },            // on the way from the hall to the door
+    { at: [12.4, -309.4], tier: 'sure', kind: 'grenade' },        // off its nose, toward the east pocket
+    { at: [-6.6, -303.4], tier: 'sure', kind: 'grenade' },        // by the dead bus on the west side
+  ],
+  hold: [[-4, -306], [4, -306], [-8, -316], [8, -306]],           // round the Route 13 bus
+  // Where the infected of the finale come from: beside a pocket's gap, behind its wall, where nobody
+  // in the yard sees them made, and on the way out to the ring road, behind the bus.
+  entry: [
+    { at: [-24.5, -314.5], zone: 'yard' },                        // the west pocket, north of its gap
+    { at: [-24.5, -305.5], zone: 'yard' },                        // and south of it
+    { at: [24.5, -310.5], zone: 'yard' },                         // the east pocket, north of its gap
+    { at: [24.5, -301.5], zone: 'yard' },                         // and south of it
+    { at: [0, -340], zone: 'yard' },                              // the way out to the ring road
+    { at: [-4.5, -340], zone: 'yard' },
+    { at: [4.5, -340], zone: 'yard' },
+  ],
+  // The waiting hall, between its two shutters. `shut`: it counts when that door is down behind
+  // everybody, and a run that starts here finds it down.
+  checkpoints: [
+    { id: 'hall', at: [0, -277], yaw: -0.6, shut: 'shutterB', zh: '候车室', en: 'Waiting hall', spawn: [[0, -276], [-2.5, -277.5], [2.5, -277.5], [0, -278.5]] },
+  ],
+  // The bus door. `at` is where the hand goes: the front door's leaves, one step from the way's end.
+  events: [
+    // `posts`: where whoever does not drive stands while it will not start: the tail side toward the
+    // west pocket, the nose side toward the east one, both within a few steps of the door.
+    { id: 'bus', kind: 'bus', at: [4.4, -310.5], posts: { left: [1, -307.8], right: [7.8, -307.8] } },
+  ],
+  // Where the companion on the left stands while the gate opens, on the way that goes on to the bus: before
+  // the opening's middle, 4.3 m from the control box, not at the wall's west end as in LEVEL. The west end is
+  // 10 m from everybody else and the nearest place to the gap of the west side yard: whoever stood there was
+  // hunted by more than the others, fell, and had nobody near enough to lift them. With a longer way to go,
+  // one who dies at the gate is missed at the bus.
+  posts: { gate: { left: [1.2, -230.4] } },
+  // The one long line the yard adds. The lint opens every door at once; in play the south shutter
+  // is down before the north one can go up (src/campaign/doors.js).
+  sight: [
+    { between: ['forecourt', 'yard'], max: 97, why: 'through both of the hall\'s shutters, which are never up together: 96.8 m' },
+  ],
+};
+
+export const LEVEL_YARD = {
+  ...LEVEL,
+  // The road the director's numbers were set on runs to the waiting hall: its measure of how far
+  // along a run is stays the hall's in this form as well (src/campaign/pacing.js).
+  paceTo: 'shelterB',
+  // The south shutter is down before the north one can go up, so the street and the yard are
+  // never seen together: the world draws one or the other (src/campaign/levelworld.js).
+  passage: { south: 'shutterB', north: 'shutterC', z: -269 },
+  grown: { item: LEVEL.spots.item.length },
+  bounds: { ...LEVEL.bounds, minZ: YARD.minZ },
+  route: [...LEVEL.route, ...YARD.route],
+  zones: [...LEVEL.zones, ...YARD.zones],
+  solids: [...LEVEL.solids.filter((s) => !GIVES_WAY.some((r) => sameRect(r, s.r))), ...YARD.solids],
+  doors: [...LEVEL.doors, ...YARD.doors],
+  props: [...LEVEL.props, ...YARD.props],
+  dress: [...LEVEL.dress.filter((d) => !MOVES(d)), ...YARD.dress],
+  lamps: [...LEVEL.lamps, ...YARD.lamps],
+  fuses: [...LEVEL.fuses, ...YARD.fuses],
+  spots: {
+    ...LEVEL.spots,
+    item: [...LEVEL.spots.item, ...YARD.item],
+    hold: [...LEVEL.spots.hold, ...YARD.hold],
+    entry: [...LEVEL.spots.entry, ...YARD.entry],
+  },
+  checkpoints: [...LEVEL.checkpoints, ...YARD.checkpoints],
+  events: [...LEVEL.events.map((e) => (YARD.posts[e.id] ? { ...e, posts: { ...e.posts, ...YARD.posts[e.id] } } : e)), ...YARD.events],
+  lint: { ...LEVEL.lint, sight: [...LEVEL.lint.sight, ...YARD.sight] },
 };
