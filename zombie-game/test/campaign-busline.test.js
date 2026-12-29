@@ -220,6 +220,23 @@ inYard('first-time lines: one on how a friend is lifted that is up when the door
   assert.equal(up(), 'board');
 });
 
+inYard('first-time lines: the one on boarding goes when nobody lies there any more, with time of its own left', () => {
+  const s = hall().go().to('open');
+  s.stand();
+  const [hui, shitou] = [s.mate('hui'), s.mate('shitou')];
+  const { least, show } = CONFIG.campaign.coach;
+  const keep = () => { hui.pos.x = -9; hui.pos.z = -309; shitou.pos.x = 14; shitou.pos.z = -309; };
+  s.fell(hui);
+  let shown = 0;
+  for (let i = 0; i < 60 * (least + 0.5); i++) { s.rec('hui').bar = 100; keep(); s.step(); if (s.snap().coach.line === 'board') shown += 1 / 60; }
+  assert.equal(s.snap().coach.line, 'board');
+  assert.ok(shown < show - 1, `it has ${(show - shown).toFixed(1)} s left`);
+  hui.downed = false;
+  s.rec('hui').down = false;
+  for (let i = 0; i < 30; i++) { keep(); s.step(); }
+  assert.notEqual(s.snap().coach.line, 'board');
+});
+
 inYard('first-time lines: the player who is in the bus is told nothing more: the line that is up goes with the step they are in, and none comes on the way out', () => {
   const s = hall().go().to('open');
   s.stand();
