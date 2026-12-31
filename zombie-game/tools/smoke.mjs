@@ -35,8 +35,9 @@
 // browser: it passes in that language only, and a session in another says so and ends.
 //
 //   node tools/smoke.mjs [--lang zh|en|both] [--waves 3] [--timeout 420] [--scale 10] [--shots dir]
-//                        [--no-fallback] [--no-mobile]
+//                        [--no-fallback] [--no-mobile] [--road]
 //
+// --road leaves the wave game out: the pages are loaded and go straight to the second game's stage.
 // Nothing waits a fixed time for the game to get somewhere: every wait is on game state, on
 // animation frames or on the run's own clock, under a cap that only a hang reaches.
 // Exits 1 on any failed check, page error or console error. A pass that throws counts as a failed
@@ -50,9 +51,9 @@ import { CONFIG } from '../src/config.js';
 import { SQUAD_MARK_KEY, SQUAD_ORDER, coachKey, gongMarkup, moleMarkup } from '../src/hud.js';
 
 const EVERY_LANGUAGE = 'both';
-const USAGE = `usage: node tools/smoke.mjs [--lang ${[...LANGUAGES, EVERY_LANGUAGE].join('|')}] [--waves n] [--timeout seconds] [--scale n] [--shots dir] [--no-fallback] [--no-mobile]`;
+const USAGE = `usage: node tools/smoke.mjs [--lang ${[...LANGUAGES, EVERY_LANGUAGE].join('|')}] [--waves n] [--timeout seconds] [--scale n] [--shots dir] [--no-fallback] [--no-mobile] [--road]`;
 const args = process.argv.slice(2);
-const opt = { lang: EVERY_LANGUAGE, waves: 3, shots: null, timeout: 420, scale: 10, fallback: true, mobile: true };
+const opt = { lang: EVERY_LANGUAGE, waves: 3, shots: null, timeout: 420, scale: 10, fallback: true, mobile: true, road: false };
 for (let i = 0; i < args.length; i++) {
   const a = args[i];
   if (a === '--waves') opt.waves = Number(args[++i]);
@@ -62,6 +63,7 @@ for (let i = 0; i < args.length; i++) {
   else if (a === '--scale') opt.scale = Number(args[++i]);
   else if (a === '--no-fallback') opt.fallback = false;
   else if (a === '--no-mobile') opt.mobile = false;
+  else if (a === '--road') { opt.road = true; opt.fallback = false; }
   else { console.error(`unknown arg ${a}\n${USAGE}`); process.exit(2); }
 }
 if (!(Number.isInteger(opt.waves) && opt.waves >= 1) || !(opt.timeout > 0) || !(opt.scale > 0) || opt.shots === undefined
@@ -430,7 +432,7 @@ const MENU_WORDING = [
 // a lost night, and a finished one its own.
 const SPINE_WORDING = {
   title: 'common.title', settings: 'hud.settings.title', pause: 'hud.title.pause', gameover: 'hud.title.gameover',
-  'road: title': 'common.title', 'road: pause': 'hud.title.pause', 'road: failed': 'hud.title.gameover', 'road: finished': TO_THE_BUS ? 'campaign.squad.end.away' : 'campaign.end.done',
+  'road: title': 'common.title', 'road: pause': 'hud.title.pause', 'road: failed': 'hud.title.gameover', 'road: finished': TO_THE_BUS ? 'campaign.squad.end.away' : 'campaign.end.done', 'reel: finished': 'campaign.squad.end.c2.word',
 };
 // Touch buttons: [class, key of the name a screen reader is told, key of the word under the icon].
 const TOUCH_WORDING = [
@@ -864,6 +866,11 @@ async function boot(page, { errors }) {
 
 /** The spine's title as markup: its words and the elements they stand in. */
 const spineMarkup = (page) => page.evaluate(() => document.querySelector('#menu-title').innerHTML);
+
+/** The second game's stage alone, on a page that has played nothing (--road). */
+async function roadPass(page, pass) {
+  if (await boot(page, pass)) await roadStage(page, pass);
+}
 
 async function desktopPass(page, pass) {
   if (!(await boot(page, pass))) return;
@@ -1504,6 +1511,8 @@ const ROAD_KEY = 'zombie-night:campaign';
 const ROAD_CHECKPOINT = 'market';     // the prologue's one checkpoint beyond its start
 /** An entry of the tables with its parameters filled in. */
 const filled = (lang, key, args) => wording(lang, key).replace(PARAMETER, (slot) => String(args[slot.slice(1, -1)]));
+/** The title's line on a run that goes on: a page of four names the chapter with the place, a page of one the place. */
+const goesOnLine = (lang, chapter, name) => tidied(filled(lang, FOUR ? 'campaign.title.continueAt' : 'campaign.title.continue', { chapter: wording(lang, `campaign.chapter.${chapter}`), name }));
 /** The chapter's clock as the screens set it (src/hud.js formatTime). */
 const clockText = (seconds) => { const t = seconds > 0 ? Math.floor(seconds) : 0; return `${String(Math.floor(t / 60)).padStart(2, '0')}:${String(t % 60).padStart(2, '0')}`; };
 /** What an element reads, every run of white space as one space; null when there is none. */
@@ -2126,14 +2135,24 @@ async function roadStage(page, pass) {
     check('road: ... the time and the metres, and no count of anybody\'s', numbers[0] === wanted[0] && (await reads(page, '#end-metres')) === far && await visible(page, '#end-metres') && await visible(page, '#end-lamps')
       && !(await visible(page, '#end-downs')) && !(await visible(page, '#end-retries')), `time ${quote(numbers[0])}, expected ${quote(wanted[0])}; metres ${quote(await reads(page, '#end-metres'))}, expected ${quote(far)}`);
   }
-  check('road: it says what comes next, and offers to walk it again or to quit', await visible(page, '#end-next') && await visible(page, '#btn-walk') && await visible(page, '#btn-quit')
-    && !(await visible(page, '#btn-retry')) && !(await visible(page, '#end-checkpoint')) && r.focus === 'btn-quit', `focus on ${r.focus || 'nothing'}`);
+  // A page of four has a chapter after this one: its first button leads there, and Enter with it. A page of one has not.
+  const onward = tidied(filled(lang, 'campaign.end.nextChapter', { name: wording(lang, 'campaign.chapter.c2') }));
+  check('road: it says what comes next, and offers to walk it again or to quit', (FOUR ? !(await visible(page, '#end-next')) && await visible(page, '#btn-next') && (await reads(page, '#btn-next-text')) === onward : await visible(page, '#end-next') && !(await visible(page, '#btn-next')))
+    && await visible(page, '#btn-walk') && await visible(page, '#btn-quit')
+    && !(await visible(page, '#btn-retry')) && !(await visible(page, '#end-checkpoint')) && r.focus === (FOUR ? 'btn-next' : 'btn-quit'), `the first button reads ${quote(await reads(page, '#btn-next-text'))}, focus on ${r.focus || 'nothing'}`);
   check('road: a finished chapter clears its checkpoint and is kept as done', r.kept === null && r.done.includes('c1'), `checkpoint ${r.kept ? r.kept.id : 'none'}, done: ${r.done.join(', ') || 'none'}`);
   await checkWording(page, pass, 'road: finished');
   await shot(page, pass.touch ? 'mobile-road-finished' : 'desktop-road-finished');
+  if (!pass.touch && FOUR) await page.keyboard.press('ArrowUp');          // the last of its buttons, from the first
   if (pass.touch) await page.tap('#btn-quit'); else await page.keyboard.press('Enter');
-  check(`road: ${pass.touch ? 'a tap on quit' : 'Enter'} goes back to the title`, await untilMode(page, 'menu'));
+  check(`road: ${pass.touch ? 'a tap on quit' : `${FOUR ? 'Up and ' : ''}Enter`} goes back to the title`, await untilMode(page, 'menu') && !(await page.evaluate(() => window.__game.campaign.snapshot().state === 'playing')));
   await frames(page);
+  // The title of four stands on the chapter that comes after the finished one; the other half of its switch goes back to this.
+  if (FOUR) {
+    check('road: with the chapter finished the title stands on the next', await page.evaluate(() => document.querySelector('.pick-half[aria-checked="true"]').dataset.chapter) === 'c2' && (await reads(page, '#btn-campaign-line')) === tidied(wording(lang, 'campaign.squad.title.c2.about')), quote(await reads(page, '#btn-campaign-line')));
+    await press('.pick-half[data-chapter="c1"]');
+    await frames(page);
+  }
   const { best, lamps } = await page.evaluate((key) => { const c = JSON.parse(window.localStorage.getItem(key)).chapters.c1; return { best: c.best > 0 ? c.best : c.time, lamps: c.lamps }; }, ROAD_KEY);
   check('road: with the chapter finished the title says so, with the best time, and offers it from its beginning',
     (await reads(page, '#btn-campaign-line')) === tidied(filled(lang, TO_THE_BUS ? 'campaign.squad.title.doneBus' : roadKey('campaign.title.done'), { time: clockText(best), n: lamps })) && !(await visible(page, '#btn-fresh')),
@@ -2162,7 +2181,7 @@ async function roadStage(page, pass) {
   await press('#btn-quit');
   check('road: quitting from the pause screen goes back to the title', await untilMode(page, 'menu'));
   await frames(page);
-  const goesOn = tidied(filled(lang, 'campaign.title.continue', { name: place }));
+  const goesOn = goesOnLine(lang, 'c1', place);
   r = await road(page);
   check('road: the title says where the run goes on, and offers to start over', (await reads(page, '#btn-campaign-line')) === goesOn && await visible(page, '#btn-fresh')
     && (await reads(page, '#btn-fresh')) === tidied(wording(lang, roadKey('campaign.title.fresh'))) && !!r.kept && r.kept.id === ROAD_CHECKPOINT, `the button's second line reads ${quote(await reads(page, '#btn-campaign-line'))}`);
@@ -2265,6 +2284,12 @@ async function roadStage(page, pass) {
   stage = 'road: the companions on the screen';
   await squadHud(page, pass);
 
+  // --- the other chapter ---------------------------------------------------------------------------
+  await otherChapter(page, pass, { press, untilRoad, market });
+
+  // --- from the end of the first chapter into the second, and the second to its end -----------------
+  if (FOUR) await lastReel(page, pass, { press, untilRoad });
+
   // --- nothing of it is left ---------------------------------------------------------------------
   stage = 'road: leaving';
   await page.evaluate((key) => {
@@ -2279,6 +2304,243 @@ async function roadStage(page, pass) {
   const took = Math.round((Date.now() - startedAt) / 1000);
   session.road = (session.road || 0) + took;
   console.log(`    the second game's stage took ${took} s`);
+}
+
+/**
+ * The other chapter on a page that has played the first: one world at a time, every way back into a run stays in
+ * the chapter it was pressed in, one place is stored and a beginning does not take it, and the wave game after it
+ * is the wave game. The chapter is started as the title's own button would start it, by its event.
+ */
+async function otherChapter(page, pass, { press, untilRoad, market }) {
+  const lang = session.lang;
+  stage = 'road: another chapter';
+  const playing = (id) => untilRoad((chapter) => window.__game.ctx.state.mode === 'playing' && window.__game.ctx.game === 'campaign' && window.__game.campaign.snapshot().state === 'playing' && window.__game.campaign.snapshot().chapter === chapter, id);
+  const quit = async () => { await page.evaluate(() => window.__game.ctx.events.emit('ui:quit', {})); await untilMode(page, 'menu'); await frames(page); };
+  const pause = async () => { await page.evaluate(() => window.__game.pause()); await untilMode(page, 'paused'); await frames(page); };
+  const start = (chapter) => page.evaluate((id) => window.__game.ctx.events.emit('ui:start', { game: 'campaign', chapter: id }), chapter);
+  const worlds = () => page.evaluate(() => window.__game.campaign.group.children.filter((o) => o.name !== 'squad:look').map((o) => o.visible));
+  const placeOf = (id) => page.evaluate(([name, zh]) => { const cp = window.__game.campaign.chapter.level.checkpoints.find((c) => c.id === name); return zh ? cp.zh : cp.en; }, [id, lang === 'zh']);
+  const store = (id) => page.evaluate((name) => window.__game.campaign.part('checkpoint').write(name), id);
+
+  // A place on the way of the first chapter is stored; the second is begun.
+  await quit();
+  await start('c1');
+  await playing('c1');
+  await store(ROAD_CHECKPOINT);
+  await start('c2');
+  check('chapters: the second chapter is started from the first', await playing('c2'));
+  await frames(page, 3);
+  let r = await road(page);
+  check('chapters: one world is in the scene, and it is drawn', JSON.stringify(await worlds()) === '[true]', JSON.stringify(await worlds()));
+  check('chapters: its beginning does not take the place of the one that is stored in the first', !!r.kept && r.kept.chapter === 'c1' && r.kept.id === ROAD_CHECKPOINT && r.reached === 'start' && r.resumed === false, `${r.kept ? `${r.kept.chapter} ${r.kept.id}` : 'nothing'} is stored`);
+  const kit = await page.evaluate(() => { const c = window.__game.ctx.config.campaign.kit.c2; return { ...c, held: window.__game.ctx.weapons.snapshot() }; });
+  check('chapters: it is begun with its own guns, grenades and medicine box', kit.guns.every((id) => kit.held.guns.some((g) => g.id === id)) && kit.held.current === kit.hand && kit.held.grenades >= kit.grenades && r.boxes >= kit.boxes, `${r.weapons}, medicine ${r.boxes}`);
+  await checkWording(page, pass, 'chapters: play');
+
+  // Its pause screen: named after it, no way back to the other chapter's place, and "restart" stays in it.
+  await pause();
+  const line = await reads(page, '#pause-sub');
+  check('chapters: the pause screen names the chapter', !!line && line.startsWith(tidied(`${wording(lang, 'campaign.name')} · ${wording(lang, 'campaign.chapter.c2')}`)), quote(line));
+  check('chapters: ... and offers no way back to a place of the other', !(await visible(page, '#btn-pause-retry')) && await visible(page, '#btn-chapter'));
+  await checkWording(page, pass, 'chapters: pause');
+  await press('#btn-chapter');
+  check('chapters: one press on "restart" begins the same chapter again: nothing of it would be lost', await playing('c2'));
+
+  // Lost before a place of its own: the first button of the failed screen begins it again.
+  await page.evaluate(() => window.__game.campaign.fail());
+  await untilRoad(() => document.querySelector('#hud-root').dataset.screen === 'chapterend');
+  const from = tidied(filled(lang, 'campaign.end.fromStart', { name: await placeOf('start') }));
+  check('chapters: a try that is lost there goes back to its beginning, and the screen says so', (await reads(page, '#end-from')) === from && !(await visible(page, '#end-checkpoint')), `${quote(await reads(page, '#end-from'))}, expected ${quote(from)}`);
+  await untilRoad(() => !document.querySelector('#menu.is-arming'));
+  await press('#btn-retry');
+  check('chapters: ... and its button begins that chapter', await playing('c2'));
+  r = await road(page);
+  check('chapters: ... with the first one\'s place untouched', r.reached === 'start' && !!r.kept && r.kept.chapter === 'c1' && r.kept.tally.retries === 0, r.kept ? `${r.kept.chapter} ${r.kept.id}, retries ${r.kept.tally.retries}` : 'nothing stored');
+  check('chapters: ... and the try that was lost is counted, though the only place that is stored is the first one\'s', r.retries === 1, `retries ${r.retries}`);
+
+  // A place of its own is stored over it, and every way back leads there: the pause screen's, the title's, a page loaded again.
+  const own = await page.evaluate(() => window.__game.campaign.chapter.level.checkpoints.find((c) => c.id !== 'start').id);
+  await store(own);
+  const place = await placeOf(own);
+  await pause();
+  check('chapters: with a place of its own stored the pause screen offers it, by its name', (await reads(page, '#pause-retry-cost')) === tidied(filled(lang, 'campaign.pause.retryCost', { name: place })), quote(await reads(page, '#pause-retry-cost')));
+  await press('#btn-pause-retry');
+  check('chapters: "retry from checkpoint" stays in the chapter', await playing('c2'));
+  r = await road(page);
+  check('chapters: ... at that place, and both tries are counted: the one that was lost before it and the one given up for it', r.reached === own && r.resumed === true && r.retries === 2, `${r.reached}, resumed ${r.resumed}, retries ${r.retries}`);
+  await quit();
+  const goesOn = goesOnLine(lang, 'c2', place);
+  check('chapters: the title says where that run goes on', (await reads(page, '#btn-campaign-line')) === goesOn && await visible(page, '#btn-fresh'), quote(await reads(page, '#btn-campaign-line')));
+  await page.reload({ waitUntil: 'load' });
+  check('chapters: the page comes up again', await until(page, () => !!(window.__game && window.__game.ctx && window.__game.campaign)));
+  await installProbe(page);
+  await frames(page);
+  await page.evaluate(() => { const d = window.__game.debug; d.bot = false; d.god = true; d.noSpawn = true; d.timeScale = 1; d.renderEvery = 8; });
+  await press('#btn-campaign');
+  check('chapters: ... and after loading it again the button goes on in that chapter', await playing('c2'));
+  r = await road(page);
+  check('chapters: ... at that place', r.reached === own && r.resumed === true && !!r.kept && r.kept.chapter === 'c2', `${r.reached}, resumed ${r.resumed}`);
+
+  // Finished: walked again it is the same chapter; the first keeps its record.
+  await page.evaluate(() => window.__game.campaign.finish());
+  await untilRoad(() => { const d = document.querySelector('#hud-root').dataset; return d.screen === 'chapterend' && d.end === 'done'; });
+  const arrivedAt = await page.evaluate((zh) => { const end = window.__game.campaign.chapter.level.route.at(-1); return zh ? end.zh : end.en; }, lang === 'zh');
+  check('chapters: its result has a word of its own and names the place it ends at', (await reads(page, '#menu-title')) === tidied(wording(lang, 'campaign.squad.end.c2.word')) && (await reads(page, '#end-chapter')) === tidied(`${wording(lang, 'campaign.end.done')} · ${arrivedAt}`), `${quote(await reads(page, '#menu-title'))}, ${quote(await reads(page, '#end-chapter'))}`);
+  await untilRoad(() => !document.querySelector('#menu.is-arming'));
+  await press('#btn-walk');
+  check('chapters: "walk it again" walks the chapter that was finished', await playing('c2'));
+  r = await road(page);
+  check('chapters: ... which has a record of its own beside the first\'s', r.done.includes('c1') && r.done.includes('c2'), r.done.join(', '));
+
+  // The wave game after it, and the first chapter after that.
+  await quit();
+  await page.evaluate(() => { window.__game.debug.noSpawn = false; });
+  await press('#btn-start');
+  check('chapters: the wave game after it is the wave game', await untilRoad(() => window.__game.ctx.state.mode === 'playing' && window.__game.ctx.game === 'wave'));
+  const wave = await page.evaluate(() => {
+    const G = window.__game; const { ctx } = G;
+    return { world: ctx.world === ctx.arena.world, barrels: ctx.barrels === ctx.arena.barrels, road: G.campaign.group.children.filter((o) => o.visible).length, company: ctx.survivors.length, guns: ctx.weapons.snapshot().guns.map((g) => g.id).join(), hud: document.querySelector('#hud-root').dataset.game };
+  });
+  check('chapters: ... in the arena, alone, with the pistol, and nothing of the road drawn', wave.world && wave.barrels && wave.road === 0 && wave.company === 1 && wave.guns === 'pistol' && wave.hud === 'wave', JSON.stringify(wave));
+  await quit();
+  await page.evaluate(() => { window.__game.debug.noSpawn = true; });
+  await start('c1');
+  check('chapters: the first chapter after both', await playing('c1') && JSON.stringify(await worlds()) === '[true]');
+  r = await road(page);
+  check('chapters: ... begins at its beginning', r.reached === 'start' && r.resumed === false && Math.hypot(r.pos[0] - market.x, r.pos[1] - market.z) > 50, `at ${fmt(r.pos[0])}, ${fmt(r.pos[1])}`);
+}
+
+// What a walk through the second chapter comes by: the clock of the film in this order, and at least these objectives.
+const FILM_STATES = ['road', 'tail', 'change', 'leader', 'last', 'white', 'over'];
+const FILM_GOALS = ['start', 'can', 'gen', 'tin', 'change', 'leader', 'door', 'break', 'over'].map((id) => `campaign.goal.c2.${id}`);
+/** Whether `text` is an entry of the tables with something in the place of each of its parameters. */
+const readsAs = (lang, key, text) => typeof TABLES[lang][key] === 'string'
+  && new RegExp(`^${tidied(TABLES[lang][key]).replace(/[.*+?^$()|[\]\\]/g, '\\$&').replace(PARAMETER, '.+')}$`).test(text);
+
+/**
+ * The way from one chapter into the next, as a player goes it. First out of the first chapter's result: one press
+ * (Enter on a page with a keyboard) on its first button, and the second chapter is on, with what was carried out of the
+ * first. Then from the title: the switch chooses the chapter its button plays, and the second one is walked to its end
+ * by the test's own player with everything on its way as it comes, only faster and with a reel that snaps early: the film with all its states on the
+ * strip, each of its goals in the page's language, the door; and the result says who got in and that more is being made.
+ */
+async function lastReel(page, pass, { press, untilRoad }) {
+  const lang = session.lang;
+  stage = 'reel: from the first chapter\'s end';
+  const playing = (id) => untilRoad((chapter) => window.__game.ctx.state.mode === 'playing' && window.__game.ctx.game === 'campaign' && window.__game.campaign.snapshot().state === 'playing' && window.__game.campaign.snapshot().chapter === chapter, id);
+  const result = async () => {
+    const up = await untilRoad(() => { const d = document.querySelector('#hud-root').dataset; return d.screen === 'chapterend' && d.end === 'done'; });
+    await until(page, () => !document.querySelector('#menu').classList.contains('is-arming'));
+    await frames(page);
+    return up;
+  };
+  const quit = async () => { await page.evaluate(() => window.__game.ctx.events.emit('ui:quit', {})); await untilMode(page, 'menu'); await frames(page); };
+  await quit();
+  await page.evaluate((key) => window.localStorage.removeItem(key), ROAD_KEY);
+  await page.evaluate(() => { const G = window.__game; G.ctx.events.emit('ui:start', { game: 'campaign', chapter: 'c1' }); });
+  await playing('c1');
+  // Carried to its end: a gun that chapter 2 does not give, and more grenades than it gives.
+  const given = await page.evaluate(() => { const G = window.__game; const c = G.ctx.config; const kit = c.campaign.kit.c2; const more = Object.keys(c.weapons).find((id) => id !== 'pistol' && !kit.guns.includes(id)); G.ctx.weapons.unlock(more); return { more, guns: kit.guns }; });
+  await page.evaluate(() => window.__game.campaign.finish());
+  check('reel: the first chapter is finished', await result());
+  await page.evaluate(() => { window.__game.debug.timeScale = 0; });
+  if (pass.touch) await page.tap('#btn-next'); else await page.keyboard.press('Enter');
+  check(`reel: one ${pass.touch ? 'tap on the first button' : 'press of Enter'} goes on into the second chapter`, await playing('c2'));
+  await frames(page, 3);
+  let r = await road(page);
+  const held = JSON.parse(r.weapons).guns.map((g) => g.id);
+  check('reel: ... at its beginning, with its own guns and the one that was carried out of the first', r.reached === 'start' && r.resumed === false && r.done.includes('c1') && !!given.more && [...given.guns, given.more].every((id) => held.includes(id)), `${held.join(', ')}; carried ${given.more}`);
+  const gift = wording(lang, `common.weapon.${given.more}`);
+  const toasts = await page.evaluate(() => [...document.querySelectorAll('#hud-toasts .toast-text')].filter((el) => el.getBoundingClientRect().height > 0).map((el) => el.textContent.replace(/\s+/g, ' ').trim()));
+  check('reel: ... and says what that was', toasts.some((text) => text.includes(tidied(gift))), `up: ${JSON.stringify(toasts)}, expected one with ${quote(gift)}`);
+  check('reel: the strip of film is up under the objective, full', await untilRoad(() => { const el = document.querySelector('#cg-goal #cg-film'); return !!el && el.getBoundingClientRect().width > 60 && el.dataset.state === 'play'; }));
+  await checkWording(page, pass, 'reel: play');
+
+  // The title of a page that has finished the first and begun the second.
+  stage = 'reel: the title\'s switch';
+  await quit();
+  const halves = () => page.evaluate(() => [...document.querySelectorAll('#title-pick .pick-half')].map((el) => { const b = el.getBoundingClientRect(); return { id: el.dataset.chapter, on: el.getAttribute('aria-checked') === 'true', w: Math.round(b.width), h: Math.round(b.height * 10) / 10 }; }));
+  const chosen = async () => (await halves()).filter((half) => half.on).map((half) => half.id).join();
+  check('reel: back on the title the switch stands on the second chapter', (await chosen()) === 'c2', JSON.stringify(await halves()));
+  check('reel: ... and its button says what that is', (await reads(page, '#btn-campaign-line')) === tidied(wording(lang, 'campaign.squad.title.c2.about')) && !(await visible(page, '#btn-fresh')), quote(await reads(page, '#btn-campaign-line')));
+  await press('.pick-half[data-chapter="c1"]');
+  await frames(page);
+  check('reel: the other half chooses the first, starts nothing, and the button speaks of that one', (await chosen()) === 'c1' && (await road(page)).mode === 'menu' && (await reads(page, '#btn-campaign-line')).startsWith(tidied(wording(lang, 'campaign.squad.title.doneBus')).split(' · ')[0]), quote(await reads(page, '#btn-campaign-line')));
+  await page.reload({ waitUntil: 'load' });
+  await until(page, () => !!(window.__game && window.__game.ctx && window.__game.campaign));
+  await installProbe(page);
+  await frames(page);
+  check('reel: the choice is kept when the page is loaded again', (await chosen()) === 'c1', JSON.stringify(await halves()));
+  // Pressed again, the half that is chosen starts its chapter, as the button does.
+  await press('.pick-half[data-chapter="c1"]');
+  check('reel: the half that is chosen already, pressed again, starts that chapter', await playing('c1'));
+  await quit();
+  check('reel: ... and back on the title it is the one that is chosen', (await chosen()) === 'c1', JSON.stringify(await halves()));
+  await press('.pick-half[data-chapter="c2"]');
+  await frames(page);
+  if (pass.touch) check('reel: both halves are large enough for a thumb', (await halves()).every((half) => half.w >= 44 && half.h >= 44), JSON.stringify(await halves()));
+  await checkWording(page, pass, 'road: title');
+  await shot(page, pass.touch ? 'mobile-reel-title' : 'desktop-reel-title');
+
+  // The chapter from the title's button to its end.
+  stage = 'reel: the walk';
+  await page.evaluate(() => { const d = window.__game.debug; d.god = true; d.noSpawn = false; d.timeScale = 1; d.renderEvery = 1; });
+  // Who is in a hurry is at the storehouse before the last reel snaps for the first time (two walks of four on a
+  // loaded machine): for this walk it snaps as soon as it may after its light.
+  const pace = await page.evaluate(() => { const L = window.__game.ctx.config.campaign.film.last; const was = { clock: L.clock, least: L.least }; L.clock = 0.5; L.least = 3.5; return was; });
+  await press('#btn-campaign');
+  check('reel: the title\'s button starts the second chapter', await playing('c2'));
+  await page.evaluate(() => {
+    const G = window.__game; const seen = { film: [], strip: [], goals: [], words: {} };
+    window.__reel = seen;
+    const last = (list, value) => { if (value && list[list.length - 1] !== value) list.push(value); };
+    const watch = () => {
+      if (window.__reel !== seen) return;
+      const c = G.campaign.snapshot();
+      if (G.ctx.state.mode === 'playing' && c.film) {
+        last(seen.film, c.film.state);
+        const el = document.querySelector('#cg-film');
+        last(seen.strip, el ? el.dataset.state : 'none');
+        // (The goal's words are put up as the frame after it is drawn: they are read once they stand.)
+        const key = c.guide && c.guide.key;
+        const text = document.querySelector('#cg-goal-text').textContent.replace(/\s+/g, ' ').trim();
+        if (key && key === seen.key) { last(seen.goals, key); (seen.words[key] = seen.words[key] || new Set()).add(text); }
+        seen.key = key;
+      }
+      requestAnimationFrame(watch);
+    };
+    requestAnimationFrame(watch);
+    G.campaign.botKind = matchMedia('(pointer: coarse)').matches ? 'thumbs' : 'shooter';
+    G.debug.bot = true; G.debug.timeScale = 8; G.debug.renderEvery = 30;
+  });
+  const walkedAt = Date.now();
+  const there = await until(page, () => window.__game.ctx.state.mode !== 'playing' || window.__game.campaign.snapshot().state === 'done', null, 600000);
+  const walk = await page.evaluate(() => { const seen = window.__reel; window.__reel = null; const c = window.__game.campaign.snapshot(); return { ...seen, words: Object.fromEntries(Object.entries(seen.words).map(([key, texts]) => [key, [...texts]])), state: c.state, clock: Math.round(c.time), squad: (c.squad || []).map((m) => m.dead === true), end: document.querySelector('#hud-root').dataset.end || '' }; });
+  console.log(`    the second chapter was walked in ${Math.round((Date.now() - walkedAt) / 1000)} s, ${walk.clock} s of its own`);
+  check('reel: the chapter is walked to its end', there && walk.state === 'done', `${walk.state} after ${walk.clock} s`);
+  check('reel: the film came by all its states, in their order', JSON.stringify(walk.film.filter((state) => FILM_STATES.includes(state))) === JSON.stringify(FILM_STATES), walk.film.join(', '));
+  check('reel: the strip showed it playing, about to go, gone, starting, torn and over', ['play', 'tell', 'dark', 'lead', 'torn', 'over'].every((state) => walk.strip.includes(state)) && !walk.strip.includes('none'), walk.strip.join(', '));
+  const unread = Object.keys(walk.words).filter((key) => !walk.words[key].every((text) => readsAs(lang, key, text)));
+  check('reel: every objective on the way was read in the page\'s language', FILM_GOALS.every((key) => walk.goals.includes(key)) && unread.length === 0, `${walk.goals.map((key) => key.replace('campaign.goal.', '')).join(', ')}${unread.length ? `; not as in the tables: ${unread.map((key) => `${key} ${quote(walk.words[key].join(' / '))}`).join('; ')}` : ''}`);
+  await page.evaluate((was) => { const d = window.__game.debug; d.bot = false; d.timeScale = 1; d.renderEvery = 1; Object.assign(window.__game.ctx.config.campaign.film.last, was); }, pace);
+  // (The end's scene, where a build has one, is gone on from by a press.)
+  await until(page, () => ['chapterend', 'scene'].includes(document.querySelector('#hud-root').dataset.screen), null, 30000);
+  if (await page.evaluate(() => document.querySelector('#hud-root').dataset.screen === 'scene')) {
+    await untilRoad(() => { const s = window.__game.campaign.scene(); return !!s && s.t > 0.8; });
+    if (pass.touch) await page.touchscreen.tap(200, 200); else await page.keyboard.press('Space');
+  }
+  check('reel: its result comes up', await result());
+  r = await road(page);
+  const inside = await page.evaluate(() => ({ lamps: [...document.querySelectorAll('#end-lamps .end-lamp')].filter((el) => !el.hidden).length, lit: document.querySelectorAll('#end-lamps .end-lamp.is-lit:not([hidden])').length }));
+  check('reel: ... with a lamp for each of the four, lit for those who got in, and what comes next', inside.lamps === CONFIG.campaign.squad.size && inside.lit >= 1 && await visible(page, '#end-next') && !(await visible(page, '#btn-next')) && r.focus === 'btn-quit', `${inside.lit} of ${inside.lamps} lit, focus on ${r.focus || 'nothing'}`);
+  check('reel: ... and the chapter is kept as done, its place gone', r.kept === null && r.done.includes('c1') && r.done.includes('c2'), `checkpoint ${r.kept ? r.kept.id : 'none'}, done: ${r.done.join(', ')}`);
+  await checkWording(page, pass, 'reel: finished');
+  await shot(page, pass.touch ? 'mobile-reel-finished' : 'desktop-reel-finished');
+  if (pass.touch) await page.tap('#btn-quit'); else await page.keyboard.press('Enter');
+  check(`reel: ${pass.touch ? 'a tap' : 'Enter'} goes back to the title`, await untilMode(page, 'menu'));
+  await frames(page);
+  const best = await page.evaluate((key) => { const c = JSON.parse(window.localStorage.getItem(key)).chapters.c2; return { time: c.best > 0 ? c.best : c.time, lamps: c.lamps }; }, ROAD_KEY);
+  check('reel: ... which has the chapter as finished, with its best time', (await chosen()) === 'c2' && (await reads(page, '#btn-campaign-line')) === tidied(filled(lang, 'campaign.squad.title.c2.done', { time: clockText(best.time), n: best.lamps })), quote(await reads(page, '#btn-campaign-line')));
 }
 
 /**
@@ -2524,9 +2786,9 @@ async function squadHud(page, pass) {
     && await page.evaluate(() => !document.querySelector('#hud-root').hasAttribute('data-squad')), `${one.squad} survivors, ${one.all} plates, ${one.arcs} arcs`);
 }
 
-const passes = [['desktop 1280x720', { width: 1280, height: 720 }, desktopPass]];
+const passes = [['desktop 1280x720', { width: 1280, height: 720 }, opt.road ? roadPass : desktopPass]];
 if (opt.fallback) passes.push(['fallback look 960x540', { width: 960, height: 540, pointerLock: 'deny' }, fallbackPass]);
-if (opt.mobile) passes.push(['touch 844x390', { mobile: true }, mobilePass]);
+if (opt.mobile) passes.push(['touch 844x390', { mobile: true }, opt.road ? roadPass : mobilePass]);
 const sessions = sessionLanguages.map((lang) => ({ lang, live: lang === SWITCH_SESSION, builtFor: null, checks: 0, failed: 0, seconds: 0 }));
 for (session of sessions) {
   const startedAt = Date.now();

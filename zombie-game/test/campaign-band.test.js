@@ -4,9 +4,10 @@
 // Run: npm test
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { seedList, rate, mean, median, variation, rowOf, bands, table, tideBands, variety, firstTides, passed, gapsVariation, passPlaces, byStartGun, settingsOf, tuningOf, NEWCOMER, careAmong, huntedEvenly, squadWalk, squadFight, companyVisible, drawBudget, atDoors, LIMITS } from '../tools/campaign-band.mjs';
+import { seedList, rate, mean, median, variation, rowOf, bands, table, tideBands, variety, firstTides, passed, gapsVariation, passPlaces, byStartGun, settingsOf, tuningOf, NEWCOMER, careAmong, huntedEvenly, squadWalk, squadFight, companyVisible, drawBudget, atDoors, LIMITS, CHAPTER_LIMITS, limitsOf, chapterOf, runFile } from '../tools/campaign-band.mjs';
 import { parseSet, fateCounts, huntedShares, tideRows, summarise, BUDGET } from '../tools/campaign-sim.mjs';
 import { CONFIG } from '../src/config.js';
+import { LEVEL as C2 } from '../src/campaign/levels/c2-willow.js';
 
 /** The JSON of a run, as tools/campaign-sim.mjs writes it, with only what the table reads. */
 function run({ page = 'desktop', seed = 1, state = 'done', time = 100, tides = [], shares = { quiet: 0.3, dread: 0.4, tide: 0.2, lull: 0.1, hold: 0 }, inView = 0, death = null, calls = 40 } = {}) {
@@ -764,4 +765,50 @@ test('band: at the doors: the seconds waited for a companion at each, companions
   assert.match(text, /in the gate's hold\s+hui in the gateway 4\.0 %, by the control box 6\.0 %, zhou in the gateway 0\.0 %, by the control box 0\.0 % of its seconds\n/);
   assert.match(text, /tries after the first\s+2, begun with everybody on their feet 1 !\n/);
   assert.doesNotMatch(table([run({ seed: 3 })].map(rowOf), 'shooter').join('\n'), /waited at a door|the three in the line of fire/);
+});
+
+// ---- another chapter ------------------------------------------------------------------------------------
+
+test('band: the runs of another chapter have files of their own and are read against its own limits; the first chapter\'s keep their names and theirs', () => {
+  assert.equal(runFile({ bot: 'thumbs', page: 'touch', seed: 989 }), 'thumbs-touch-s989.json');
+  assert.equal(runFile({ bot: 'newcomer', page: 'desktop', seed: 3, retries: 3 }), 'newcomer-desktop-s3-r3.json');
+  assert.equal(runFile({ bot: 'thumbs', page: 'touch', seed: 989, chapter: 'c2' }), 'thumbs-touch-c2-s989.json');
+  assert.equal(runFile({ bot: 'newcomer', page: 'desktop', seed: 3, chapter: 'c2', retries: 3 }), 'newcomer-desktop-c2-s3-r3.json');
+  assert.deepEqual(limitsOf('c1'), LIMITS);
+  assert.equal(limitsOf('c2').hunted, LIMITS.hunted, 'what the chapter does not name holds for it too');
+  assert.deepEqual(limitsOf('c2').firstAfter, C2.director.tide.firstAfter, 'the wait of its first tide is the level\'s own');
+  assert.equal(chapterOf([rowOf(run()), rowOf({ ...run(), chapter: 'c1' })]), 'c1', 'a run file that names none is of the first');
+  assert.throws(() => bands([rowOf(run()), rowOf({ ...run(), chapter: 'c2' })]), /more than one chapter in one table: c1, c2/);
+});
+
+test('band: chapter 2: how many arrive at the first try, within the retries, and the phone player\'s clock are judged by its own numbers, and by others for a run of one; the first chapter\'s table has none of these lines', () => {
+  const arrive = CHAPTER_LIMITS.c2;
+  const of = (bot, times, lost, more = {}) => [...times.map((time) => run({ time })), ...Array.from({ length: lost }, () => run({ state: 'failed', time: 60, death: { state: 'tide', zone: 'ground' } }))]
+    .map((r, i) => rowOf({ ...r, seed: i + 1, page: bot === 'thumbs' ? 'touch' : 'desktop', bot: bot === 'newcomer' ? 'shooter' : bot, set: bot === 'newcomer' ? NEWCOMER.split(',').map((kv) => [kv.split('=')[0], Number(kv.split('=')[1])]) : [], chapter: 'c2', ...more }));
+  const line = (rows, bot, what) => table(rows, bot).find((l) => l.startsWith(`  ${what}`)) || null;
+  const good = of('thumbs', [290, 310, 330], 0);
+  assert.match(line(good, 'thumbs', 'arrive at the first try'), /100\.0 % ± 0\.0 \(3 of 3\) \(at least 85 %\)$/);
+  assert.match(line(good, 'thumbs', 'clock of finished first tries'), /median 310\.0 s \(300 to 440 s\)$/);
+  assert.match(table(good, 'thumbs')[0], /3 runs of chapter c2/);
+  assert.match(line(of('thumbs', [200, 220, 230], 1), 'thumbs', 'arrive at the first try'), /\(3 of 4\) ! /);
+  assert.match(line(of('thumbs', [200, 220, 230], 1), 'thumbs', 'clock of finished first tries'), /median 220\.0 s ! /);
+  assert.match(line(of('thumbs', [450], 0), 'thumbs', 'clock of finished first tries'), /median 450\.0 s ! /);
+  assert.match(line(of('newcomer', [300, 300, 300], 1), 'newcomer', 'arrive at the first try'), /\(3 of 4\) \(at least 65 %\)$/);
+  assert.equal(line(of('newcomer', [300], 0), 'newcomer', 'clock of finished'), null, 'the clock is the phone player\'s');
+  // Within the retries: only where there were any.
+  assert.equal(line(good, 'thumbs', 'arrive within'), null);
+  assert.match(line(of('newcomer', [300, 300, 300], 1, { retries: 3 }), 'newcomer', 'arrive within the retries'), new RegExp(`\\(3 of 4\\) ! \\(at least ${arrive.retries.newcomer} %\\)$`));
+  // Alone.
+  const alone = { start: { tuning: { size: 1, damageMul: 1, tide: null, gate: null } } };
+  assert.match(line(of('thumbs', [200, 200], 1, alone), 'thumbs', 'arrive at the first try, alone'), /\(2 of 3\) ! \(at least 85 %\)$/);
+  assert.equal(line(of('thumbs', [200, 200], 1, alone), 'thumbs', 'clock of finished'), null);
+  assert.equal(line(of('newcomer', [200, 200], 1, alone), 'newcomer', 'arrive at the first try'), null, 'told as ever, and not judged');
+  // A tide of which nobody came near is told and not judged there.
+  const far = [{ total: 5, made: 5, near3: 0, near10: 1, lift: 1, first10: 5, first3: null, seconds: 20, rest: 20, gone: 20, end: 'spent' }];
+  const tide = (chapter) => table([rowOf({ ...run(), chapter, tides: far })], 'thumbs').find((l) => l.includes('of which nobody came so near'));
+  assert.match(tide('c1'), / ! \(at most 20 %, the phone player\)/);
+  assert.match(tide('c2'), /\(1 of 1\) \(told\)/);
+  // The first chapter's table has none of it.
+  const first = table([run(), run({ state: 'failed', death: { state: 'tide' } })].map(rowOf), 'shooter').join('\n');
+  assert.doesNotMatch(first, /arrive at|arrive within|clock of finished|of chapter/);
 });

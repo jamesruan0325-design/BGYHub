@@ -25,7 +25,7 @@ if (typeof globalThis.document === 'undefined') {
 const { createWeapons } = await import('../src/weapons.js');
 const { createCampaign } = await import('../src/campaign/index.js');
 const {
-  COACH_LINES, SQUAD_LINES, COACH_WAS, taughtAs, inView, thingNear, checkpointSaved, boxTaken, capSeconds, sleeperShown, roadCalm, gateBoxInView, noticeHeard,
+  COACH_LINES, FILM_COACH, SQUAD_LINES, COACH_WAS, taughtAs, inView, thingNear, checkpointSaved, boxTaken, capSeconds, sleeperShown, roadCalm, gateBoxInView, noticeHeard,
   speakerPointed, fightNear, createCoachTurns,
 } = await import('../src/campaign/coach.js');
 
@@ -413,9 +413,9 @@ test('coach: a line the save has as taught is never said, whatever happens', () 
   const all = Object.fromEntries(COACH_LINES.map((id) => [id, true]));
   assert.deepEqual(run(40, all), []);
   assert.deepEqual([turns.waiting, turns.told], [[], []]);
-  // The seven of a run of one in their order, before them the four of a run with companions, after them the bus's.
-  assert.deepEqual(COACH_LINES.filter((id) => !SQUAD_LINES.includes(id)), [...ALL, 'bus']);
-  assert.deepEqual(COACH_LINES, [...SQUAD_LINES, ...ALL, 'bus']);
+  // The seven of a run of one in their order, before them the four of a run with companions, after them the bus's and the film's.
+  assert.deepEqual(COACH_LINES.filter((id) => !SQUAD_LINES.includes(id)), [...ALL, 'bus', ...FILM_COACH]);
+  assert.deepEqual(COACH_LINES, [...SQUAD_LINES, ...ALL, 'bus', ...FILM_COACH]);
 });
 
 // ---- a scripted run ------------------------------------------------------------------------------------

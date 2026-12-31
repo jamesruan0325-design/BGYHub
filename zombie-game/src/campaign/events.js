@@ -310,7 +310,7 @@ export function createGateEvent(ctx, host) {
         id: event.id, kind: 'event', x: event.x, z: event.z, time: rules.eventUseTime, still: false, verb: VERB_START,
         on: () => host.chapter === chapter && host.playing && clock.state === 'idle',
         done: start,
-      });
+      }, chapter);
     }
     // The loudspeaker is found by a shot the way a drum is: the chapter's drum set answers for it.
     const box = chapter.world.targetBoxes && chapter.world.targetBoxes[event.id];
@@ -438,7 +438,7 @@ export function createGateEvent(ctx, host) {
   }
 
   const api = {
-    name: 'gate', build, enter, leave, step, snapshot, start, through, square, sight,
+    name: 'gate', build, enter, leave, drop: (chapter) => byChapter.delete(chapter), step, snapshot, start, through, square, sight,
     hold: null, clock: null, speaker: null, mark: null, side: null,
     get wide() { return wideNow(); },
     /** The id of the door this chapter's gate is, or null. */

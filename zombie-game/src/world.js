@@ -2447,7 +2447,7 @@ export function createWorld(ctx) {
     group: arenaGroup,
     setVisible,
     /** What another world borrows while the arena is hidden (see "one world of several" above). */
-    shared: { materials, glowTexture: glowTex, lampCount: dustLights.length, setLamp, moon },
+    shared: { materials, glowTexture: glowTex, lampCount: dustLights.length, setLamp, moon, hemi, sky: sky.skyMat.uniforms },
   };
 }
 

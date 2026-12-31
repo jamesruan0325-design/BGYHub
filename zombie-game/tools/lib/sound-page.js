@@ -37,7 +37,8 @@ import { CONFIG } from '../../src/config.js';
 import { createEvents } from '../../src/events.js';
 import { mulberry32 } from '../../src/mathutil.js';
 import { createSound } from '../../src/campaign/sound.js';
-import { createMinuteStage, FINALE_SECONDS, MINUTE_SECONDS, MINUTE_STEP } from './sound-minute.js';
+import { STRAINS, pitchOf } from '../../src/campaign/filmtape.js';
+import { createMinuteStage, FILM_SECONDS, FINALE_SECONDS, MINUTE_SECONDS, MINUTE_STEP } from './sound-minute.js';
 
 const RATE = 48000;
 const REPEATS = 4;
@@ -151,6 +152,66 @@ function gongFar(metres) {
   };
 }
 
+/**
+ * A sound as it is heard from `metres` in front of the listener: what locate() does to it, for as many `seconds` of
+ * it as are asked for (a sound that goes round has no end of its own). change: [[s, what is done to its sources]].
+ */
+function heardFrom(id, params, metres, seconds, change) {
+  return (ac, dest) => {
+    const def = SOUNDS[id];
+    const x = def.far > 0 ? Math.min(1, Math.max(0, (metres - def.near) / (def.far - def.near))) : 0;
+    const level = ac.createGain();
+    level.gain.value = def.gain * MIX_LEVELS[def.bus] * Math.max(def.floor, (1 - x) * (1 - x) / (1 + 3 * x));
+    level.connect(dest);
+    let into = level;
+    const cutoff = 18000 * Math.exp(-metres / def.air);
+    if (cutoff < 16000) {
+      into = ac.createBiquadFilter();
+      into.type = 'lowpass';
+      into.frequency.value = Math.max(700, cutoff);
+      into.Q.value = 0.5;
+      into.connect(level);
+    }
+    // (The tape's source is what the change is done to: it is caught as the builder makes it.)
+    const made = [];
+    const make = ac.createBufferSource;
+    ac.createBufferSource = () => { const s = make.call(ac); made.push(s); return s; };
+    const lasts = def.build(ac, into, 0.02, params);
+    delete ac.createBufferSource;
+    for (const [t, act] of change || []) for (const s of made) act(s, t);
+    return Math.min(seconds || Infinity, lasts + 0.02);
+  };
+}
+
+/** A strain that fails: the tell from 3 s on, the dark `lasts` later, as the sound part and audio.road do both. */
+function sunk(lasts) {
+  const turn = (rate, seconds) => (s, t) => {
+    const from = rate === S.film.sink ? 1 : S.film.sink;
+    s.playbackRate.setValueAtTime(from, t);
+    s.playbackRate.linearRampToValueAtTime(rate, t + seconds);
+  };
+  return (ac, dest) => {
+    const gate = ac.createGain();
+    gate.gain.setValueAtTime(1, 0);
+    gate.gain.setTargetAtTime(0, 3 + lasts, 0.05);
+    gate.connect(dest);
+    return heardFrom('filmTune', { strain: 'last' }, 20, 3 + lasts + 1.2, [[3, turn(S.film.sink, lasts)], [3 + lasts, turn(0.25, 0.35)]])(ac, gate);
+  };
+}
+
+/** Several of these at once: [[scene, ...]]. As long as the longest, or `seconds`. */
+const together = (scenes, seconds) => (ac, dest) => Math.min(seconds, Math.max(...scenes.map((scene) => scene(ac, dest))));
+
+// How far it is, in the chapter's own level, from the sheet to where the bus stands, to the generator, and to a place before the audience.
+const TO_BUS = 385;
+const TO_GEN = 200;
+const ON_GROUND = 18;
+const WALK = pitchesOf('walk');
+function pitchesOf(strain) {
+  const names = new Set([STRAINS[strain].bow, STRAINS[strain].reed].join(' ').match(/[A-G]#?\d/g));
+  return [...names].map(pitchOf).sort((a, b) => a - b).filter((hz, i, all) => i === 0 || hz / all[i - 1] > 1.09);
+}
+
 const WARN = CONFIG.campaign.director.tide.warn;
 const A = 'the mode';
 const W = 'the wave game';
@@ -224,6 +285,47 @@ const LIST = [
   { name: 'fuse-work', of: A, kind: 'cue', scene: cue('fuseWork', { seconds: CONFIG.campaign.rules.fuseTime }), marks: [100] },
   { name: 'fuse-on', of: A, kind: 'cue', scene: cue('fuseOn'), marks: [100] },
   { name: 'lamp-lit', of: A, kind: 'cue', scene: cue('lampLit'), marks: [100, 880] },
+  // The chapter that plays before a sheet. What has a place is measured at it, and at the places it is heard from.
+  { name: 'film-walk', of: A, kind: 'cue', scene: heardFrom('filmTune', { strain: 'walk' }, ON_GROUND), marks: WALK, role: 'tune' },
+  { name: 'film-walk-again', of: A, kind: 'cue', scene: heardFrom('filmTune', { strain: 'walk2' }, ON_GROUND), marks: WALK, role: 'horn' },
+  { name: 'film-wolves', of: A, kind: 'cue', scene: heardFrom('filmTune', { strain: 'fire' }, ON_GROUND), marks: pitchesOf('fire'), role: 'horn' },
+  { name: 'film-title', of: A, kind: 'cue', scene: heardFrom('filmTune', { strain: 'title' }, ON_GROUND), marks: pitchesOf('title'), role: 'horn' },
+  { name: 'film-last', of: A, kind: 'cue', scene: heardFrom('filmTune', { strain: 'last' }, ON_GROUND), marks: pitchesOf('last'), role: 'horn' },
+  { name: 'film-walk-gen', of: A, kind: 'cue', scene: heardFrom('filmTune', { strain: 'walk' }, TO_GEN), marks: WALK },
+  { name: 'film-walk-bus', of: A, kind: 'cue', scene: heardFrom('filmTune', { strain: 'walk' }, TO_BUS), marks: WALK, role: 'tuneFar' },
+  { name: 'film-fails', of: A, kind: 'cue', scene: sunk(CONFIG.campaign.film.tell.ground), marks: pitchesOf('last'), role: 'sinks' },
+  { name: 'film-shot', of: A, kind: 'cue', scene: heardFrom('filmShot', {}, ON_GROUND), role: 'filmShot' },
+  { name: 'film-shot-bus', of: A, kind: 'cue', scene: heardFrom('filmShot', {}, TO_BUS) },
+  { name: 'film-tone', of: A, kind: 'cue', scene: heardFrom('filmTone', {}, ON_GROUND), marks: [830] },
+  { name: 'film-tone-last', of: A, kind: 'cue', scene: heardFrom('filmTone', { last: true }, ON_GROUND), marks: [1245] },
+  { name: 'crickets', of: A, kind: 'cue', scene: heardFrom('crickets', { tape: 'crickets' }, 0, 9) },
+  { name: 'gen-run', of: A, kind: 'cue', scene: heardFrom('genRun', { tape: 'diesel' }, 4, 6) },
+  { name: 'gen-cough', of: A, kind: 'cue', scene: heardFrom('genCough', { seconds: CONFIG.campaign.film.tell.road }, 5) },
+  { name: 'gen-work', of: A, kind: 'cue', scene: heardFrom('genWork', { seconds: CONFIG.campaign.film.gen.time }, 1.5) },
+  { name: 'gen-catch', of: A, kind: 'cue', scene: heardFrom('genCatch', {}, 1.5) },
+  { name: 'projector', of: A, kind: 'cue', scene: heardFrom('projector', { tape: 'projector' }, 1.5, 5) },
+  { name: 'projector-flap', of: A, kind: 'cue', scene: heardFrom('projector', { tape: 'flap' }, 1.5, 5) },
+  { name: 'reel-work', of: A, kind: 'cue', scene: heardFrom('reelWork', { seconds: CONFIG.campaign.film.change.time }, 1.5) },
+  { name: 'crowd-turn', of: A, kind: 'cue', scene: heardFrom('crowdTurn', { n: 6 }, 12) },
+  { name: 'last-groan-walker', of: A, kind: 'cue', scene: heardFrom('lastGroan', { type: 'walker' }, 8) },
+  { name: 'last-groan-runner', of: A, kind: 'cue', scene: heardFrom('lastGroan', { type: 'runner' }, 8) },
+  { name: 'near-breath', of: A, kind: 'cue', scene: heardFrom('nearBreath', {}, 1.7) },
+  { name: 'own-breath', of: A, kind: 'cue', scene: cue('ownBreath') },
+  { name: 'leaves', of: A, kind: 'cue', scene: cue('leaves', { pitch: 1 }) },
+  { name: 'store-door-line', of: A, kind: 'cue', scene: heardFrom('storeDoor', { share: 'line' }, 5) },
+  { name: 'store-door-hand', of: A, kind: 'cue', scene: heardFrom('storeDoor', { share: 'hand' }, 5) },
+  { name: 'store-door-open', of: A, kind: 'cue', scene: heardFrom('storeDoor', { share: 'open', seconds: S.film.roll }, 5) },
+  { name: 'knock', of: A, kind: 'cue', scene: cue('knock', { n: 4 }) },
+  { name: 'voice', of: A, kind: 'cue', scene: cue('voice', { n: 5, pitch: 1 }) },
+  { name: 'voice-wall', of: A, kind: 'cue', scene: cue('voice', { n: 4, pitch: 0.86, wall: true }) },
+  { name: 'lamp-oil', of: A, kind: 'cue', scene: cue('lampOil') },
+  { name: 'bed-field', of: A, kind: 'bed', scene: bed('field', 12, true) },
+  { name: 'bed-indoors', of: A, kind: 'bed', scene: bed('indoors', 12, true), marks: [100] },
+  { name: 'bed-night', of: A, kind: 'bed', scene: bed('night', 12, true), marks: [46, 640] },
+  // What the two states of the road sound like where the bus stands: everything that is always there, with nobody near.
+  { name: 'road-light', of: A, kind: 'bed', scene: together([bed('field', 14, true), heardFrom('crickets', { tape: 'crickets' }, 0, 14), heardFrom('filmTune', { strain: 'walk' }, TO_BUS)], 14), role: 'light' },
+  { name: 'road-light-no-tune', of: A, kind: 'bed', scene: together([bed('field', 14, true), heardFrom('crickets', { tape: 'crickets' }, 0, 14)], 14), role: 'lightAlone' },
+  { name: 'road-dark', of: A, kind: 'bed', scene: bed('night', 14, true), role: 'dark' },
   // The other guns are measured for the loudest shot there is; they are not written or drawn.
   ...['shotgun', 'rifle', 'smg', 'sniper', 'launcher'].map((id) => (
     { name: `gun-${id}`, of: W, kind: 'cue', scene: cue(id, { pitch: 1 }), role: 'gun', quiet: true }
@@ -602,6 +704,16 @@ function factsOf(item, x) {
     for (let i = 1; i < f2.length; i++) if (Math.abs(f2[i] - f2[i - 1]) > 250) jumps += 1;
     return { chime: [Math.round(first * 10) / 10, Math.round(second * 10) / 10], bursts, f1: range(f1), f2: range(f2), jumps, sounding: Math.round(f1.length * 0.02 * 100) / 100 };
   }
+  if (item.role === 'sinks') {
+    // The strain against what is written: the bow's long A5 before the tell, and its D5 in the last moment before the dark.
+    const lasts = CONFIG.campaign.film.tell.ground;
+    const n = 8192;
+    const read = (t, lo, hi) => strongest(x, Math.round(t * RATE) - n / 2, 32768, lo, hi, n);
+    const share = (hz, name) => Math.round(hz / pitchOf(name) * 1000) / 1000;
+    const before = read(2.4, 800, 960);
+    const end = read(3 + lasts - 0.12, 380, 480);
+    return { before: Math.round(before * 10) / 10, beforeShare: share(before, 'A5'), end: Math.round(end * 10) / 10, endShare: share(end, 'D5'), asked: Math.round((S.film.sink + (1 - S.film.sink) * 0.12 / lasts) * 1000) / 1000 };
+  }
   if (item.role === 'warning') {
     // The fundamental of the three low voices, read in a tenth of a second at seven moments of the rise.
     const taken = Math.round(0.1 * RATE);
@@ -624,6 +736,17 @@ function factsOf(item, x) {
     };
   }
   return null;
+}
+
+/** What lies between 400 and 3200 Hz, where the loudspeaker speaks: its loudest 400 ms and its mean, in dB of the same scale for every sound over 1.6 s. */
+function hornLevel(frames, n, hop) {
+  const hz = RATE / n;
+  const each = frames.map((f) => { let sum = 0; for (let i = Math.ceil(400 / hz); i <= 3200 / hz; i++) sum += f[i]; return sum / n / n; });
+  const wide = Math.max(1, Math.round(0.4 * RATE / hop));
+  let best = 0;
+  for (let i = 0; i + wide <= each.length; i++) { let sum = 0; for (let k = 0; k < wide; k++) sum += each[i + k]; best = Math.max(best, sum / wide); }
+  const db10 = (v) => Math.round(100 * Math.log10(v + 1e-20)) / 10;
+  return { loud: db10(best), level: db10(each.reduce((a, b) => a + b, 0) / each.length) };
 }
 
 async function measure(item, files) {
@@ -650,6 +773,7 @@ async function measure(item, files) {
   const frames = stft(first.dry, n, hop);
   out.band = bandOf(frames, n);
   out.facts = factsOf(item, first.dry);
+  if (long) out.horn = hornLevel(frames, n, hop);
   for (const k of ['peak', 'loud', 'punch', 'level', 'heard', 'length', 'seconds']) out[k] = Math.round(out[k] * 100) / 100;
   if (item.kind === 'cue') delete out.level;
   if (files && !item.quiet) {
@@ -669,12 +793,13 @@ async function measure(item, files) {
  * that stands in for the page's AudioContext, at full volume, frame by frame at 60 a second.
  * campaign false: the same minute without the mode's part (the wave game's sounds alone).
  * squad true: with the three companions firing through all of it (createMinuteStage's `squad`).
- * finale true: the yard's last three quarters of a minute instead (its `finale`).
+ * finale true: the yard's last three quarters of a minute instead (its `finale`). film true: the minute of the
+ * chapter that plays before a sheet (its `film`).
  * What comes back is measured on the output, which is the signal after the master chain, and
  * counted by the sound system itself (its stats and those of its road).
  */
-async function minute(campaign, files, squad, finale) {
-  const whole = finale ? FINALE_SECONDS : MINUTE_SECONDS;
+async function minute(campaign, files, squad, finale, film) {
+  const whole = finale ? FINALE_SECONDS : film ? FILM_SECONDS : MINUTE_SECONDS;
   const seconds = whole + 3;
   const real = new OfflineAudioContext(2, Math.ceil(RATE * seconds), RATE);
   const standIn = new Proxy(real, {
@@ -689,7 +814,7 @@ async function minute(campaign, files, squad, finale) {
   window.AudioContext = function OfflineStandIn() { return standIn; };
   Math.random = mulberry32(60);
   try {
-    const stage = createMinuteStage({ CONFIG, createEvents, createAudio, createSound }, { campaign, squad: !!squad, finale: !!finale });
+    const stage = createMinuteStage({ CONFIG, createEvents, createAudio, createSound }, { campaign, squad: !!squad, finale: !!finale, film: !!film });
     stage.ctx.settings.volume = 1;
     stage.begin();
     const frames = Math.round(whole / MINUTE_STEP);
@@ -743,7 +868,7 @@ async function minute(campaign, files, squad, finale) {
       if (a === peak) peakAt = i / RATE;
     }
     const out = {
-      name: finale ? 'finale-squad' : !campaign ? 'minute-wave-only' : squad ? 'minute-squad' : 'minute', seconds,
+      name: finale ? 'finale-squad' : film ? 'film-squad' : !campaign ? 'minute-wave-only' : squad ? 'minute-squad' : 'minute', seconds,
       peak: Math.round(db(peak) * 100) / 100, peakSample: Math.round(peak * 1e4) / 1e4, peakAt: Math.round(peakAt * 100) / 100,
       knee: Math.round(knee / l.length * 1e6) / 1e4, full,
       loud: Math.round(lufs(windowMax(both, Math.round(RATE * 0.4))) * 100) / 100,
@@ -753,7 +878,7 @@ async function minute(campaign, files, squad, finale) {
       // The companions' guns: rounds and reloads sent, played and left out, the most voices they held at once,
       // the most they and the cues held together, and the most one-shot voices alive at once while the run was on.
       squadSent: stage.squad.rounds + stage.squad.reloads, squadRounds: stage.squad.rounds, squadReloads: stage.squad.reloads,
-      guns: road.gunsPlayed, gunsLeftOut: road.gunsDropped, gunPeak: road.peakGuns, ownPeak: road.peakOwn, livePeak: road.peakLive,
+      guns: road.gunsPlayed, gunsLeftOut: road.gunsDropped, gunPeak: road.peakGuns, ownPeak: road.peakOwn, livePeak: road.peakLive, longPeak: road.peakLongs,
     };
     if (files) {
       const mono = new Float32Array(l.length);

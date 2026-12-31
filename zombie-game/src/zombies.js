@@ -103,6 +103,15 @@ const BOSS_SPECIAL_GAP = 1.4;     // breathing room between two boss abilities, 
 const SLAM_COVER_HEIGHT = 1.8;    // only cover the player cannot see over stops the slam's shockwave
 const SLAM_COVER_SPREAD = 0.35;   // m to either side that must be covered too: a post or a trunk is no shelter
 const MOUND_LINGER = 1.6;
+const HELD_FOOT = 0.4;            // s one that is held stands as it was caught, its foot in the air
+const HANG_TIME = 0.5;            // s in which the arms of one that stops to watch sink to its sides, and come up again when it hunts
+const HEAD_RATE = 9;              // 1/s: how quickly the head of one that watches comes round to what it is turned to...
+const HEAD_LEAD = 0.8;            // ...rad by which it goes ahead of the body in a turn...
+const HEAD_REACH = 1.35;          // ...and rad to either side as far as it goes on a body that stays as it is
+const CHIN_UP = 0.34;             // rad by which the chin of one that watches something high above it is up
+const EYES_OUT = 0.85;            // share by which its eyes are out meanwhile: they light when it turns to somebody
+const BACKLIT = 0.5;              // share by which its body is darker meanwhile: what it watches is so bright that one sees it as a shape against it
+const TURN_STEP = 0.35;           // share of a full stride the feet of one that turns on the spot make of it
 const KNEES = 0.35;               // m below the ground from which a creature with a brain stands in nobody's way, and nothing in its
 
 // =============================================================================================
@@ -1281,6 +1290,37 @@ function applyDeath(z, corpseTime) {
   }
 }
 
+/**
+ * One that stands and watches (see hold() and watch()): its arms hang at its sides, its back is straighter
+ * than a hunting one's, and its chin is up where what it watches is high above it. Caught in mid-step it
+ * has a foot in the air for as long as it is held in it. Its head may be turned aside.
+ */
+function applyStance(z) {
+  const P = POSE;
+  const s = z.stance;
+  const w = smoothstep(0, 1, s.hang);
+  if (w > 0) {
+    const a = z.seedA;
+    const b = z.seedB;
+    mixTo(P_ARM_L, 0.06 + 0.06 * a, w); mixTo(P_ARM_R, 0.03 - 0.06 * a, w);
+    mixTo(P_ARM_L_OUT, 0.07 + 0.03 * b, w); mixTo(P_ARM_R_OUT, 0.09 - 0.03 * b, w);
+    mixTo(P_ELBOW_L, 0.14 + 0.05 * b, w); mixTo(P_ELBOW_R, 0.18 - 0.05 * b, w);
+    mixTo(P_LEAN, 0.1 + 0.04 * a, w);
+    mixTo(P_SWAY, P[P_SWAY] * 0.4, w); mixTo(P_TILT, P[P_TILT] * 0.4, w); mixTo(P_LOOK, P[P_LOOK] * 0.3, w);
+    // The chin by what the head does in the world: up to the picture, or level at whoever it looks at.
+    mixTo(P_NOD, -CHIN_UP * s.up - P[P_LEAN], w);
+  }
+  if (s.foot > 0) {                         // the leg that was on its way forward stays up
+    const k = smoothstep(0, 0.1, s.foot) * smoothstep(0, 0.06, s.caught - s.foot);
+    const left = Math.cos(z.phase) >= 0;
+    const leg = left ? P_LEG_L : P_LEG_R;
+    const knee = left ? P_KNEE_L : P_KNEE_R;
+    mixTo(leg, Math.max(P[leg], 0.5), k);
+    mixTo(knee, Math.max(P[knee], 1), k);
+  }
+  P[P_LOOK] += s.head;
+}
+
 /** Fill POSE for a zombie record (living or corpse). */
 function computePose(z, tuning) {
   const P = POSE;
@@ -1288,6 +1328,7 @@ function computePose(z, tuning) {
   P[P_SWELL] = 1;
   const rig = z.rig;
   rig.loco(z, P);
+  if (z.stance !== null) applyStance(z);
   if (z.groan > 0) P[P_JAW] += 0.55 * Math.sin(Math.PI * clamp01(z.groan / GROAN_TIME));
 
   if (z.act !== ACT_NONE && z.actW > 0.002) {
@@ -1393,7 +1434,7 @@ const SUB_ROAR = 6;
 
 // Keep the record under 128 fields. Measured in Chromium: with 128 or more, every fractional
 // number written to a record was boxed on the heap, and the zombie frame made four times the
-// garbage (26 KB a frame with 46 zombies against 6.6 KB); Node's V8 does the same. It has 123:
+// garbage (26 KB a frame with 46 zombies against 6.6 KB); Node's V8 does the same. It has 124:
 // what is worked out and used within one pass (separate()'s scratch) lives in typed arrays by
 // index instead, and test/zombies.test.js fails when the record reaches 128.
 function makeRecord() {
@@ -1427,6 +1468,8 @@ function makeRecord() {
     prey: 0,
     // What a game mode's own creature thinks with, null for every type of the horde (src/minds.js).
     mind: null,
+    // How it stands and watches (hold(), watch(), turn()): null for everyone no game mode has asked to.
+    stance: null,
     // hit testing
     headX: 0, headY: 0, headZ: 0, bodyTop: 0, boundR: 1,
   };
@@ -1640,6 +1683,12 @@ export function createZombies(ctx) {
     reset,
     spawn,
     wake,
+    hold,
+    watch,
+    turn,
+    shift,
+    look,
+    alert,
     remove,
     update,
     raycast,
@@ -1728,6 +1777,7 @@ export function createZombies(ctx) {
     z.state = 'dead';
     z.fuse = 0;
     z.mind = null;
+    z.stance = null;
     freeRecords.push(z);
   }
 
@@ -1834,7 +1884,8 @@ export function createZombies(ctx) {
    * @param {number} zPos
    * @param {object} [mods]  the wave's multipliers (hpMul, speedMul, damageMul, bossHpMul, bossCompany)
    * @param {{rise?: boolean, dormant?: boolean, rng?: () => number}} [opts]  rise false: it stands
-   *   there at once, with no climb out of the ground and no mound. dormant true: it is alive and can
+   *   there at once, with no climb out of the ground and no mound. quiet true: nothing is heard or
+   *   seen of its coming either (zombie:spawn says so). dormant true: it is alive and can
    *   be hit, but does not hunt, turn or groan until wake() is called for it or something hurts it.
    *   rng: the random stream of a creature with a brain. One of those always stands at once, and
    *   'zombie:spawn' is not said of it: no earth flies and no digging is heard where it begins.
@@ -1852,6 +1903,7 @@ export function createZombies(ctx) {
     const draw = own || rng;
     const random = own || Math.random;
     z.mind = minded ? makeMind(def, own) : null;
+    z.stance = null;
 
     const hpMul = mods && mods.hpMul > 0 ? mods.hpMul : 1;
     const speedMul = mods && mods.speedMul > 0 ? mods.speedMul : 1;
@@ -1926,7 +1978,7 @@ export function createZombies(ctx) {
     if (opts && opts.rise === false) standAtOnce(z);
     else beginRise(z);
     if (def.boss) api.boss = z;
-    events.emit('zombie:spawn', { zombie: z });
+    events.emit('zombie:spawn', opts && opts.quiet ? { zombie: z, quiet: true } : { zombie: z });
     if (def.boss) events.emit('boss:spawn', { zombie: z });
     return z;
   }
@@ -1979,13 +2031,168 @@ export function createZombies(ctx) {
     return true;
   }
 
+  // ===========================================================================================
+  // Standing and watching (a game mode's: nothing of it is asked for among the waves)
+  // ===========================================================================================
+
+  /**
+   * How one stands that watches. `foot` s are left of the `caught` it is held in its step; then `wait` s pass,
+   * and in `time` s it turns by `by` rad from `from` (`t` of them are over). `hang` is how far its
+   * arms have sunk (0 to 1), `up` how far its chin is up and its eyes are out, on its way to `upTo`.
+   * `head` is its head's yaw on the body, `aside` where look() wants that. `move` holds its gait
+   * against settle(), -1 where nothing does. (goX, goZ) are the metres it gets on in its turn (shift()).
+   */
+  function makeStance(hang, up) {
+    return { foot: 0, caught: 0, wait: 0, t: 0, time: 0, from: 0, by: 0, hang, up, upTo: up, head: 0, aside: 0, move: -1, goX: 0, goZ: 0 };
+  }
+
+  /**
+   * A zombie that hunts stops and stands where it is, dormant as one that was put there: it hunts nobody,
+   * walks nowhere, and keeps nothing of what it was about, no place in the queue, no count of the watchdog,
+   * no knock, no sidestep, so that it does not drift, and sets out straight when it is woken. Its foot stays
+   * in the air for `foot` s; a turn() asked of it begins after that.
+   *
+   * True when it stands (one that is dormant already does). False while it is in the middle of a blow, a
+   * stagger or anything else that has to end first: ask again in the next step. One that is climbing out of
+   * the ground is held at once and finishes the climb. Never held, and always false: a creature with a brain
+   * of its own, a boss, and the dead. Whoever asks again later goes by `z.id`: a record is used again.
+   */
+  function hold(z, foot = HELD_FOOT) {
+    if (!z || !z.alive || z.mind || z.def.boss) return false;
+    if (z.dormant) return true;
+    if (z.state !== 'chase' && z.state !== 'rising') return false;
+    const act = z.act;               // the pose of the blow that has just ended goes on fading out
+    const actW = z.actW;
+    const stance = z.stance || makeStance(0, 0);
+    clearBody(z);
+    if (z.state === 'chase') {
+      z.act = act; z.actW = actW;
+      stance.foot = stance.caught = foot;
+      stance.move = z.move;
+    }
+    z.blocked = false; z.press = 0; z.queue = 0; z.wantMove = false;
+    z.drumSide = 0; z.drumHold = 0; z.sprint = 0;
+    z.prey = readSquad() ? -1 : 0;
+    stance.wait = 0; stance.time = 0; stance.upTo = 1; stance.aside = 0; stance.goX = 0; stance.goZ = 0;
+    z.stance = stance;
+    z.dormant = true;
+    return true;
+  }
+
+  /** A dormant zombie stands watching the place (x, zTo) as if it had never done anything else. */
+  function watch(z, x, zTo) {
+    if (!z || !z.alive || !z.dormant || z.mind) return false;
+    z.stance = makeStance(1, 1);
+    z.yaw = Math.atan2(-(x - z.pos.x), -(zTo - z.pos.z));
+    z.fx = -Math.sin(z.yaw); z.fz = -Math.cos(z.yaw);
+    return true;
+  }
+
+  /**
+   * A dormant zombie turns on the spot to face the place (x, zTo): after `wait` s, in `time` s, its head
+   * first. `up`: at something high above it, which it watches with its chin up; else at somebody. It stays
+   * dormant: whoever turned it wakes it.
+   */
+  function turn(z, x, zTo, wait = 0, time = 0.4, up = false) {
+    if (!z || !z.alive || !z.dormant || z.mind) return false;
+    if (z.stance === null) z.stance = makeStance(0, 0);
+    const s = z.stance;
+    s.wait = Math.max(0, wait);
+    s.time = Math.max(1e-3, time);
+    s.t = 0;
+    s.from = z.yaw;
+    s.by = angleDelta(z.yaw, Math.atan2(-(x - z.pos.x), -(zTo - z.pos.z)));
+    s.upTo = up ? 1 : 0;
+    s.aside = 0;
+    s.goX = 0; s.goZ = 0;
+    return true;
+  }
+
+  /** The turn that was just asked of one takes it (dx, dz) metres aside: a step out of somebody's way. */
+  function shift(z, dx, dz) {
+    if (!z || !z.alive || !z.dormant || z.stance === null || !(z.stance.time > 0)) return false;
+    z.stance.goX = dx;
+    z.stance.goZ = dz;
+    return true;
+  }
+
+  /** The head of one that watches comes round toward the place (x, zTo) by `share` of the way (0: it looks ahead again). */
+  function look(z, x, zTo, share) {
+    if (!z || z.stance === null) return false;
+    const by = angleDelta(z.yaw, Math.atan2(-(x - z.pos.x), -(zTo - z.pos.z)));
+    z.stance.aside = clamp(by, -HEAD_REACH, HEAD_REACH) * clamp01(share);
+    return true;
+  }
+
+  /** Whether it has eyes for a survivor: it hunts, or it stands and has begun to turn to one. */
+  function alert(z) {
+    if (!z || !z.alive) return false;
+    return !z.dormant || (z.stance !== null && z.stance.upTo === 0 && z.stance.foot <= 0 && z.stance.wait <= 0);
+  }
+
+  /** A frame of the stance of one that stands. True while it is caught in mid-step. */
+  function standWatching(z, dt) {
+    const s = z.stance;
+    if (z.act !== ACT_NONE) {
+      z.actT += dt;
+      z.actW = damp(z.actW, 0, 12, dt);
+      if (z.actW < 0.004) { z.act = ACT_NONE; z.actW = 0; }
+    }
+    let left = dt;
+    if (s.foot > 0) {
+      const used = Math.min(s.foot, left);
+      s.foot -= used;
+      left -= used;
+      if (s.foot > 0) return true;
+      s.move = -1;
+    }
+    if (s.wait > 0) {
+      const used = Math.min(s.wait, left);
+      s.wait -= used;
+      left -= used;
+      if (s.wait > 0) return false;
+    }
+    let ahead = s.aside;
+    if (s.time > 0) {
+      const was = smoothstep(0, 1, s.t / s.time);
+      s.t = Math.min(s.time, s.t + left);
+      const share = s.t / s.time;
+      const done = smoothstep(0, 1, share);
+      z.pos.x += s.goX * (done - was);
+      z.pos.z += s.goZ * (done - was);
+      const yaw = wrapAngle(s.from + s.by * done);
+      z.phase += Math.abs(angleDelta(z.yaw, yaw)) * 1.6;
+      if (z.phase > TAU) z.phase -= TAU;
+      z.yaw = yaw;
+      z.fx = -Math.sin(yaw); z.fz = -Math.cos(yaw);
+      s.move = TURN_STEP * Math.sin(Math.PI * share) * Math.min(1, Math.abs(s.by) + 2 * Math.hypot(s.goX, s.goZ));
+      ahead = clamp(s.by * (1 - done), -HEAD_LEAD, HEAD_LEAD);
+      if (s.t >= s.time) { s.time = 0; s.move = -1; }
+    }
+    s.head = damp(s.head, ahead, HEAD_RATE, dt);
+    s.up = damp(s.up, s.upTo, 6, dt);
+    if (s.hang < 1) s.hang = Math.min(1, s.hang + left / HANG_TIME);
+    return false;
+  }
+
+  /** One that watched hunts: its arms come up, its head to the front, and then it is like any other. */
+  function leaveStance(z, dt) {
+    const s = z.stance;
+    s.foot = 0; s.move = -1;
+    s.hang -= dt / HANG_TIME;
+    s.head = damp(s.head, 0, HEAD_RATE, dt);
+    s.up = damp(s.up, 0, 10, dt);
+    if (s.hang <= 0) z.stance = null;
+  }
+
   /**
    * A frame of a dormant zombie: it stands. What a blow leaves on it fades as on any other (the
    * flash, the flinch), its glow keeps its slow pulse and its arms hang; it does not turn, walk,
    * attack or groan, and draws no random number.
    */
   function standDormant(z, dt) {
-    z.animT += dt;
+    const caught = z.stance !== null && standWatching(z, dt);
+    if (!caught) z.animT += dt;
     fadeFlash(z, dt);
     z.flinch *= Math.exp(-5 * dt);
     if (z.groan > 0) z.groan -= dt;
@@ -1994,7 +2201,7 @@ export function createZombies(ctx) {
     z.heat = damp(z.heat, 0, 14, dt);
     z.pulse += dt * (3 + 34 * z.heat);
     if (z.pulse > TAU) z.pulse -= TAU;
-    z.aggro = damp(z.aggro, 0.2, 3, dt);
+    if (!caught) z.aggro = damp(z.aggro, 0.2, 3, dt);
   }
 
   // ===========================================================================================
@@ -2770,6 +2977,7 @@ export function createZombies(ctx) {
       z.actW = damp(z.actW, z.acting ? 1 : 0, z.acting ? 26 : 12, dt);
       if (!z.acting && z.actW < 0.004) { z.act = ACT_NONE; z.actW = 0; }
     }
+    if (z.stance !== null && !z.dormant) leaveStance(z, dt);   // (one held in its climb keeps it for when it is up)
     // Glow: boils and sacs pulse, racing and heating up during an exploder's wind-up.
     const swelling = z.act === ACT_SWELL && z.acting;
     z.heat = damp(z.heat, swelling ? clamp01(z.actT / z.actWind) : 0, 14, dt);
@@ -3083,7 +3291,9 @@ export function createZombies(ctx) {
       const z = list[i];
       if (z.state === 'rising' || py > z.height) continue;
       const min = pr + z.radius;
-      const soft = hasTarget && z.sub !== SUB_CHARGE && (own < 0 || z.prey === own) ? z.stopDist - PERSONAL_SPACE : min;
+      // (One that stands and watches keeps no distance: it is not aware of anybody, and may be touched.)
+      const keeps = own < 0 ? z.stance === null || !z.dormant : z.prey === own;
+      const soft = hasTarget && z.sub !== SUB_CHARGE && keeps ? z.stopDist - PERSONAL_SPACE : min;
       const dx = z.pos.x - tgtX;
       const dz = z.pos.z - tgtZ;
       const d2 = dx * dx + dz * dz;
@@ -3310,6 +3520,7 @@ export function createZombies(ctx) {
     const sprinting = z.sprint > 0.01 && def.charge;
     const gaitSpeed = sprinting ? z.speed + (def.charge.speed - z.speed) * z.sprint : z.speed;
     z.move = damp(z.move, clamp(Math.abs(z.fwdSpeed) / gaitSpeed, 0, 1.2), 9, dt);
+    if (z.stance !== null && z.stance.move >= 0) z.move = z.stance.move;   // caught in mid-step, or shuffling round
     let cycle = z.rig.cycle;
     if (sprinting) cycle *= 1 + z.sprint * 0.75;
     z.phase += (fwd / (cycle * z.scale)) * TAU;
@@ -4079,7 +4290,9 @@ export function createZombies(ctx) {
     const flash = z.flash * 2.4;
     // Unlit parts: eyes fade out after death; boils/sacs pulse and run white-hot before a blast.
     const dead = z.state === 'dead' && z.fuse <= 0;
-    const eyeK = dead ? Math.max(0, 1 - z.deathT * 2.5) : 1;
+    let eyeK = dead ? Math.max(0, 1 - z.deathT * 2.5) : 1;
+    let bodyK = 1;
+    if (z.stance !== null) { eyeK *= 1 - EYES_OUT * z.stance.up; bodyK -= BACKLIT * z.stance.up; }
     const glowK = (dead ? Math.max(0.25, 1 - z.deathT) : 1) * (0.7 + 0.3 * Math.sin(z.pulse) + z.heat * 0.5);
     const hot = z.heat * z.heat * 0.6 * (0.5 + 0.5 * Math.sin(z.pulse));
     for (let i = 0; i < n; i++) {
@@ -4133,7 +4346,7 @@ export function createZombies(ctx) {
           ca[co] = col[cs] * glowK + hot; ca[co + 1] = col[cs + 1] * glowK + hot; ca[co + 2] = col[cs + 2] * glowK + hot;
         }
       } else {
-        const r = col[cs]; const gg = col[cs + 1]; const bb = col[cs + 2];
+        const r = col[cs] * bodyK; const gg = col[cs + 1] * bodyK; const bb = col[cs + 2] * bodyK;
         ca[co] = r + (flash - r) * z.flash;
         ca[co + 1] = gg + (flash - gg) * z.flash;
         ca[co + 2] = bb + (flash - bb) * z.flash;

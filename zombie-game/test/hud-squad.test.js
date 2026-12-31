@@ -11,7 +11,7 @@ import { setLanguage, getLanguage, stringTables } from '../src/i18n.js';
 import { SPEAKERS } from '../src/campaign/squadtalk.js';
 import {
   SQUAD_MARKS, SQUAD_ORDER, SQUAD_MARK_KEY, TROUBLE_REACH, plateOf, helperOf, bearingOf, troubleDeg, promptOnMate, downWord, lampsOf, laneLimit, squadMarkup,
-  helpStands, comingMetres, marksHit, boxWaits, markOf, coachKey, coachParams, leftLine,
+  helpStands, comingMetres, marksHit, boxWaits, markOf, coachKey, coachParams, leftLine, END_WORDS, PICK_CHAPTERS,
 } from '../src/hud.js';
 
 const H = CONFIG.campaign.squadHud;
@@ -392,4 +392,32 @@ test('the result of a chapter that ends on the bus names whoever is not on it: o
   // And the end screen has the line from there, for every such chapter.
   const hud = fs.readFileSync(new URL('../src/hud.js', import.meta.url), 'utf8');
   assert.match(hud, /else if \(byBus\) \{\s*line = leftLine\(end\.left\);/);
+});
+
+test('chapter 2 ends under words of its own, every one of them in both languages; the first keeps its own', () => {
+  const was = getLanguage();
+  try {
+    setLanguage('zh');
+    assert.equal(leftLine(['hui'], END_WORDS.c2.left), '没进来：阿慧');
+    assert.equal(leftLine([], END_WORDS.c2.left), '');
+    setLanguage('en');
+    assert.equal(leftLine(['hui', 'shitou'], END_WORDS.c2.left), 'Not inside: A-Hui, Shitou');
+  } finally { setLanguage(was); }
+  assert.equal('c1' in END_WORDS, false);
+  for (const lang of ['zh', 'en']) for (const key of [END_WORDS.c2.word, END_WORDS.c2.lamps, END_WORDS.c2.left]) assert.ok(stringTables()[lang][key], `${lang}: ${key}`);
+});
+
+test('the title\'s switch has a half for every chapter there is, in their order, each with its two lines, and one word on what it is', async () => {
+  const levels = fs.readFileSync(new URL('../src/campaign/index.js', import.meta.url), 'utf8');
+  const list = /export const CHAPTERS = \{([\s\S]*?)\n\};/.exec(levels)[1];
+  assert.deepEqual([...list.matchAll(/^ {2}(?:get )?(c\d+)/gm)].map((m) => m[1]), PICK_CHAPTERS);
+  for (const table of Object.values(stringTables())) {
+    assert.ok(table['campaign.title.pick']);
+    PICK_CHAPTERS.forEach((id, i) => {
+      assert.ok(table[`campaign.title.pick.${id}`].endsWith(table[`campaign.chapter.${id}`]), id);
+      const [about, done] = i === 0 ? ['campaign.squad.title.aboutBus', 'campaign.squad.title.doneBus'] : [`campaign.squad.title.${id}.about`, `campaign.squad.title.${id}.done`];
+      for (const key of [about, done]) assert.ok(table[key].includes(table[`campaign.chapter.${id}`]), key);
+      assert.match(table[done], /\{n\}.*\{time\}/);
+    });
+  }
 });

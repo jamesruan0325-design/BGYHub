@@ -34,6 +34,9 @@ export function createChain(ctx, me) {
       const open = level.doors[chain.id].step > 0;
       // Shut and to be opened, or open and to be pulled down behind it.
       if (chain.role === 'open' ? open : !open) continue;
+      // One without power does not move (src/campaign/film.js).
+      const film = ctx.campaign.part('film');
+      if (film && film.refuses(chain.id)) continue;
       const left = me.goTo(chain.stand.x, chain.stand.z, dt);
       if (left <= STAND_WITHIN) {
         me.stop();

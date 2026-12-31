@@ -98,6 +98,7 @@ test('guns: an infected within 12 degrees of the player\'s aim is the player\'s 
   const ahead = at(0, 10);
   assert.equal(leftToHuman(S, { ...HUMAN, reloading: true }, ahead.x, ahead.z), false, 'the player changes a magazine');
   assert.equal(leftToHuman(S, { ...HUMAN, down: true }, ahead.x, ahead.z), false, 'the player is down');
+  assert.equal(leftToHuman(S, { ...HUMAN, shuts: true }, ahead.x, ahead.z), false, 'the player has the storehouse\'s shutter to pull');
   assert.equal(leftToHuman(S, { ...HUMAN, alive: false }, ahead.x, ahead.z), false, 'the player is dead');
 });
 
@@ -510,6 +511,15 @@ test('guns: nobody fires at an infected in the player\'s aim; they do when the p
   s.run(1.5);
   assert.ok(s.told.rounds.length > after, 'while the player reloads');
   slot.reloading = false;
+  s.run(0.1);
+  // The player has the storehouse's shutter to pull (src/campaign/film.js): whoever comes is everybody's.
+  const film = s.campaign.part('film');
+  const own = Object.getOwnPropertyDescriptor(film, 'indoors');
+  const covered = s.told.rounds.length;
+  Object.defineProperty(film, 'indoors', { configurable: true, get: () => true });
+  s.run(1.5);
+  assert.ok(s.told.rounds.length > covered, 'while there is that chain to pull');
+  Object.defineProperty(film, 'indoors', own);
   s.run(0.1);
   const settled = s.told.rounds.length;
   s.run(1.5);

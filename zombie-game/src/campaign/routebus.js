@@ -193,7 +193,10 @@ export function leavesAt(t) {
 
 /**
  * @param {object} o
- *   prop       the level's prop {x, z, angle}
+ *   prop       the level's prop {x, z, angle, ditch?}. ditch {x, y, z, turn, lean, nose, burns?}: where it has gone off the
+ *              road: its middle, and radians it is turned from `angle`, leans toward its door side and holds
+ *              its nose up. It stands there from its first reset on, its door open; and while it `burns`,
+ *              its lamps are on and its warning lamps flash
  *   material   the arena's `paint`
  *   parent     the THREE.Group of its sector
  *   env        the level world's builders' environment (its glow and light: src/campaign/levelworld.js)
@@ -434,6 +437,23 @@ export function createRouteBus({ prop, material, parent, env, lang, lamps, aniso
     for (const [i, lx, y, lz] of ON_BUS.heads) lamps.moveHead(i, x + lx * c + lz * s, y, z - lx * s + lz * c);
   }
 
+  /** Where it has gone off the road: the meshes and every lamp of them, turned about all three axes. */
+  const lamp = new THREE.Vector3();
+  function lie({ x, y, z, turn, lean, nose, burns = true }) {
+    Object.assign(state, { x, z, ry: ry + turn });
+    tilt = lean;
+    group.position.set(x, y, z);
+    group.rotation.set(lean, state.ry, nose);
+    group.updateMatrix();
+    for (const [i, lx, ly, lz] of ON_BUS.glows) { lamp.set(lx, ly, lz).applyMatrix4(group.matrix); lamps.move(i, lamp.x, lamp.y, lamp.z, state.ry); }
+    // The light ahead stands farther out and higher than on the road: the nose is down, and before it the ground is near.
+    for (const [i, lx, ly, lz] of ON_BUS.heads) { lamp.set(i === heads.ahead ? lx + 2 : lx, ly, lz).applyMatrix4(group.matrix); lamps.moveHead(i, lamp.x, Math.max(1.5, lamp.y), lamp.z); }
+    bus.setDoor(1);
+    bus.setLights(burns);
+    bus.setCabin(burns);
+    bus.setWarning(burns);
+  }
+
   const bus = {
     group, state, heads,
     home: { x: prop.x, z: prop.z, ry },
@@ -490,6 +510,7 @@ export function createRouteBus({ prop, material, parent, env, lang, lamps, aniso
       paintWords();
     },
     reset() {
+      if (prop.ditch) { lie(prop.ditch); return; }
       rolls.speed = rolls.left = 0;
       tilt = 0;
       if (state.gone) { state.gone = false; group.visible = true; }

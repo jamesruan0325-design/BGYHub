@@ -328,6 +328,9 @@ kbd {
    else of the title follows that). A line is set in its phrases (spans): where the button is narrow it breaks
    after a dot, or before a place's name. */
 .btn--road { flex-direction: column; align-items: flex-start; justify-content: center; gap: .2rem; }
+/* (It starts something, as the first does, and carries that one's triangle: before its name, so that its second
+   line keeps the whole width of the button.) */
+.btn-name { display: flex; align-items: center; gap: .55rem; }
 #btn-campaign-line { color: var(--ash); font-size: var(--fs-small); font-weight: 500; line-height: 1.25; letter-spacing: .08em; white-space: normal; }
 #btn-campaign-line > span { white-space: nowrap; }
 .btn-lines { display: flex; flex-direction: column; gap: .2rem; min-width: 0; }
@@ -342,6 +345,24 @@ kbd {
 .btn-cost[hidden], .btn.is-sure .btn-cost, .btn-cost > span:empty, #end-from > span:empty { display: none; }
 .btn .icon { width: .8em; height: .8em; }
 .btn kbd { margin-left: auto; background: var(--night-45); }
+/* The switch under the second game's button: which chapter that button plays. It is the button's own foot, with no
+   gap between the two: one half to a chapter, at least 44 CSS pixels high on every page, the chosen one on the
+   button's own ground under a bar of amber (a mark, not a colour alone), the other sunk and grey. */
+.pick { display: flex; align-self: stretch; margin-top: -.6rem; border-left: .22rem solid var(--ash); }
+.pick[hidden] { display: none; }
+.pick-half {
+  position: relative; flex: 1 1 0; min-width: 0; min-height: max(2.75rem, 44px); margin: 0; padding: .3rem .5rem; border: 0; appearance: none; cursor: pointer;
+  background: var(--well); color: var(--ash); font: 600 var(--fs-small)/1.15 var(--font-body); letter-spacing: .14em; white-space: nowrap;
+}
+.pick-half + .pick-half { border-left: 1px solid var(--night); }
+/* The clipped corner of the button's plate is the switch's: the two are one plate. */
+#btn-campaign::before { clip-path: none; }
+.pick-half:last-child { clip-path: polygon(0 0, 100% 0, 100% calc(100% - .8rem), calc(100% - .8rem) 100%, 0 100%); }
+.pick-half:last-child[aria-checked="true"]::after { right: 1rem; }
+.pick-half[aria-checked="true"] { background: var(--plate-strong); color: var(--bone); }
+.pick-half[aria-checked="true"]::after { content: ""; position: absolute; left: .5rem; right: .5rem; bottom: .35rem; height: 2px; background: var(--sodium); }
+.pick-half:hover { color: var(--bone); }
+.pick-half:focus-visible { outline: 2px solid var(--sodium); outline-offset: -2px; }
 /* The small button under the second game's on the title, there only while a checkpoint is stored: it begins the
    part again. It is a piece of that game's block and no entry of the menu: set in from the button's edge, hung
    on it by a rule that comes down from the button's own (no gap between the two), lesser and not as wide. */
@@ -545,6 +566,13 @@ input[type="checkbox"]:focus-visible { outline: 2px solid var(--sodium); outline
   visibility: hidden; opacity: 0; transition: opacity .3s ease, visibility 0s .3s;
 }
 [data-screen="scene"] :is(.hud, .fx) { visibility: hidden; opacity: 0; transition: opacity .3s ease, visibility 0s .3s; }   /* the bus leaves: no words over it but its board's */
+/* What is said in the storehouse at the end of a chapter (src/hud.js makes it): two lines under the picture, the one before
+   above and dimmer, wrapped at words and never cut. */
+.said { position: absolute; left: 50%; bottom: calc(var(--pad) + 1.2%); display: none; width: min(46rem, 94%); transform: translateX(-50%); text-align: center; pointer-events: none; }
+[data-screen="scene"] .said { display: block; }
+.said p { margin: .3rem 0 0; color: var(--bone); font-size: var(--fs-lead); font-weight: 500; line-height: 1.62; letter-spacing: .06em; text-wrap: balance; }
+.said p:first-child { opacity: .62; font-size: var(--fs-body); }
+.said span { padding: .16em .6em .2em; background: rgb(8 9 11 / .62); box-decoration-break: clone; -webkit-box-decoration-break: clone; }
 [data-screen="pause"] .hud { opacity: .3; }
 /* A campaign counts no waves and keeps no score: the plate, the score, the combo and the points that rise from a
    kill are the wave game's (src/hud.js writes the game that is on into data-game). */
@@ -988,9 +1016,10 @@ html:lang(en) #hud-root :is(.cg-goal-text, .cg-down-way) .sep { --sep-dot: .09em
   .manual { width: 100%; }
   .keys { gap: .4rem 1rem; }
   .actions { min-width: 0; align-self: stretch; }
-  /* The failed chapter's first button is the longest that is set as a first button: beside the spine of an
-     upright phone it is set smaller, and on the narrowest its English takes two lines. */
-  #btn-retry { font-size: var(--fs-lead); letter-spacing: .1em; white-space: normal; text-wrap: balance; }
+  /* The first buttons of a chapter's end, back to the checkpoint and on to the next chapter, are the longest that
+     are set as a first button: beside the spine of an upright phone they are set smaller, and on the narrowest
+     their English takes two lines. */
+  :is(#btn-retry, #btn-next) { font-size: var(--fs-lead); letter-spacing: .1em; white-space: normal; text-wrap: balance; }
   .stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .field { grid-template-columns: 5.6rem minmax(0, 1fr) 2.8rem; gap: .6rem; }
   .field > legend { float: none; width: auto; line-height: 2; }
@@ -1069,11 +1098,10 @@ html:lang(en) #hud-root :is(.cg-goal-text, .cg-down-way) .sep { --sep-dot: .09em
 @media (max-width: 760px) and (max-height: 560px) {
   .manual { display: none; }
 }
-/* ... nor has an upright phone under 720px of height, now that the title holds two games' buttons (with the card
-   under them the pitch lay under the first button at 568px and the name was cut at the top; in English, with a
-   stored run and a long record, the column still scrolled at 360 x 680 and 340 x 700, and on the narrowest at
-   320 x 720) */
-@media (orientation: portrait) and (max-width: 480px) and (max-height: 719px), (orientation: portrait) and (max-width: 339px) and (max-height: 739px) {
+/* ... nor has an upright phone under 780px of height, now that the title holds two games' buttons and the second's
+   switch (with the card under them the pitch lay under the first button at 568px and the name was cut at the top;
+   in English, with a stored run and a long record, the column still scrolled at 360 x 740 and at 441 x 720) */
+@media (orientation: portrait) and (max-width: 480px) and (max-height: 779px) {
   [data-screen="title"] .manual { display: none; }   /* the title alone: a pause of the wave game is as it was released */
 }
 /* ... nor has any window that sets the card under the menu (a narrow one, or a square or upright one wider than a
@@ -1101,9 +1129,10 @@ html:lang(en) #hud-root :is(.cg-goal-text, .cg-down-way) .sep { --sep-dot: .09em
   .actions--row { margin-top: 0; }
   /* The two games start side by side here: under each other the second would lie on the controls card. */
   .btn--road { padding-block: .4rem; font-size: var(--fs-body); }
-  /* ... and the small button stays under the second game's: it comes after the settings, which take the place
-     under the first. */
-  .btn--small { order: 1; align-self: center; justify-self: start; }
+  /* ... and the switch and the small button stay under the second game's, the settings under the first. */
+  [data-screen="title"] #title-pick { grid-column: 2; grid-row: 2; align-self: start; }
+  [data-screen="title"] #btn-settings { grid-column: 1; grid-row: 2; }
+  .btn--small { grid-column: 2; grid-row: 3; align-self: center; justify-self: start; }
   /* A run's pause screen has five buttons when there is a checkpoint to go back to, and the longest of them
      is wider than half the column that the controls card leaves: it takes a row of its own, and the one after
      it the place beside the first. */
@@ -1122,8 +1151,11 @@ html:lang(en) #hud-root :is(.cg-goal-text, .cg-down-way) .sep { --sep-dot: .09em
    narrow for the two games side by side, now that each button says in a second line what it is: there they stand
    under each other, the small button under the second game's as on a tall page, and the settings last. */
 @media (max-height: 460px) and (min-width: 761px) {
-  [data-screen="title"] .actions { grid-template-columns: minmax(0, 1fr); }
-  [data-screen="title"] .btn--small { order: 0; align-self: start; }
+  [data-screen="title"] .actions { grid-template-columns: minmax(0, 4fr) minmax(0, 3fr); }
+  [data-screen="title"] :is(#btn-start, #btn-campaign, #title-pick, #btn-settings) { grid-column: 1 / -1; grid-row: auto; }
+  /* The small button shares the last row with the settings. */
+  [data-screen="title"] .btn--small { grid-column: 1; grid-row: 4; align-self: center; justify-self: stretch; }
+  [data-screen="title"] .btn--small:not([hidden]) ~ #btn-settings { grid-column: 2; grid-row: 4; }
   [data-screen="title"] .btn { min-height: 2.9rem; }
   [data-screen="title"] .btn--go { min-height: 3.1rem; }
 }
@@ -1141,6 +1173,7 @@ html:lang(en) #hud-root :is(.cg-goal-text, .cg-down-way) .sep { --sep-dot: .09em
 /* ... or so narrow that two buttons do not fit side by side */
 @media (max-height: 460px) and (max-width: 420px) {
   .actions { display: flex; flex-flow: row wrap; }
+  .pick { flex: 1 0 100%; }
 }
 
 /* ---------- in-game HUD on screens the default arrangement does not fit ---------- */
@@ -1230,6 +1263,7 @@ html:lang(en) #hud-root :is(.cg-goal-text, .cg-down-way) .sep { --sep-dot: .09em
   .is-touch .announce { top: 16.05rem; }
   .is-touch .toasts { top: 16.05rem; left: 50%; width: 94%; transform: translate(-50%, 0); }
   .is-touch .hud.is-announcing .toasts { width: 94%; transform: translate(-50%, 5.2rem); }
+  .is-touch[data-film] .hud.is-announcing .toasts { transform: translate(-50%, 5.4rem); }   /* the last plate of a film stands long, over what is said */
   .is-touch .toast { justify-content: center; }
 }
 /* ... on a phone up to 341px wide the boss bar, between the radar and the score, is shorter than the Chinese
@@ -1584,6 +1618,38 @@ html:lang(en) #fatal { text-wrap: balance; }
   .is-touch .cg-goal-text { letter-spacing: .06em; }
 }
 
+/* Before a sheet (src/campaign/film.js): a strip of film under the objective, always as long as itself, so that its lit
+   frames are a length of time. It empties to the left. While the glow browns the frames are red and beat; stopped, they
+   are hollow in a red edge; snapped, what is left of it stands unlit. By length and shape first, by colour second. */
+.cg-film { position: relative; flex: none; align-self: center; width: 10.2rem; height: .74rem; margin-top: .16rem; background: var(--night-88); }
+.cg-film::before, .cg-film::after, .cg-film-lit { position: absolute; }
+.cg-film::before {   /* the holes along both edges */
+  content: ""; inset: .07rem .03rem; background:
+    repeating-linear-gradient(90deg, transparent 0 .08rem, var(--bone-50) .08rem .2rem, transparent .2rem .3rem) 0 0 / 100% .09rem no-repeat,
+    repeating-linear-gradient(90deg, transparent 0 .08rem, var(--bone-50) .08rem .2rem, transparent .2rem .3rem) 0 100% / 100% .09rem no-repeat;
+}
+.cg-film::after, .cg-film-lit { content: ""; inset: .2rem 0; background: repeating-linear-gradient(90deg, transparent 0 .04rem, var(--frame) .04rem .56rem, transparent .56rem .6rem); }
+.cg-film::after { --frame: var(--bone-26); }
+.cg-film-lit { --frame: var(--bone); z-index: 1; }
+.cg-film[data-state="tell"] { box-shadow: 0 0 0 1px var(--blood-hot); }
+.cg-film[data-state="tell"] .cg-film-lit { --frame: var(--blood-hot); animation: throb .6s ease-in-out infinite; }
+.cg-film:is([data-state="dark"], [data-state="torn"], [data-state="over"]) { box-shadow: 0 0 0 1px var(--blood-hot); }
+.cg-film:is([data-state="dark"], [data-state="torn"], [data-state="over"])::after { --frame: var(--night); }
+.cg-film[data-state="torn"] .cg-film-lit { --frame: var(--ash); }
+.cg-film[data-state="lead"] .cg-film-lit { --frame: var(--sodium); }
+@media (orientation: landscape) and (max-width: 780px) {   /* at the foot between the thumbs: closer, so that the view of a player who is down still ends above it */
+  .is-touch .cg-film { height: .56rem; margin-top: .04rem; }
+  .is-touch .cg-film::after, .is-touch .cg-film-lit { inset-block: .16rem; }
+}
+/* What is carried for it: beside one's own medicine, or on the plate of the companion who has it. */
+.cg-carry:empty { display: none; }
+.cg-carry { margin: 0 0 .25rem .4rem; color: var(--sodium); }
+.cg-carry .icon { display: block; width: 1.2rem; height: 1.2rem; filter: drop-shadow(0 1px 2px rgb(0 0 0 / .9)); }
+.is-touch .cg-carry { margin: 0 0 .1rem .25rem; }
+.is-touch .cg-carry .icon { width: 1rem; height: 1rem; }
+.cg-mate-carry { color: var(--sodium); }
+.cg-mate-carry .icon { display: block; width: .72rem; height: .72rem; }
+
 /* What the hand is doing, under the tip that hangs under the crosshair: the prompt of the thing in reach with its
    ring, the ring of the medicine box, a refusal's word, or the view of a player who is down. One at a time
    (src/hud.js names it in data-show). On a touch page the block keeps between the stick's part of the screen and
@@ -1777,6 +1843,12 @@ html:lang(en) #fatal { text-wrap: balance; }
   .is-touch .cg-down:has(> .cg-down-give.is-on) .cg-down-note { display: none; }
   .is-touch .cg-down-give { margin-top: .2rem; padding-top: .2rem; }
 }
+@media (orientation: landscape) and (max-width: 660px) {
+  /* The smallest phone on its side: a sentence is set closer, so that its longest phrase ends before the buttons and
+     three lines of it under the tip. */
+  .is-touch[data-game="campaign"] .coach:is(.is-line, .is-road) { padding-block: .3rem; letter-spacing: .01em; line-height: 1.22; }
+  .is-touch[data-game="campaign"] .toasts { width: calc(50% - 2.5rem); }   /* clear of the rings that mark a gong on its left, also with two lines in the second row */
+}
 /* A low window with a mouse (360px): the weapons' row lies close under the crosshair and the health under the
    stack's old place. The stack goes under the objective, one row of it at a time; the tip keeps over the
    weapons' row; and what the hand is doing stands a little lower over the crosshair, under the stack. */
@@ -1785,6 +1857,7 @@ html:lang(en) #fatal { text-wrap: balance; }
     top: calc(var(--pad) + 2.9rem); left: 50%; width: calc(100% - (var(--pad) + var(--radar) + .6rem) * 2); transform: translate(-50%, 0);
   }
   #hud-root[data-game="campaign"]:not(.is-touch) .toast { justify-content: center; --room: 3.3rem; max-height: var(--fit); overflow: hidden; }
+  #hud-root[data-game="campaign"]:not(.is-touch) .announce { top: calc(var(--pad) + 5.2rem); }
   #hud-root[data-game="campaign"]:not(.is-touch) .tip { top: calc(50% + 1.85rem); }
   #hud-root[data-game="campaign"]:not(.is-touch) .cg-act { bottom: calc(50% + 2.4rem); }
 }
@@ -1952,6 +2025,11 @@ html:lang(en) #fatal { text-wrap: balance; }
   .is-touch .cg-down.has-mate:has(> .cg-down-give.is-on) :is(.cg-down-mate, .cg-down-lines) { margin-top: .1rem; line-height: 1.15; }
   .is-touch .cg-down.has-mate:has(> .cg-down-give.is-on) .cg-down-give { margin-top: .14rem; padding-top: .14rem; line-height: 1.15; }
 }
+@media (orientation: landscape) and (max-height: 370px) {
+  /* On the smallest phone on its side there is room for the bar and two lines: with the way out of the try offered,
+     the line that says no box is near goes, as on the narrowest upright one. */
+  .is-touch .cg-down.has-mate:has(> .cg-down-give.is-on) .cg-down-lines { display: none; }
+}
 
 /* A companion's line in the notice lane: their shape before it, and the row's edge in their colour. */
 .toast-icon .cg-shape { width: .68rem; height: .68rem; filter: drop-shadow(0 1px 1px rgb(0 0 0 / .8)); }
@@ -1974,13 +2052,14 @@ html:lang(en) #fatal { text-wrap: balance; }
 .toast.is-notice .toast-text { font-size: var(--fs-micro); letter-spacing: .04em; line-height: 1.3; }
 
 @media (prefers-reduced-motion: reduce) {
-  .cg-tide.is-on, .cg-down-bar .cg-notch.is-on, .cg-pin svg, .cg-arc.is-on, .cg-mate[data-state="down"], .cg-mate[data-state="held"], .cg-leg.is-on, .cg-feet .cg-feet-out { animation: none; }
+  .cg-tide.is-on, .cg-film[data-state="tell"] .cg-film-lit, .cg-down-bar .cg-notch.is-on, .cg-pin svg, .cg-arc.is-on, .cg-mate[data-state="down"], .cg-mate[data-state="held"], .cg-leg.is-on, .cg-feet .cg-feet-out { animation: none; }
   .cg-use.is-breaking .cg-ring-fill { transition-duration: .01s; }
 }
 html:lang(en) :is(.cg-verb, .cg-word, .cg-down-title) { font-family: var(--font-caps); font-stretch: 75%; text-transform: uppercase; letter-spacing: .08em; }
 html:lang(en) .cg-goal-text { letter-spacing: .05em; text-transform: none; }
 html:lang(en) :is(.cg-how, .cg-down-lines, .cg-down-give, .cg-down-mate, .btn-cost, #btn-campaign-line, .btn--two .best) { letter-spacing: .01em; text-transform: none; }
 html:lang(en) :is(.btn-cost, #btn-campaign-line, .btn--two .best) { font-family: var(--font-body); font-stretch: normal; }
+html:lang(en) .pick-half { letter-spacing: .02em; }
 html:lang(en) .toast.is-notice .toast-text { letter-spacing: 0; }
 html:lang(en) .coach:is(.is-line, .is-road) { font-family: var(--font-body); font-stretch: normal; letter-spacing: .01em; text-transform: none; }
 </style>

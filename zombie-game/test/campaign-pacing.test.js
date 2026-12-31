@@ -1641,3 +1641,26 @@ if (process.env.CAMPAIGN_BANDS === '1') test('not a clock, a tide is felt, a Lul
   const shown = `gaps vary by 0.25 or more in ${(100 * n.irregularShare).toFixed(1)} % of the ${n.many} runs with 3 or more tides (the design asks for 90 %); ${(100 * n.liftedShare).toFixed(1)} % of ${n.tides} tides lift team strain by 20 or more (the design asks for 70 %); ${n.fellInLull} of ${n.deaths} deaths began in a Lull (the design asks for 10 % at most)`;
   assert.ok(n.irregularShare >= 0.9 && n.liftedShare >= 0.7 && n.fellInLull <= 0.1 * n.deaths, shown);
 });
+
+test('a tide that is ordered: its own size, its own share of runners, its own length; and it is called off at once', () => {
+  const order = { n: 9, runners: 1, most: 14, warn: 2 };
+  const busy = calm({ awake: 9 });          // (so many awake: it does not end because the street is empty)
+  const begun = () => { const p = make(); run(p, STEP, { ...busy, shutter: true }); return p; };      // (before the first shutter it rests, whatever is ordered)
+  const pacing = begun();
+  const log = run(pacing, STEP, { ...busy, tide: order });
+  assert.deepEqual([pacing.state, states(log).at(-1)], ['tide', 'quiet>tide:film']);
+  run(pacing, 40, busy, log, 'lull');
+  assert.ok(near(log.clock, order.most, 0.3), `given up after ${log.clock} s`);
+  const came = spawns(log);
+  assert.ok(came.length === 9 && came.every((o) => o.type === 'runner') && came[0].t >= order.warn - STEP, `${came.length} from ${came[0].t} s`);
+  // Called off: quiet in the same step, whoever still waits for a place is dropped, and nobody more is ordered.
+  const other = begun();
+  run(other, STEP, { ...busy, tide: order });
+  run(other, 4, busy);
+  const end = run(other, STEP, { ...busy, calm: true });
+  assert.deepEqual([other.state, end.filter((o) => o.kind === 'drop').map((o) => o.why), other.tides.at(-1).end], ['quiet', ['tide'], 'calm']);
+  assert.equal(spawns(run(other, 6, busy)).length, 0);
+  // Without a tide there is nothing to call off.
+  const none = begun();
+  assert.deepEqual(run(none, STEP, { ...busy, calm: true }).filter((o) => o.kind === 'drop'), []);
+});

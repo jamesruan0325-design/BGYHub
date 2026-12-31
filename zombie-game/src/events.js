@@ -26,10 +26,15 @@
 //                                                      two names, whether it lies beyond the chapter's start, and the
 //                                                      health and the clock that try begins with. A chapter finished at the
 //                                                      Route 13 bus has view 'bus': where its last picture is taken from
-//                                                      (CONFIG.campaign.screens.endView), aboard: ['you', ...ids], who
+//                                                      (the level's endView, src/campaign/level.js), aboard: ['you', ...ids], who
 //                                                      left with it, and left: the ids of who lay on the ground or was
 //                                                      dead then. It is sent with the end screen: after the scene
-//                                                      in which that bus drives away
+//                                                      in which that bus drives away. One finished behind the storehouse's
+//                                                      door has view 'store'
+//  campaign:scene    { key, who, seconds }              somebody says something in the scene a chapter ends with
+//                                                      (src/campaign/storeout.js): key: the line in the string table, who: whose
+//                                                      name goes before it (campaign.squad.name.*), seconds: until the next one.
+//                                                      key null: nothing is said any more, and what stood there goes
 //  campaign:door     { id, kind:'shutter'|'gate', step, open, resumed? }   a door of the chapter has moved; open: a body
 //                                                      can pass. A shutter that opens while the director rests starts the road.
 //                                                      resumed: nobody worked it, the run began beyond it
@@ -65,7 +70,9 @@
 //                                                      first pulse comes from `side` in `seconds`
 //  campaign:spawn    { type, x, z, side, why, via:'cell'|'entry' }   an ordered zombie was created on a hidden place
 //  campaign:stander  { index, type, x, z, zone, lamp }  a Stander was created, asleep, on Stander spot number `index`
-//  campaign:wake     { why:'near'|'view'|'hurt'|'shot'|'chain'|'alarm', index, type, x, z }   a Stander woke
+//  campaign:wake     { why:'near'|'view'|'hurt'|'shot'|'chain'|'alarm', index, type, x, z }   a Stander woke. In a chapter
+//                                                      that plays before a sheet why is 'touch'|'shot'|'dark'|'over', and index
+//                                                      null for one that was no Stander
 //  campaign:cull     { why:'behind'|'lost'|'stuck', type, x, z, asleep }   a zombie was taken out without a trace
 //  campaign:item     { spot, item:'box'|'ammo' }        the director wants this laid on item spot number `spot`
 //  campaign:lay      { id, kind:'box'|'ammo'|'grenade'|'gun', gun, spot, x, z, tier, why:'start'|'need' }   a thing lies
@@ -141,10 +148,33 @@
 //                                                      notice lane and src/campaign/squadblip.js sounds its two notes
 //  campaign:checkpoint { id, zh, en, time, how:'start'|'passed'|'resume'|'refused', stored }   a checkpoint was reached
 //                                                      and stored (refused: storage would not take it), or a run began
-//                                                      at the stored one
+//                                                      at the stored one. 'start' with stored false: a run from the
+//                                                      beginning, and the save keeps a place on the way of another chapter
+//  campaign:film     { phase, ... }                     the film of a chapter that plays before a sheet (src/campaign/film.js).
+//                                                      `by` is 'you', 'mate' (then `who`, a companion's id) or 'itself'.
+//                                                      'tell' {kind, seconds}: it is about to stop, in so many seconds; kind
+//                                                      'road'|'gen'|'tail'|'break'. 'dark' {kind}: it has stopped ('own': the
+//                                                      player's hand did it, 'ran': it ran out). 'light' {kind}: it plays again,
+//                                                      after a dark of that kind. 'gen': the generator coughs, and its 'tell'
+//                                                      follows; if the film has stopped already, or is about to, that dark is
+//                                                      the generator's from here on and no other begins ('tide': its own
+//                                                      tide comes when the road's is over). 'can', 'tin'
+//                                                      {by, who}: somebody has taken it. 'power' {by, who}: it runs. 'seats' {n}:
+//                                                      so many of the audience are seated. 'line' {yard}: the player is on the
+//                                                      threshing ground; the new reel lies in that yard. 'hand' {what:'set'|'reel',
+//                                                      by, who}: a hand on the generator, the machine, for the first time. 'help'
+//                                                      {what:'can'|'set'|'tin'|'reel'}: a companion sees to it. 'leader' {n}: the
+//                                                      number on the sheet. 'reel' {by, who}: the last reel runs. 'splice' {who}: a
+//                                                      break is mended. 'keeper' {who}: whoever minds the machine leaves it (who:
+//                                                      the companion at it, null: nobody is, it runs by itself). 'over': the
+//                                                      film has ended. 'turn': they all turn. 'door' {share:'line'|'hand'|'open'}:
+//                                                      what one sees of the storehouse's door. 'touch' {x, z}: the player's body
+//                                                      has woken one. 'shot' {n, blast, x, z}: a shot or a blast has woken n
 //  campaign:goal     { id, key, place, from }           what the player is to do next has changed, or the named place
 //                                                      it lies at: id 'gear'|'raise'|'go'|'start'|'hold'|'pass'|'end'|'close'|
 //                                                      'north'|'bus'|'engine'|'wheel'|'driver'|'back'|'door'|'board'|
+//                                                      in a chapter that plays before a sheet 'c2.start'|'c2.can'|'c2.gen'|
+//                                                      'c2.tin'|'c2.table'|'c2.change'|'c2.leader'|'c2.door'|'c2.break'|'c2.over'|'c2.in'|
 //                                                      'none' (src/campaign/guide.js; 'north' and those of the bus only in
 //                                                      a chapter with the bus yard), key: the objective line's key in
 //                                                      the string table, place: the id of the next named place ahead
@@ -184,8 +214,12 @@
 //  settings:change   { key, value }                      ctx.settings[key] changed (already applied)
 //  input:lockchange  { locked }                          pointer lock gained/lost (desktop only)
 //
-//  ui:start          { game? } player pressed "start" on the title menu; game 'wave' (also when left out) | 'campaign'
-//  ui:restart        {}        "play again"/"restart": the game that is on, from its beginning
+//  ui:start          { game?, chapter?, resume?, retry? }   player pressed "start" on the title menu; game 'wave' (also
+//                    when left out) | 'campaign'. Of the journey: chapter: which one (every button of it says it;
+//                    left out, the one the stored checkpoint is in for `resume`, the one that is loaded for `retry`,
+//                    else the first); resume: from the stored checkpoint; retry: this try is given up for it
+//  ui:restart        {}        "play again"/"restart": the game that is on, of the journey the chapter that is on, from
+//                    its beginning
 //  ui:resume         {}        "continue" on the pause menu
 //  ui:quit           {}        "back to title" from pause/game over
 //  ui:setting        { key, value }                      player changed a setting in a menu
@@ -222,7 +256,7 @@
 //  ground:burst      { position:Vec3, size }             something breaks out of the ground there: earth is thrown up
 //  metal:ring        { position:Vec3, dir:Vec3 }         a round struck metal that somebody carries: sparks, no blood
 //
-//  zombie:spawn      { zombie }
+//  zombie:spawn      { zombie, quiet? }                  quiet: it has stood there all along, nothing is seen or heard of it coming
 //  zombie:hit        { zombie, damage, point:Vec3, dir:Vec3, headshot, killed, source }   source: 'bullet'|'explosion',
 //                    or 'squad' for a companion's round in the second game (then weaponId in zombie:killed is its gun)
 //  zombie:killed     { zombie, type, position:Vec3, headshot, source, weaponId }

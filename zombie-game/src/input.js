@@ -1239,8 +1239,9 @@ export function createInput(ctx) {
         onZombie = true;
         // One that sleeps (the journey's Standers; nothing sleeps among the waves) is the player's to shoot or
         // to leave standing: the trigger stays with the thumb. The crosshair is helped onto it like any other.
-        // So is one whose definition says noAutoFire (the journey's Gong-Beater).
-        asleep = zombie.dormant === true || sparesTrigger(zombie);
+        // So is one whose definition says noAutoFire (the journey's Gong-Beater). One that has turned to the
+        // squad in the dark (zombies.alert) is awake for the thumb, though it has not set out yet.
+        asleep = (zombie.dormant === true && !(zombies.alert && zombies.alert(zombie))) || sparesTrigger(zombie);
         if (dist < minRange) tooNear = true;
         if (dist > maxRange) tooFar = true;
         // Where the thumb has just steered the pitch to is where the player wants it (see pitchPull).

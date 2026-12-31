@@ -14,6 +14,7 @@
 // The live system adds voice management on top: a cap on simultaneous voices with priorities,
 // per-sound rate limits, distance/pan spatialisation, and explicit stop + disconnect of every node.
 import { clamp, clamp01, damp, lerp, smoothstep } from './mathutil.js';
+import { TAPES } from './campaign/filmtape.js';
 
 const MAX_ONE_SHOTS = 24;        // simultaneous one-shot voices (zombie voices included)
 const MAX_ZOMBIE_VOICES = 6;     // of which zombie vocalisations
@@ -23,6 +24,7 @@ const START_DELAY = 0.006;       // schedule slightly ahead so attacks are never
 const RELEASE_PAD = 0.06;        // seconds a voice is kept after its builder's reported length
 const MUSIC_LOOKAHEAD = 0.25;    // seconds of music scheduled ahead of the audio clock
 const START_GRACE_FRAMES = 45;   // update() calls a freshly unlocked context gets to start running
+const AIR = 24;                  // metres in which the air takes a sound's highs to a third (the exponent of the low-pass)
 const MIN_AUDIBLE = 0.006;       // spatial gain below which a sound is not worth a voice
 const LOW_HEALTH = 0.3;          // health fraction under which the heartbeat starts
 const HORDE_FULL = 26;           // living zombies at which the music intensity tops out
@@ -48,6 +50,7 @@ export const MIX_LEVELS = { ...BUS_LEVEL, road: ROAD_LEVEL.cues, roadBed: ROAD_L
 const ROAD_GUN_GAIN = 0.6;       // a companion's gun against the player's own, unless CONFIG.campaign.squad.sound.gain says otherwise
 const ROAD_GUN_VOICES = 2;       // one-shot voices one companion's gun may hold at once (CONFIG.campaign.squad.sound.voicesEach)
 const ROAD_CUE_VOICES = 4;       // one-shot voices the mode's cues may hold at once, unless CONFIG.campaign.sound.cueVoices says otherwise
+const ROAD_LONG_VOICES = 3;       // of the 24: the loudspeaker, what runs near by (the machine or the generator), the crickets
 const ROAD_FOLLOW = 0.05;        // time constant with which a followed cue moves to where it is heard from now
 const ROAD_CLOSE = 0.12;         // seconds a bed that was left is given to fade before its nodes are freed
 const REVERB_RETURN = 1;
@@ -2243,6 +2246,384 @@ function buildMoleOff(ac, dest, t0, p) {
   return 0.04 + vocal(ac, dest, t0 + 0.04, MOLE_SQUEAL, spreadBy(0.06), 1);
 }
 
+// ---- The Road by Night, the chapter before the sheet (src/campaign/film.js) --------------------------
+//
+// What sounds for as long as the film plays, or as something runs, comes off a tape: src/campaign/filmtape.js
+// writes it sample by sample, a few milliseconds of every frame once such a chapter has begun, and here it is
+// kept for the life of the context. A sound of a tape is one source, so that a film that fails can be slowed
+// as a whole: `playbackRate` is its pitch and its speed (audio.road.turn).
+
+const shelves = new WeakMap();   // BaseAudioContext → {tape id: {buffer, work}}: `work` is null once it is whole
+
+/** Lay on at the tapes of `order` for at most `ms` milliseconds (0: until they are whole). True when all of them are. */
+export function layTapes(ac, order, ms) {
+  let shelf = shelves.get(ac);
+  if (!shelf) { shelf = {}; shelves.set(ac, shelf); }
+  const until = ms > 0 ? performance.now() + ms : Infinity;
+  for (const id of order) {
+    let one = shelf[id];
+    if (!one) {
+      const tape = TAPES[id];
+      const buffer = ac.createBuffer(tape.sides, Math.round(tape.seconds * tape.rate), tape.rate);
+      one = shelf[id] = { buffer, work: tape.lay(...Array.from({ length: tape.sides }, (_, side) => buffer.getChannelData(side))) };
+    }
+    while (one.work !== null) {
+      if (performance.now() >= until) return false;
+      if (one.work.next().done) one.work = null;
+    }
+  }
+  return true;
+}
+
+/** Is that tape whole for this context? */
+export function tapeReady(ac, id) {
+  const shelf = shelves.get(ac);
+  return !!shelf && !!shelf[id] && shelf[id].work === null;
+}
+
+/** A tape that runs from `from` seconds of it on, at `rate` of its speed. One that is not whole yet is laid now. */
+function mkTape(ac, id, t0, from, rate) {
+  if (!tapeReady(ac, id)) layTapes(ac, [id], 0);
+  const s = ac.createBufferSource();
+  s.buffer = shelves.get(ac)[id].buffer;
+  s.loop = TAPES[id].loops;
+  s.playbackRate.value = rate;
+  s.start(t0, TAPES[id].loops ? from % TAPES[id].seconds : from);
+  return keep(s);
+}
+
+/** Into the village's loudspeaker, a horn on a pole: nothing under 400 Hz comes out of it and nothing over 3200, and the first wall sends it back once. */
+function horn(ac, dest) {
+  const low = mkFilter(ac, 'highpass', 400, 0.8);
+  const ring = mkFilter(ac, 'peaking', 1500, 1.1);
+  ring.gain.value = 5;
+  const top = mkFilter(ac, 'lowpass', 3200, 0.8);
+  low.connect(ring);
+  ring.connect(top);
+  top.connect(dest);
+  const wall = keep(ac.createDelay(0.5));
+  wall.delayTime.value = ECHO;
+  const back = mkGain(ac, 0.26);
+  const dull = mkFilter(ac, 'lowpass', 1900, 0.7);
+  top.connect(wall);
+  wall.connect(dull);
+  dull.connect(back);
+  back.connect(dest);
+  return low;
+}
+const ECHO = 0.28;               // s from the horn to the wall and back
+
+const LONG = 3600;               // s a sound that goes round is given: it sounds until it is stopped
+
+/** What the loudspeaker plays: p.strain, one of the tune's, from p.from seconds of it on, at p.rate of its speed. */
+function buildFilmTune(ac, dest, t0, p) {
+  const id = p.strain || 'walk';
+  const from = clamp(p.from || 0, 0, TAPES[id].seconds - 0.05);
+  const env = mkGain(ac, 0);
+  env.gain.setValueAtTime(0, t0);
+  env.gain.linearRampToValueAtTime(1, t0 + (p.rise > 0 ? p.rise : 0.012));
+  env.connect(horn(ac, dest));
+  mkTape(ac, id, t0, from, p.rate > 0 ? p.rate : 1).connect(env);
+  // (A tape that is slowed on the way lasts longer: as long as it would at the slowest it ever runs at.)
+  return (TAPES[id].seconds - from) / TELL_RATE + ECHO + 0.1;
+}
+const TELL_RATE = 0.7;           // of its pitch and its speed, to which a failing film sinks
+
+/** A sound that goes round: p.tape, coming up in p.rise seconds, at p.rate of its speed. */
+function buildRound(ac, dest, t0, p) {
+  const env = mkGain(ac, 0);
+  env.gain.setValueAtTime(0, t0);
+  env.gain.linearRampToValueAtTime(1, t0 + (p.rise > 0 ? p.rise : 0.05));
+  env.connect(dest);
+  mkTape(ac, p.tape, t0, p.from || 0, p.rate > 0 ? p.rate : 1).connect(env);
+  return LONG;
+}
+
+/** The only shot in the film: an old man's gun, forty years ago, through the horn. Soft at the edge, and no bang one could take for one's own. */
+function buildFilmShot(ac, dest, t0) {
+  const into = horn(ac, dest);
+  noiseHit(ac, into, t0, 1.5, 0.006, 0.3, 'lowpass', 2600, 520, 0.7, 'white');
+  noiseHit(ac, into, t0 + 0.03, 0.55, 0.03, 0.75, 'bandpass', 820, 480, 0.8, 'pink');
+  toneHit(ac, into, t0, 0.8, 0.005, 0.2, 'triangle', 640, 300, 0.12);
+  return 1.15;
+}
+
+/** One number of the leader: a short tone; p.last: the one before the picture, a fifth over the others. */
+function buildFilmTone(ac, dest, t0, p) {
+  const into = horn(ac, dest);
+  const hz = p.last ? 1245 : 830;
+  const tone = mkOsc(ac, 'sine', hz, t0, t0 + 0.24);
+  const second = mkOsc(ac, 'sine', hz * 2, t0, t0 + 0.24);
+  const env = mkGain(ac, 0);
+  swell(env.gain, t0, 0.55, 0.012, p.last ? 0.14 : 0.07, 0.09);
+  const thin = mkGain(ac, 0.12);
+  tone.connect(env);
+  second.connect(thin);
+  thin.connect(env);
+  env.connect(into);
+  return 0.24 + ECHO + 0.06;
+}
+
+/**
+ * The generator runs dry, in p.seconds: it goes on as it went, misses, coughs, catches itself; the second time
+ * it takes longer; after the third there is only the wheel that runs down.
+ */
+function buildGenCough(ac, dest, t0, p) {
+  const dur = clamp(p.seconds || 3, 1.5, 6);
+  const at = (share) => t0 + share * dur;
+  const run = mkTape(ac, 'diesel', t0, 0, 1);
+  const pull = mkGain(ac, 1);
+  const speed = run.playbackRate;
+  speed.setValueAtTime(1, t0);
+  pull.gain.setValueAtTime(1, t0);
+  // [when it misses, how far it sinks, when it has caught itself, at what speed]
+  let was = 1;
+  for (const [miss, low, caught, again] of [[0.14, 0.55, 0.27, 0.95], [0.42, 0.42, 0.57, 0.8], [0.7, 0.3, 0.99, 0.12]]) {
+    speed.setValueAtTime(was, at(miss));
+    speed.linearRampToValueAtTime(low, at(miss + 0.07));
+    speed.linearRampToValueAtTime(again, at(caught));
+    pull.gain.setTargetAtTime(0.12, at(miss), 0.02);
+    pull.gain.setTargetAtTime(again > 0.5 ? 1 : 0.3, at(miss + 0.07), 0.03);
+    cough(ac, dest, at(miss + 0.05), 0.75);
+    was = again;
+  }
+  pull.gain.setTargetAtTime(0, at(0.93), 0.05 * dur);
+  run.connect(pull);
+  pull.connect(dest);
+  noiseHit(ac, dest, at(0.78), 0.18, 0.05, dur * 0.3, 'bandpass', 620, 210, 1.2, 'pink');      // the belt on the wheel
+  return dur * 1.2;
+}
+
+/** Oil goes into a tank for p.seconds: the can knocks on the rim, and gulps. */
+function gulps(ac, dest, t0, from, to) {
+  click(ac, dest, t0 + from, 0.4, 780, 0.04);
+  for (let t = from + 0.1; t < to; t += 0.19) {
+    const hz = 210 + 190 * (t - from) / Math.max(0.2, to - from);
+    toneHit(ac, dest, t0 + t, 0.4, 0.02, 0.11, 'sine', hz * 1.5, hz, 0.09);
+    noiseHit(ac, dest, t0 + t, 0.12, 0.02, 0.1, 'bandpass', 900, 600, 1.5, 'pink');
+  }
+}
+
+/** A pull on the starter's cord: it whirs out, the wheel is turned over once, and the cord runs back. */
+function pullCord(ac, dest, t0, level) {
+  noiseHit(ac, dest, t0, 0.5 * level, 0.05, 0.16, 'bandpass', 900, 2600, 1.4, 'white');
+  toneHit(ac, dest, t0 + 0.1, 0.7 * level, 0.006, 0.17, 'triangle', 105, 58, 0.1);
+  noiseHit(ac, dest, t0 + 0.12, 0.45 * level, 0.004, 0.12, 'lowpass', 620, 200, 0.8, 'pink');
+  noiseHit(ac, dest, t0 + 0.27, 0.2 * level, 0.03, 0.14, 'bandpass', 2400, 1100, 1.6, 'white');
+}
+
+/**
+ * The hand at the generator, for p.seconds: oil out of the can, and three pulls on its cord. p.from: how much of
+ * it is done already. Whether it catches is not said here (buildGenCatch).
+ */
+function buildGenWork(ac, dest, t0, p) {
+  const dur = clamp(p.seconds || 3, 0.1, 8);
+  const done = clamp01(p.from || 0);
+  const whole = dur / Math.max(0.03, 1 - done);
+  const at = (share) => (share - done) * whole;
+  if (done < 0.4) gulps(ac, dest, t0, Math.max(0, at(0)), at(0.44));
+  for (const [i, share] of [0.52, 0.7, 0.88].entries()) if (at(share) >= -0.01) pullCord(ac, dest, t0 + Math.max(0, at(share)), 0.8 + 0.1 * i);
+  return dur + 0.3;
+}
+
+/** The third pull has caught: two firings, a run up into full smoke, and it settles; the loop has come up under it by then. */
+function buildGenCatch(ac, dest, t0) {
+  cough(ac, dest, t0, 0.9);
+  cough(ac, dest, t0 + 0.17, 0.8);
+  const run = mkTape(ac, 'diesel', t0 + 0.24, 0, 0.5);
+  const speed = run.playbackRate;
+  speed.setValueAtTime(0.5, t0 + 0.24);
+  speed.linearRampToValueAtTime(1.6, t0 + 1.1);
+  speed.linearRampToValueAtTime(1, t0 + 2.1);
+  const env = mkGain(ac, 0);
+  env.gain.setValueAtTime(0, t0 + 0.24);
+  env.gain.linearRampToValueAtTime(1.15, t0 + 0.4);
+  env.gain.setValueAtTime(1.15, t0 + 1.2);
+  env.gain.linearRampToValueAtTime(0, t0 + 2.3);
+  run.connect(env);
+  env.connect(dest);
+  return 2.35;
+}
+
+/** The hand at the machine, for p.seconds: the lid, the empty reel off, the new one on, the film threaded through the gate, the switch. p.from: as above. */
+function buildReelWork(ac, dest, t0, p) {
+  const dur = clamp(p.seconds || 3, 0.1, 8);
+  const done = clamp01(p.from || 0);
+  const whole = dur / Math.max(0.03, 1 - done);
+  const steps = [
+    [0.02, (t) => { click(ac, dest, t, 0.6, 1500, 0.03); toneHit(ac, dest, t, 0.4, 0.001, 0.07, 'triangle', 260, 170, 0.05); }],
+    [0.14, (t) => { noiseHit(ac, dest, t, 0.35, 0.03, 0.12, 'bandpass', 2100, 1300, 2.5, 'white'); click(ac, dest, t + 0.13, 0.5, 900, 0.05); }],
+    [0.36, (t) => { click(ac, dest, t, 0.7, 760, 0.06); toneHit(ac, dest, t, 0.35, 0.001, 0.2, 'sine', 1240, 0, 0); }],
+    ...[0, 1, 2, 3, 4, 5, 6].map((k) => [0.5 + k * 0.045, (t) => click(ac, dest, t, 0.32 + 0.03 * k, 2500 + 160 * (k % 3), 0.018)]),
+    [0.84, (t) => { click(ac, dest, t, 0.55, 1350, 0.03); }],
+    [0.96, (t) => { click(ac, dest, t, 0.75, 2100, 0.025); toneHit(ac, dest, t, 0.4, 0.001, 0.05, 'triangle', 330, 210, 0.04); }],
+  ];
+  for (const [share, make] of steps) if (share >= done) make(t0 + (share - done) * whole);
+  return dur + 0.25;
+}
+
+// The throats of a crowd that turns round, and of one of them as the light takes it.
+const CROWD = {
+  ...VOICES.walker.groan, f0: 78, dur: 1.7, bend: [0.8, 1.12, 0.9], attack: 0.6, release: 0.7, growl: [17, 0.5, 0, 'sawtooth'], breath: [0.12, 1300, 0.8], level: 2.6,
+};
+const LAST = { bend: [1.04, 0.92, 0.55], attack: 0.05, release: 0.75 };
+const lastVoices = {};           // zombie type → how it falls silent
+
+/** They have turned round: p.n of them (1 to 6) at once, low, one after the other, and their feet on dry leaves. */
+function buildCrowdTurn(ac, dest, t0, p) {
+  const n = clamp(Math.round(p.n || 3), 1, 6);
+  let end = 0;
+  for (let i = 0; i < Math.min(3, n); i++) {
+    const t = 0.12 + i * 0.21;
+    end = Math.max(end, t + vocal(ac, dest, t0 + t, CROWD, [1, 0.84, 1.22][i] * spreadBy(0.05), spreadBy(0.12)));
+  }
+  rattle(ac, dest, t0, 0.12 + 0.05 * n, 0.9, 1500, 0.8, 0.35);
+  return end;
+}
+
+/** One of those who hunted, as it is light again: its groan sinks and goes out. p.type: a zombie type. */
+function buildLastGroan(ac, dest, t0, p) {
+  const base = (VOICES[p.type] || VOICES.walker).groan;
+  const v = lastVoices[p.type] || (lastVoices[p.type] = { ...base, ...LAST, dur: clamp(base.dur, 0.9, 1.2), level: base.level * 0.8 });
+  return vocal(ac, dest, t0, v, p.pitch || 1, 1);
+}
+
+/** One that watches, and somebody is too close: air drawn in through a dry throat, close by. It says "do not touch". */
+function buildNearBreath(ac, dest, t0) {
+  const end = t0 + 0.72;
+  const src = mkNoise(ac, 'pink', t0, end);
+  const throat = mkFilter(ac, 'bandpass', 720, 2.4);
+  glide(throat.frequency, t0, 720, 1750, 0.5);
+  const env = mkGain(ac, 0);
+  env.gain.setValueAtTime(0, t0);
+  env.gain.linearRampToValueAtTime(1.6, t0 + 0.4);
+  env.gain.linearRampToValueAtTime(0, t0 + 0.6);
+  // It catches on something, eighteen times a second.
+  const catches = mkGain(ac, 0.7);
+  const rough = mkOsc(ac, 'triangle', 18, t0, end);
+  const depth = mkGain(ac, 0.3);
+  rough.connect(depth);
+  depth.connect(catches.gain);
+  src.connect(throat);
+  throat.connect(catches);
+  catches.connect(env);
+  env.connect(dest);
+  return 0.72;
+}
+
+/** One's own breath, in the 1.2 s in which nothing else is heard: in, held, and half of it out. */
+function buildOwnBreath(ac, dest, t0) {
+  noiseHit(ac, dest, t0 + 0.02, 0.42, 0.34, 0.12, 'bandpass', 900, 2100, 1.3, 'pink');
+  noiseHit(ac, dest, t0 + 0.78, 0.3, 0.09, 0.4, 'bandpass', 1300, 520, 1.1, 'pink');
+  return 1.3;
+}
+
+/** Leaves of maize along a sleeve: dry, long, a few of them. */
+function buildLeaves(ac, dest, t0, p) {
+  const pitch = p.pitch || 1;
+  for (let i = 0; i < 3; i++) {
+    const t = t0 + i * 0.075 * spreadBy(0.4);
+    noiseHit(ac, dest, t, 0.5 - 0.1 * i, 0.045, 0.16, 'bandpass', 2700 * pitch * spreadBy(0.2), 5200 * pitch, 0.9, 'white');
+  }
+  rattle(ac, dest, t0 + 0.02, 0.3, 0.26, 6200 * pitch, 1.1, 0.4);
+  return 0.42;
+}
+
+/** The storehouse's door. p.share: 'line' (somebody draws the bars, inside), 'hand' (it comes loose, and stands a hand's breadth up), 'open' (p.seconds: up it goes). */
+function buildStoreDoor(ac, dest, t0, p) {
+  const sheet = (t, level) => {
+    toneHit(ac, dest, t, 0.6 * level, 0.002, 0.2, 'triangle', 148, 88, 0.1);
+    noiseHit(ac, dest, t, 0.55 * level, 0.001, 0.16, 'bandpass', 760, 420, 0.9, 'white');
+    toneHit(ac, dest, t, 0.13 * level, 0.001, 0.26, 'square', 418, 0, 0);
+    rattle(ac, dest, t + 0.01, 0.42 * level, 0.3, 2100, 1.4, 0.55);
+  };
+  if (p.share === 'line') {
+    for (const [t, hz] of [[0, 165], [0.34, 138]]) {                   // two bars of wood out of their irons
+      noiseHit(ac, dest, t0 + t, 0.3, 0.05, 0.1, 'bandpass', 1100, 700, 2, 'pink');
+      toneHit(ac, dest, t0 + t + 0.13, 0.75, 0.002, 0.13, 'triangle', hz, hz * 0.6, 0.07);
+      toneHit(ac, dest, t0 + t + 0.13, 0.4, 0.001, 0.07, 'triangle', hz * 4.6, hz * 3.9, 0.05);
+      noiseHit(ac, dest, t0 + t + 0.13, 0.6, 0.001, 0.07, 'lowpass', 2200, 0, 0.8, 'white');
+    }
+    return 0.66;
+  }
+  if (p.share === 'hand') {
+    sheet(t0, 1);
+    links(ac, dest, t0 + 0.06, 0.42, 0.9, 1900, 1.4, 26, 14);
+    sheet(t0 + 0.5, 0.7);
+    return 0.95;
+  }
+  const dur = clamp(p.seconds || 0.9, 0.4, 3);
+  sheet(t0, 0.7);
+  links(ac, dest, t0, dur, 1.5, 1650, 1.2, 22, 44);
+  links(ac, dest, t0, dur, 1.1, 620, 1.1, 14, 26);
+  return dur + 0.1;
+}
+
+/** Fists on the shutter from outside, heard from inside: p.n blows. Dull, and the sheet rings after each. */
+function buildKnock(ac, dest, t0, p) {
+  const n = clamp(Math.round(p.n || 3), 1, 5);
+  const gaps = [0, 0.44, 0.83, 1.32, 1.7];
+  for (let i = 0; i < n; i++) {
+    const t = t0 + gaps[i];
+    const level = i === n - 1 ? 0.75 : 1;
+    toneHit(ac, dest, t, 0.95 * level, 0.002, 0.22, 'sine', 132, 66, 0.09);
+    toneHit(ac, dest, t, 0.4 * level, 0.002, 0.16, 'triangle', 262, 204, 0.08);
+    noiseHit(ac, dest, t, 0.75 * level, 0.001, 0.09, 'lowpass', 1500, 320, 0.8, 'white');
+    toneHit(ac, dest, t, 0.22 * level, 0.001, 0.12, 'triangle', 610, 540, 0.05);
+    rattle(ac, dest, t + 0.015, 0.55 * level, 0.36, 1450, 1.3, 0.5);
+  }
+  return gaps[n - 1] + 0.42;
+}
+
+/**
+ * Somebody who lives says something: no words, five or six syllables of a mouth that is not dry. p.pitch: whose;
+ * p.n: syllables; p.wall: there is a shutter between.
+ */
+function buildVoice(ac, dest, t0, p) {
+  const n = clamp(Math.round(p.n || 5), 1, 9);
+  const f0 = 150 * (p.pitch || 1);
+  const len = 0.145;
+  const end = t0 + n * len + 0.2;
+  const out = mkFilter(ac, 'lowpass', p.wall ? 720 : 2900, 0.7);
+  out.connect(dest);
+  const gate = mkGain(ac, 0);
+  gate.gain.setValueAtTime(0, t0);
+  gate.connect(out);
+  const throat = mkOsc(ac, 'sawtooth', f0, t0, end);
+  const formants = [0, 1, 2].map((i) => {
+    const f = mkFilter(ac, 'bandpass', NOTICE_VOWELS[0][i], 5);
+    const level = mkGain(ac, FORMANT_LEVELS[i] * 1.6);
+    throat.connect(f);
+    f.connect(level);
+    level.connect(gate);
+    return f;
+  });
+  for (let k = 0; k < n; k++) {
+    const t = t0 + 0.01 + k * len;
+    const vowel = NOTICE_VOWELS[(k * 2 + n) % NOTICE_VOWELS.length];
+    for (let i = 0; i < 3; i++) formants[i].frequency.setTargetAtTime(vowel[i], t, 0.018);
+    throat.frequency.setTargetAtTime(f0 * (1.1 - 0.2 * (k / n)) * (k % 2 ? 1.04 : 0.97), t, 0.025);
+    gate.gain.setTargetAtTime(k === n - 1 ? 0.8 : 1, t, 0.014);
+    gate.gain.setTargetAtTime(0.06, t + len * 0.66, 0.02);
+  }
+  gate.gain.setTargetAtTime(0, t0 + n * len, 0.03);
+  return n * len + 0.2;
+}
+
+/** The oil lamp is lit: a match, its flame, the glass set back; and the room is there. */
+function buildLampOil(ac, dest, t0) {
+  noiseHit(ac, dest, t0, 0.6, 0.02, 0.2, 'bandpass', 3000, 4800, 0.9, 'white');
+  noiseHit(ac, dest, t0 + 0.16, 0.4, 0.05, 0.5, 'bandpass', 700, 380, 0.7, 'pink');
+  toneHit(ac, dest, t0 + 0.92, 0.12, 0.001, 0.2, 'sine', 2350, 0, 0);
+  click(ac, dest, t0 + 0.92, 0.2, 3100, 0.02);
+  // Not music: four notes of the tune's last strain that are there as warmth is, and go again.
+  padNote(ac, dest, t0 + 0.5, 146.83, 0.08, 1.2, 2.2, 2.6);
+  padNote(ac, dest, t0 + 0.8, 293.66, 0.07, 1.3, 2.1, 2.4);
+  padNote(ac, dest, t0 + 1.2, 440, 0.05, 1.4, 1.9, 2.2);
+  padNote(ac, dest, t0 + 1.7, 739.99, 0.022, 1.4, 1.5, 2);
+  return 6.6;
+}
+
 // =========================================================================================
 // Catalogue
 // =========================================================================================
@@ -2259,6 +2640,8 @@ function buildMoleOff(ac, dest, t0, p) {
  * @property {number} near     spatial sounds: full level inside this distance (metres) …
  * @property {number} far      … inaudible beyond this one (0 = not spatial)
  * @property {number} floor    spatial gain never falls below this (feedback the player must hear)
+ * @property {number} air      metres in which the air takes the highs of a spatial sound to 1/e
+ * @property {boolean} long    it sounds until it is stopped (only through audio.road): counted among the long voices
  * @property {number} group    GROUP_SHOT | GROUP_ZOMBIE | GROUP_MUSIC
  * @property {boolean} keep    survives the stop-everything of a restart (interface clicks)
  * @property {object[]} demos  representative params; demos[0] is used when none are given
@@ -2267,7 +2650,7 @@ function buildMoleOff(ac, dest, t0, p) {
 function sound(build, bus, gain, prio, opts) {
   return {
     id: '', index: 0, build, bus, gain, prio,
-    gap: 0, reverb: 0, near: 0, far: 0, floor: 0, group: GROUP_SHOT, keep: false, demos: [EMPTY],
+    gap: 0, reverb: 0, near: 0, far: 0, floor: 0, air: AIR, long: false, group: GROUP_SHOT, keep: false, demos: [EMPTY],
     ...opts,
   };
 }
@@ -2409,6 +2792,30 @@ export const SOUNDS = {
   squadRifle:    sound(buildRifle, 'sfx', 0.92, 5, { reverb: 0.5, near: 5, far: 95, demos: [{ pitch: 1 }] }),
   squadShotgun:  sound(buildShotgun, 'sfx', 0.94, 5, { reverb: 0.8, near: 5, far: 95, demos: [{ pitch: 1 }] }),
   squadReload:   sound(buildMagIn, 'sfx', 0.55, 3, { near: 2, far: 28, demos: [{ pitch: 1 }] }),
+  // The chapter before the sheet (src/campaign/film.js). long: it sounds until it is stopped, and is no cue: such
+  // voices have a cap of their own (ROAD_LONG_VOICES) and no cue takes their place. air: the metres in which the air
+  // takes the edge off a sound, where that is not the 24 of everything else: a horn is made to carry, and the tune
+  // is to be known for a tune at the bus, 390 m from it. Its level there, and at 300 m, is a sixth of what it is on the ground.
+  filmTune:      sound(buildFilmTune, 'sfx', 0.085, 8, { long: true, near: 22, far: 700, floor: 1 / 6, air: 170, follow: true, demos: [{ strain: 'walk' }, { strain: 'walk2' }, { strain: 'fire' }, { strain: 'title' }, { strain: 'last' }] }),
+  filmShot:      sound(buildFilmShot, 'sfx', 0.14, 6, { near: 22, far: 700, floor: 0.3, air: 170 }),
+  filmTone:      sound(buildFilmTone, 'sfx', 0.11, 7, { near: 22, far: 700, floor: 1 / 6, air: 170, demos: [{}, { last: true }] }),
+  crickets:      sound(buildRound, 'sfx', 0.35, 8, { long: true, demos: [{ tape: 'crickets' }] }),
+  genRun:        sound(buildRound, 'sfx', 0.38, 8, { long: true, near: 4, far: 95, air: 45, follow: true, demos: [{ tape: 'diesel' }] }),
+  genCough:      sound(buildGenCough, 'sfx', 0.4, 7, { reverb: 0.1, near: 5, far: 100, floor: 0.2, air: 45, demos: [{ seconds: 3 }] }),
+  genWork:       sound(buildGenWork, 'sfx', 0.55, 6, { near: 3, far: 40, floor: 0.12, demos: [{ seconds: 3 }] }),
+  genCatch:      sound(buildGenCatch, 'sfx', 0.42, 7, { reverb: 0.1, near: 5, far: 110, floor: 0.25, air: 45 }),
+  projector:     sound(buildRound, 'sfx', 0.3, 8, { long: true, near: 1.5, far: 24, follow: true, demos: [{ tape: 'projector' }, { tape: 'flap' }] }),
+  reelWork:      sound(buildReelWork, 'sfx', 0.6, 6, { near: 3, far: 30, floor: 0.15, demos: [{ seconds: 3 }] }),
+  crowdTurn:     sound(buildCrowdTurn, 'voices', 0.34, 6, { gap: 1, reverb: 0.25, near: 6, far: 90, floor: 0.25, demos: [{ n: 4 }] }),
+  lastGroan:     sound(buildLastGroan, 'voices', 0.34, 3, { gap: 0.1, reverb: 0.2, near: 3, far: 48, demos: [{ type: 'walker' }, { type: 'runner' }] }),
+  nearBreath:    sound(buildNearBreath, 'voices', 0.5, 6, { gap: 0.8, near: 2, far: 12 }),
+  ownBreath:     sound(buildOwnBreath, 'road', 0.42, 7),
+  leaves:        sound(buildLeaves, 'road', 0.16, 1, { gap: 0.25 }),
+  storeDoor:     sound(buildStoreDoor, 'sfx', 0.62, 7, { reverb: 0.3, near: 6, far: 90, floor: 0.3, demos: [{ share: 'line' }, { share: 'hand' }, { share: 'open', seconds: 0.9 }] }),
+  // The scene the chapter ends with (src/campaign/storeout.js), heard from where it is looked at.
+  knock:         sound(buildKnock, 'sfx', 0.62, 7, { reverb: 0.4, demos: [{ n: 4 }] }),
+  voice:         sound(buildVoice, 'voices', 0.3, 5, { reverb: 0.12, near: 4, far: 60, floor: 0.4, demos: [{ n: 5 }, { n: 4, wall: true }] }),
+  lampOil:       sound(buildLampOil, 'sfx', 0.6, 6, { reverb: 0.15 }),
 };
 
 const SOUND_COUNT = (() => {
@@ -2736,6 +3143,12 @@ export const ROAD_BEDS = {
   tide:  { hum: 0.1,  cut: 300,  drone: 0.44, open: 640, pulse: 0,    wind: 0.35 },
   lull:  { hum: 0.3,  cut: 300,  drone: 0,    open: 110, pulse: 0,    wind: 0.55 },
   hold:  { hum: 0.1,  cut: 300,  drone: 0.3,  open: 330, pulse: 0.55, wind: 0.35 },
+  // The chapter before the sheet, where no lamp hangs over the road: the open country while the film plays, a room
+  // there under its bulbs, the dark, and the 1.2 s in which the film has ended and nothing is heard at all.
+  field: { hum: 0,    cut: 300,  drone: 0,    open: 110, pulse: 0,    wind: 0.2 },
+  indoors: { hum: 0.16, cut: 700, drone: 0,   open: 110, pulse: 0,    wind: 0.1 },
+  night: { hum: 0,    cut: 300,  drone: 0.44, open: 640, pulse: 0,    wind: 0.35 },
+  hush:  { hum: 0,    cut: 300,  drone: 0,    open: 110, pulse: 0,    wind: 0 },
 };
 const ROAD_DRONE = 46;           // Hz
 const ROAD_PULSE = 0.42;         // Hz: the hold's swell
@@ -3247,7 +3660,7 @@ export function createAudio(ctx) {
     // Air absorbs the highs of far sounds. Behind the head a sound is duller still: the further round
     // it is, the closer the cutoff slides to REAR_CUTOFF. That tilt, not a drop in level, is what
     // tells a groan at the back from one ahead; a threat from behind must not get quieter.
-    let cutoff = 18000 * Math.exp(-dist / 24);
+    let cutoff = 18000 * Math.exp(-dist / def.air);
     if (behind > 0 && cutoff > REAR_CUTOFF) cutoff *= Math.pow(REAR_CUTOFF / cutoff, behind);
     place.cutoff = cutoff < 12000 ? Math.max(cutoff, 700) : 0;
     place.wet = x;
@@ -3332,7 +3745,9 @@ export function createAudio(ctx) {
   //   cues         catalogue sounds like any other, through the same pool of one-shot voices, but at
   //                most `roadCap` of them at once: a fifth takes the place of the least important
   //                cue, or is left out when all four matter more than it does. A cue's priority is
-  //                below a shot's, so it never takes a gun's voice.
+  //                below a shot's, so it never takes a gun's voice;
+  //   long voices  of the pool too, and counted among its 24, but not among the four: what sounds for as long
+  //                as a film plays or something runs (`long` in the catalogue), three at the most.
   // While a run is open the music bed is silent (tier 'road') and the night's own ambience is let
   // through as far as the bed says (ROAD_BEDS.wind). close() gives both back.
 
@@ -3343,7 +3758,9 @@ export function createAudio(ctx) {
     // rounds played and left out; the most voices the companions and the cues held together;
     // and the most one-shot voices that sounded at once while a run was open (the cap's own count).
     guns: 0, peakGuns: 0, gunsPlayed: 0, gunsDropped: 0, peakOwn: 0, peakLive: 0,
+    longs: 0, peakLongs: 0,
   };
+  const roadLongs = [];                                 // handles of the long voices that sound now
   const roadGuns = [];                                  // handles of the companions' voices that sound now: {voice, out, who}
   let gunGain = ROAD_GUN_GAIN;
   let gunsEach = ROAD_GUN_VOICES;
@@ -3458,6 +3875,7 @@ export function createAudio(ctx) {
     roadStats.bed = '';
     roadStats.cues = 0;
     roadStats.guns = 0;
+    roadStats.longs = 0;
     const bed = roadBed;
     const bus = roadBus;
     const bedBus = roadBedBus;
@@ -3468,11 +3886,13 @@ export function createAudio(ctx) {
     const wind = windFader;
     windFader = null;
     if (wind) wind.level = BUS_LEVEL.ambient;
-    if (failed || ac === null) { roadCues.length = 0; roadGuns.length = 0; return; }      // the context is gone, and its nodes with it
+    if (failed || ac === null) { roadCues.length = 0; roadLongs.length = 0; roadGuns.length = 0; return; }      // the context is gone, and its nodes with it
     try {
       const now = ac.currentTime;
       for (let i = 0; i < roadCues.length; i++) if (cueAlive(roadCues[i])) silence(roadCues[i].voice, now);
       roadCues.length = 0;
+      for (let i = 0; i < roadLongs.length; i++) if (cueAlive(roadLongs[i])) silence(roadLongs[i].voice, now);
+      roadLongs.length = 0;
       for (let i = 0; i < roadGuns.length; i++) if (cueAlive(roadGuns[i])) silence(roadGuns[i].voice, now);
       roadGuns.length = 0;
       if (wind && !paused) wind.node.gain.setTargetAtTime(wind.level, now, 0.15);
@@ -3510,7 +3930,7 @@ export function createAudio(ctx) {
       send += place.wet * 0.15;
       prio += place.gain * 0.5;                        // nearer cues win a contested voice; none reaches a gun's 9
     }
-    if (countCues(now) >= roadCap && !stealCue(def.prio, now)) { roadStats.dropped++; return null; }
+    if (def.long ? countLongs(now) >= ROAD_LONG_VOICES : countCues(now) >= roadCap && !stealCue(def.prio, now)) { roadStats.dropped++; return null; }
     const v = claim(def, prio, now);
     if (v === null) { roadStats.dropped++; stats.dropped++; return null; }
     lastAt[def.index] = now;
@@ -3548,11 +3968,33 @@ export function createAudio(ctx) {
       sink = null;
       stats.nodes += v.nodes.length;
     }
-    roadCues.push(handle);
-    roadStats.cues = roadCues.length;
-    if (roadCues.length > roadStats.peakCues) roadStats.peakCues = roadCues.length;
-    if (roadCues.length + countGuns(now) > roadStats.peakOwn) roadStats.peakOwn = roadCues.length + roadGuns.length;
+    if (def.long) {
+      roadLongs.push(handle);
+      roadStats.longs = roadLongs.length;
+      if (roadLongs.length > roadStats.peakLongs) roadStats.peakLongs = roadLongs.length;
+    } else {
+      roadCues.push(handle);
+      roadStats.cues = roadCues.length;
+      if (roadCues.length > roadStats.peakCues) roadStats.peakCues = roadCues.length;
+    }
+    countOwn(now);
     return handle;
+  }
+
+  /** The most that is the mode's own at once: its cues, its long voices and the companions' guns. */
+  function countOwn(now) {
+    const own = roadCues.length + countLongs(now) + countGuns(now);
+    if (own > roadStats.peakOwn) roadStats.peakOwn = own;
+  }
+
+  /** Forget the long voices that are over. Returns how many still sound. */
+  function countLongs(now) {
+    sweep(now);
+    let n = 0;
+    for (let i = 0; i < roadLongs.length; i++) if (cueAlive(roadLongs[i])) roadLongs[n++] = roadLongs[i];
+    roadLongs.length = n;
+    roadStats.longs = n;
+    return n;
   }
 
   /** Forget the companions' voices that are over. Returns how many still sound. */
@@ -3635,7 +4077,8 @@ export function createAudio(ctx) {
       }
       roadStats.guns = roadGuns.length;
       if (roadGuns.length > roadStats.peakGuns) roadStats.peakGuns = roadGuns.length;
-      if (roadGuns.length + countCues(now) > roadStats.peakOwn) roadStats.peakOwn = roadGuns.length + roadCues.length;
+      countCues(now);
+      countOwn(now);
       return true;
     } catch (err) {
       report(err);
@@ -3679,20 +4122,49 @@ export function createAudio(ctx) {
 
   /** Once a frame of a run: the long cues that have a place are heard from where the listener is now. */
   function followCues() {
-    if (!roadOn || failed || ac === null || roadCues.length === 0) return;
+    if (!roadOn || failed || ac === null || roadCues.length + roadLongs.length === 0) return;
     try {
       const now = ac.currentTime;
-      for (let i = 0; i < roadCues.length; i++) {
-        const h = roadCues[i];
-        if (!h.def.follow || h.pos === null || !cueAlive(h)) continue;
-        const heard = locate(h.pos, h.def);
-        h.out.gain.setTargetAtTime(heard ? h.def.gain * place.gain : 0, now, ROAD_FOLLOW);
-        if (h.panner !== null) h.panner.pan.setTargetAtTime(clamp(h.offset + place.pan, -1, 1), now, ROAD_FOLLOW);
-        if (h.lowpass !== null) h.lowpass.frequency.setTargetAtTime(place.cutoff > 0 ? place.cutoff : 20000, now, ROAD_FOLLOW);
-      }
+      for (let i = 0; i < roadCues.length; i++) followOne(roadCues[i], now);
+      for (let i = 0; i < roadLongs.length; i++) followOne(roadLongs[i], now);
     } catch (err) {
       report(err);
     }
+  }
+
+  function followOne(h, now) {
+    if (!h.def.follow || h.pos === null || !cueAlive(h)) return;
+    const heard = locate(h.pos, h.def);
+    h.out.gain.setTargetAtTime(heard ? h.def.gain * place.gain : 0, now, ROAD_FOLLOW);
+    if (h.panner !== null) h.panner.pan.setTargetAtTime(clamp(h.offset + place.pan, -1, 1), now, ROAD_FOLLOW);
+    if (h.lowpass !== null) h.lowpass.frequency.setTargetAtTime(place.cutoff > 0 ? place.cutoff : 20000, now, ROAD_FOLLOW);
+  }
+
+  /** Slow what runs off a tape in that voice, or bring it back: to `rate` of its pitch and its speed in `seconds`. */
+  function turnCue(handle, rate, seconds) {
+    if (!handle || failed || ac === null || !cueAlive(handle)) return;
+    const now = ac.currentTime;
+    const nodes = handle.voice.nodes;
+    for (let i = 0; i < nodes.length; i++) {
+      const speed = nodes[i].playbackRate;
+      if (!speed) continue;
+      speed.cancelScheduledValues(now);
+      speed.setValueAtTime(speed.value, now);
+      if (seconds > 0) speed.linearRampToValueAtTime(rate, now + seconds);
+      else speed.setValueAtTime(rate, now);
+    }
+  }
+
+  /** How loud a long voice without a place is, of its own level, in about `seconds`. */
+  function levelCue(handle, share, seconds) {
+    if (!handle || failed || ac === null || !cueAlive(handle)) return;
+    handle.out.gain.setTargetAtTime(handle.def.gain * share, ac.currentTime, Math.max(0.02, seconds / 3));
+  }
+
+  /** Lay on at the tapes named in `order`, for at most `ms` milliseconds. True when all of them are whole. */
+  function layRoadTapes(order, ms) {
+    if (!roadOn || failed || ac === null) return false;
+    try { return layTapes(ac, order, ms); } catch (err) { report(err); return false; }
   }
 
   /** Cross over to a bed of ROAD_BEDS in about `seconds`; the night's own wind follows what that bed lets through. */
@@ -3721,18 +4193,25 @@ export function createAudio(ctx) {
     stop: stopCue,
     sounds: cueSounds,
     follow: followCues,
+    turn: turnCue,
+    level: levelCue,
+    tapes: layRoadTapes,
+    /** Is that tape whole? One that is not can be asked for all the same, and is then laid at one go. */
+    ready: (id) => roadOn && !failed && ac !== null && tapeReady(ac, id),
     bed: setRoadBed,
     /** true: the run beats the heart itself (cue 'heartbeat'), and the wave game's rule by health is silent. */
     holdHeart(flag) { heartHeld = roadOn && !!flag; },
     /** How many of the mode's cues sound at this moment (those that have ended are forgotten first). */
     count() { return failed || ac === null ? 0 : countCues(ac.currentTime); },
+    /** How many long voices sound at this moment. */
+    longs() { return failed || ac === null ? 0 : countLongs(ac.currentTime); },
     /** How many voices the companions' guns hold at this moment. */
     guns() { return failed || ac === null ? 0 : countGuns(ac.currentTime); },
     /**
      * open; cues sounding at the last count, and the most there ever were; cues played, left out,
      * taken by a more important one; the bed; and of the companions' guns: guns, peakGuns,
-     * gunsPlayed, gunsDropped, peakOwn (companions and cues together), peakLive (every one-shot
-     * voice of the pool, while a run was open).
+     * gunsPlayed, gunsDropped, peakOwn (companions, cues and long voices together), peakLive (every
+     * one-shot voice of the pool, the long ones among them, while a run was open); longs, peakLongs.
      */
     stats: roadStats,
   };
@@ -4032,7 +4511,7 @@ export function createAudio(ctx) {
   on('barrel:hit', (p) => play(S.barrelHit, { pitch: spreadBy(0.1) }, p.position, 0));
 
   // zombies
-  on('zombie:spawn', (p) => play(S.spawnDirt, null, zombiePos(p), 0));
+  on('zombie:spawn', (p) => { if (!p.quiet) play(S.spawnDirt, null, zombiePos(p), 0); });
   on('zombie:groan', (p) => {
     const type = zombieType(p);
     play(S.groan, { voice: VOICES[type].groan, pitch: spreadBy(0.12), len: type === 'boss' ? 0.6 : spreadBy(0.2) }, zombiePos(p), 0);
@@ -4100,7 +4579,8 @@ export function createAudio(ctx) {
     get context() { return ac; },
     /**
      * The sound of a campaign run, for src/campaign/sound.js: open(), close(), cue(id, params, pos, delay),
-     * stop(handle, fade), follow(), bed(name, seconds), holdHeart(flag), count(), stats. Every call is
+     * stop(handle, fade), follow(), turn(handle, rate, seconds), level(handle, share, seconds), tapes(order, ms),
+     * ready(tape), bed(name, seconds), holdHeart(flag), count(), longs(), stats. Every call is
      * safe without sound, and all but open() do nothing while no run is open.
      */
     road,

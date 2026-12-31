@@ -783,7 +783,7 @@ test('tools/level-view.mjs prints the top view and the lint, and refuses a level
   assert.match(view.stdout, /lint: passed/);
   const missing = run('c9-nowhere');
   assert.equal(missing.status, 2);
-  assert.match(missing.stderr, /no level "c9-nowhere"; there is: c1-oldstreet/);
+  assert.match(missing.stderr, /no level "c9-nowhere"; there are: c1-oldstreet, c2-willow/);
   assert.equal(run().status, 2);
   assert.equal(run('../level').status, 2);
 });

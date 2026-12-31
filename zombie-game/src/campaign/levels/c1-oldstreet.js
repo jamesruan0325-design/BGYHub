@@ -473,6 +473,16 @@ export const LEVEL = {
     { id: 'gate', kind: 'gate', at: [5.5, -230.5], door: 'gate', seconds: 60, speaker: { at: [9, -229], height: 5.5 }, posts: { left: [-6, -230.8], right: [7.5, -230.8] } },
   ],
 
+  // Where a Mole may dig: the first comes from the market on, and none under the bridge, which is stone, or in a
+  // room, which has a floor. Elsewhere it digs where somebody could walk, so round houses, walls, stalls and
+  // cars and never under them.
+  dig: { from: 'market', never: ['bridge', 'shelterA', 'shelterB'] },
+
+  // Where the finished screen looks from: the forecourt, at the waiting hall's front, the shutter down under its sign.
+  endView: {
+    done: { eye: [-7.5, 3.4, -251.5], look: [1.5, 3.1, -270], sway: 1.2, period: 26, fov: 62 },
+  },
+
   // The Gong-Beater's rounds in Old Street: one of them is drawn for a run. The street is 10 m wide
   // between two rows of houses; two alleys lead through both rows to the lanes behind them, and the
   // east lane runs on into the market's forecourt.
@@ -649,8 +659,15 @@ const YARD = {
   events: [
     // `posts`: where whoever does not drive stands while it will not start: the tail side toward the
     // west pocket, the nose side toward the east one, both within a few steps of the door.
-    { id: 'bus', kind: 'bus', at: [4.4, -310.5], posts: { left: [1, -307.8], right: [7.8, -307.8] } },
+    // `seat`: on the front seat behind the door, looking back at the hall. `eye`: from the hall's side of the yard.
+    {
+      id: 'bus', kind: 'bus', at: [4.4, -310.5], posts: { left: [1, -307.8], right: [7.8, -307.8] },
+      seat: { x: 4.4, y: 0.42, z: -311.35, yaw: 180 }, eye: [6.5, 2.3, -302],
+    },
   ],
+  // For a run that ends with the bus: from the ring road after it as it drives away. It goes to the right of the
+  // middle, where the screen's card leaves room on a phone too. (On a page taller than wide the room is over the card.)
+  endView: { eye: [-1.8, 2.3, -347], look: [-5.4, 0.1, -362], tall: [1.4, -0.6, -362], sway: 0.5, period: 26, fov: 58 },
   // Where the companion on the left stands while the gate opens, on the way that goes on to the bus: before
   // the opening's middle, 4.3 m from the control box, not at the wall's west end as in LEVEL. The west end is
   // 10 m from everybody else and the nearest place to the gap of the west side yard: whoever stood there was
@@ -690,5 +707,7 @@ export const LEVEL_YARD = {
   },
   checkpoints: [...LEVEL.checkpoints, ...YARD.checkpoints],
   events: [...LEVEL.events.map((e) => (YARD.posts[e.id] ? { ...e, posts: { ...e.posts, ...YARD.posts[e.id] } } : e)), ...YARD.events],
+  dig: { ...LEVEL.dig, never: [...LEVEL.dig.never, 'yard'] },
+  endView: { ...LEVEL.endView, bus: YARD.endView },
   lint: { ...LEVEL.lint, sight: [...LEVEL.lint.sight, ...YARD.sight] },
 };

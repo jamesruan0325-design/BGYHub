@@ -26,6 +26,10 @@
 //   start   where the control box stands, the gate untouched  "Start the gate"
 //   go      anywhere else on the road                         "To Town arch · 66 m"
 //
+// A chapter that plays before a sheet (src/campaign/film.js) has rows of its own beside these: what the
+// film wants done next, 'c2.' and the word film.goal() answers with (FILM_GOALS). While it wants something
+// that is the goal, but for the chain inside the chapter's last room, which is `close` as everywhere.
+//
 // The place a line names is the next named place of the level's route that lies ahead (a point
 // of level.route with a name that is not optional: an optional point is a place to visit, not a
 // place the way leads through). A place counts as reached `arrive` metres before it, so that no
@@ -86,6 +90,11 @@ export const GOALS = {
   door: 'campaign.goal.door',         // the engine runs, the door is about to open
   board: 'campaign.goal.board',
 };
+
+/** What a chapter's film wants of the player (src/campaign/film.js, goal()), and the key of each line. */
+export const FILM_GOALS = Object.fromEntries(
+  ['start', 'can', 'gen', 'tin', 'table', 'change', 'leader', 'door', 'break', 'over', 'in'].map((id) => [`c2.${id}`, `campaign.goal.c2.${id}`]),
+);
 
 /**
  * The same for the end of a chapter with the yard, from what the bus says of itself (its snapshot).
@@ -167,7 +176,7 @@ export function yawAlong(dx, dz) {
 /**
  * @param {object} ctx   the shared context (events, player)
  * @param {object} host  the frame of the run; the parts 'doors', 'gate', 'survivor' and 'items' are asked
- * @returns the part {name: 'guide', build, enter, leave, step, snapshot}
+ * @returns the part {name: 'guide', build, enter, leave, drop, step, snapshot}
  */
 export function createGuide(ctx, host) {
   const H = CONFIG.campaign.hud;
@@ -176,11 +185,13 @@ export function createGuide(ctx, host) {
   const player = ctx.player;
   const byChapter = new Map();        // chapter -> what build() worked out for it
   let now = null;                     // that, for the chapter being played
+  let film = null;                    // what its film wants in this step, or null
   let placeIndex = -1;                // the named place ahead, an index into now.places
   let goal = 'none';                  // what step() decided last
   let told = false;                   // 'campaign:goal' has been said in this run, and with what:
   let toldGoal = 'none';
   let toldPlace = null;
+  let inside = false;                 // the survivor is in the chapter's last room (now.out)
   const facts = {
     opened: false, gear: false, lastUp: false, closed: false, atGate: false, inEnd: false,
     gate: 'none', hold: false, passable: false, beyond: false, dead: false, onward: null,
@@ -201,6 +212,8 @@ export function createGuide(ctx, host) {
     // Where the way goes on beyond the room of that shutter: the room's other one, and the bus.
     const north = last && last.zone !== end.zone ? chains.find((c) => c.role === 'open' && c.zone === last.zone) || null : null;
     const bus = level.events.find((e) => e.kind === 'bus') || null;
+    // The shutter of the chapter's last room, where that is not the first that comes down behind the squad.
+    const out = last ? chains.find((c) => c.role === 'close' && c !== last && c.zone === end.zone) || null : null;
     const event = level.events.find((e) => e.kind === 'gate' && e.door && level.doors[e.door]) || null;
     const places = required.filter((p) => p.zh && p.en).map((p) => ({ id: p.id, zh: p.zh, en: p.en, metres: p.metres, zone: p.zone }));
     // The place of the goal 'end': the room with the last shutter, the last named place in it.
@@ -217,6 +230,7 @@ export function createGuide(ctx, host) {
       first: first ? { door: level.doors[first.id], thing: thingAt(first.stand, first.id, first.x, H.markChain, first.z) } : null,
       last: last ? { door: level.doors[last.id], thing: thingAt(last.stand, last.id, last.x, H.markChain, last.z) } : null,
       north: north ? { door: level.doors[north.id], thing: thingAt(north.stand, north.id, north.x, H.markChain, north.z) } : null,
+      out: out ? { door: level.doors[out.id], zone: out.zone, thing: thingAt(out.stand, out.id, out.x, H.markChain, out.z) } : null,
       bus: bus ? thingAt(bus, bus.id, bus.x, H.markBox, bus.z) : null,
       box: event ? thingAt(event, event.id, event.x, H.markBox, event.z) : null,
     });
@@ -274,6 +288,13 @@ export function createGuide(ctx, host) {
 
   function decide() {
     goal = goalOf(read());
+    // A room on the way with no bus behind it: the way goes on.
+    if (goal === 'bus' && !now.bus) goal = 'go';
+    const part = host.part('film');
+    film = part && goal !== 'none' ? part.goal() : null;
+    inside = goal !== 'none' && !!now.out && host.run.zone === now.out.zone;
+    if (inside) goal = now.out.door.step > 0 ? 'close' : 'none';
+    else if (film) goal = `c2.${film.id}`;
     if (goal === 'bus') {
       const bus = busNow();
       const who = driverOf(bus);
@@ -294,6 +315,8 @@ export function createGuide(ctx, host) {
 
   function leave() {
     now = null;
+    film = null;
+    inside = false;
     goal = 'none';
     placeIndex = -1;
     told = false;
@@ -301,7 +324,7 @@ export function createGuide(ctx, host) {
 
   function keyOf(id) {
     if (id === 'none') return null;
-    return id === 'end' ? GOALS.end + now.chapter.id : GOALS[id];
+    return id === 'end' ? GOALS.end + now.chapter.id : GOALS[id] || FILM_GOALS[id];
   }
 
   function step() {
@@ -321,7 +344,8 @@ export function createGuide(ctx, host) {
   function thingOf(id) {
     if (id === 'gear') return gearThing;
     if (id === 'raise') return now.first ? now.first.thing : null;
-    if (id === 'close') return now.last ? now.last.thing : null;
+    if (id === 'close') return inside ? now.out.thing : now.last ? now.last.thing : null;
+    if (FILM_GOALS[id]) return film ? film.thing : null;
     if (id === 'north') return now.north ? now.north.thing : null;
     if (id === 'bus' || id === 'back' || id === 'board') return now.bus;
     if (id === 'driver') {
@@ -353,6 +377,7 @@ export function createGuide(ctx, host) {
     else if (id === 'wheel' || id === 'driver') args = { who: bus.driver || bus.needs };
     else if (id === 'hold') args = { step: clock.step, steps: G.steps, seconds };
     else if (id === 'pass') args = { seconds };
+    else if (FILM_GOALS[id] && film) args = { n: Math.max(1, Math.round(film.n)) };
     else args = {};
 
     const px = player.pos.x;
@@ -362,7 +387,8 @@ export function createGuide(ctx, host) {
     if (id !== 'none' && id !== 'hold' && id !== 'engine' && id !== 'wheel' && id !== 'door') {
       const dx = thing ? thing.x - px : 0;
       const dz = thing ? thing.z - pz : 0;
-      if (thing && dx * dx + dz * dz <= H.straight * H.straight) {
+      // (What the film wants is gone straight to over open ground; the way to the storehouse is not.)
+      if (thing && (FILM_GOALS[id] ? film.direct : dx * dx + dz * dz <= H.straight * H.straight)) {
         if (dx !== 0 || dz !== 0) bearing = yawAlong(dx, dz);
       } else {
         bearing = way;
@@ -376,5 +402,5 @@ export function createGuide(ctx, host) {
     };
   }
 
-  return { name: 'guide', build, enter, leave, step, snapshot };
+  return { name: 'guide', build, enter, leave, drop: (chapter) => byChapter.delete(chapter), step, snapshot };
 }

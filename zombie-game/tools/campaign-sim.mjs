@@ -4,7 +4,7 @@
 //   node tools/campaign-sim.mjs --seed 1 [--page desktop|touch] [--preset low|medium|high]
 //        [--bot shooter|idle|thumbs|none] [--max 900] [--render 6] [--ratio 1.5] [--cpu 1] [--chapter c1]
 //        [--set campaign.director.tide.runners=0.5,...] [--retries 3]
-//        [--god] [--pixels] [--from run.json] [--root <built page>] [--out run.json]
+//        [--god] [--pixels] [--from run.json] [--after c2[:30]] [--root <built page>] [--out run.json]
 //
 //   --page     desktop: the mouse page at 1280 x 720; touch: the phone page at 844 x 390
 //   --bot      shooter: walks, fights, deals with Standers; idle: walks and never fires (`walk`
@@ -14,8 +14,10 @@
 //   --max      game seconds after which a run that has not ended is stopped
 //   --render   draw every Nth frame and count its draw calls and triangles; 0 draws nothing,
 //              which is several times faster
+//   --chapter  which chapter is played, from its beginning
 //   --set      an experiment: numbers of CONFIG changed for this run only (the JSON says which);
-//              a run with --set measures that experiment and not the game as it is
+//              a run with --set measures that experiment and not the game as it is. A name that begins
+//              with `level.` is a number of the chapter's own level: level.director.tide.squad.pulse=6
 //   --retries  a player who retries: after a failure the run is started again from the stored
 //              checkpoint, up to this many times. The phone player does it itself: two seconds
 //              on the failed screen, then its thumb on the screen's first button, a touch like
@@ -33,6 +35,12 @@
 //              in view, the wave game's events, the touches) are those of all tries together
 //   --from     a run file of this tool: the run starts in the waiting hall, from what that run had
 //              stored there (its `hall`): the end at the bus without the way to it
+//   --after    another chapter is played on the same page first, by the same bot, for so many seconds
+//              (30 unless it says), and left; then what is stored is taken away and the run begins. With
+//              the run's own chapter here that one is built anew for it. So `--after c1:40` and `--after c2:40`
+//              must be, event for event, the same run of chapter 1: a part that keeps something of the
+//              chapter before shows here. (Neither is the run of the seed on a new page: the page's clock is
+//              further on, and the first-run hint, under which the coach holds its first line, has been up.)
 //   --ratio    device pixel ratio of the page, which the preset is then allowed to use in full
 //   --cpu      slow the page's processor this many times (the browser's own throttle)
 //   --god      the player takes no damage (to watch crowds on a whole chapter)
@@ -372,15 +380,45 @@ export async function openCampaignPage({ root, seed = 1, page = 'desktop', prese
   } catch (err) { await g.close().catch(() => {}); throw err; }
 }
 
+/** Runs in the page: another chapter, as the title's button would start it, with the bot at the controls (--after). */
+const BEFORE = ([chapter, bot, god]) => {
+  const G = window.__game;
+  G.ctx.events.emit('ui:start', { game: 'campaign', chapter });
+  if (bot !== 'none') G.campaign.botKind = bot === 'walk' ? 'idle' : bot;
+  G.debug.bot = bot !== 'none';
+  G.debug.god = !!god;
+};
+
+/** Runs in the page: that chapter is left by its pause screen's way, with nothing of it stored, and the chapter the run is of is not there. */
+const BETWEEN = (next) => {
+  const G = window.__game;
+  const was = { chapter: G.campaign.snapshot().chapter, metres: +G.campaign.snapshot().metres.toFixed(1), state: G.campaign.snapshot().state };
+  G.debug.bot = false; G.debug.god = false;
+  G.ctx.events.emit('ui:quit', {});
+  localStorage.removeItem('zombie-night:campaign');
+  if (was.chapter === next) G.campaign.drop(next);
+  return was;
+};
+
+/** `c2` or `c2:45` as --after takes it: the chapter that is played first, and for how many seconds. */
+export function parseAfter(text) {
+  if (!text) return null;
+  const [, chapter, seconds] = /^([a-z]\w*)(?::(\d+))?$/.exec(text) || [];
+  if (!chapter) throw new Error(`--after ${text}: a chapter, or a chapter and its seconds, as c2:45`);
+  return { chapter, seconds: Number(seconds || 30) };
+}
+
 /** Runs in the page: start the chapter as the title's button does, and hang the counters on it. */
 const START = ([seed, chapter, bot, render, god, sets, retries, pixels, from]) => {
   const G = window.__game; const ctx = G.ctx; const C = G.campaign;
   C.clock = window.__realNow;
-  // --set: numbers of the configuration changed for this page only, before the run starts.
+  // --set: numbers of the configuration changed for this page only, before the run starts; or, behind
+  // `level.`, of the chapter's level as it is written, which is built from there when the run is entered.
   for (const [key, value] of sets) {
-    const names = key.split('.');
+    let names = key.split('.');
     let at = ctx.config;
-    for (const name of names.slice(0, -1)) { at = at[name]; if (!at || typeof at !== 'object') throw new Error(`--set: the configuration has no ${key}`); }
+    if (names[0] === 'level') { at = C.source(chapter); names = names.slice(1); }
+    for (const name of names.slice(0, -1)) { at = at[name]; if (!at || typeof at !== 'object') throw new Error(`--set: ${names.length < key.split('.').length ? `the level of ${chapter}` : 'the configuration'} has no ${key}`); }
     const last = names[names.length - 1];
     // A switch of the configuration (true or false, as campaign.squad.armed) is set by 1 or 0.
     if (typeof at[last] === 'boolean') { at[last] = value !== 0; continue; }
@@ -891,7 +929,7 @@ const START = ([seed, chapter, bot, render, god, sets, retries, pixels, from]) =
   hear('campaign:spawn', (e) => {
     if (!threes()) return;
     const road = C.part('road'); const away = road.spawns.nearest(e.x, e.z, road.survivors);
-    const { band, entryClear } = ctx.config.campaign.director.spawn;
+    const { band, entryClear } = (road.table || ctx.config.campaign.director).spawn;
     if (!(away < (e.via === 'cell' ? band[0] : entryClear))) return;
     const level = C.chapter.level; const zone = zoneAt(e.x, e.z);
     const out = level.lamps.filter((l, i) => l.zone === zone && !l.dead && !C.chapter.world.lampHeads[i].lit).length;
@@ -1137,8 +1175,9 @@ const START = ([seed, chapter, bot, render, god, sets, retries, pixels, from]) =
   };
   const lights = {};
   ctx.scene.traverse((o) => { if (o.isLight) lights[o.type] = (lights[o.type] || 0) + 1; });
-  // The director's two rules as this page runs them (a page from before them has neither).
-  const D = ctx.config.campaign.director;
+  // The director's two rules as this run has them (a page from before them has neither): a chapter may have
+  // numbers of its own for the director, and the road says which hold (a page from before that has one table).
+  const D = (C.part('road') && C.part('road').table) || ctx.config.campaign.director;
   const rules = {
     pass: typeof D.dread.pass === 'number' ? D.dread.pass : null,
     firstAfter: D.tide.firstAfter ? { metres: D.tide.firstAfter.metres, clock: D.tide.firstAfter.clock } : null,
@@ -1408,12 +1447,19 @@ function fateLine(fates) {
 }
 
 /** One run. @returns the JSON described at the top of this file. */
-export async function runChapter({ root, seed = 1, page = 'desktop', preset = 'low', bot = 'shooter', max = 900, render = 6, ratio = 1.5, cpu = 1, chapter = 'c1', god = false, set = [], retries = 0, pixels = false, from = null } = {}) {
+export async function runChapter({ root, seed = 1, page = 'desktop', preset = 'low', bot = 'shooter', max = 900, render = 6, ratio = 1.5, cpu = 1, chapter = 'c1', god = false, set = [], retries = 0, pixels = false, from = null, after = null } = {}) {
   if (!['shooter', 'idle', 'walk', 'thumbs', 'none'].includes(bot)) throw new Error(`unknown bot "${bot}": shooter, idle, thumbs or none`);
   if (bot === 'thumbs' && page !== 'touch') throw new Error(THUMBS_NEED_TOUCH);
   const sim = await openCampaignPage({ root, seed, page, preset, ratio, cpu });
   try {
     const wall0 = Date.now();
+    let before = null;
+    if (after) {
+      await sim.page.evaluate(BEFORE, [after.chapter, bot, god]);
+      await sim.pump(after.seconds * HZ);
+      before = { ...after, ...(await sim.page.evaluate(BETWEEN, chapter)) };
+      await sim.pump(HZ);
+    }
     await sim.page.evaluate(`window.__collectBus = ${collectBus.toString()}`);
     const start = await sim.page.evaluate(START, [seed, chapter, bot, render, god, set, retries, !!pixels && render > 0, from]);
     let lines = [];
@@ -1465,7 +1511,7 @@ export async function runChapter({ root, seed = 1, page = 'desktop', preset = 'l
     parts.bus = busOf(parts.bus);
     if (parts.specials) { parts.inView += parts.specials.inView; parts.edgeInView += parts.specials.made.filter((m) => m.edgeInView).length; }
     const res = {
-      seed, page, preset, bot, chapter, ratio, cpu, render, god, set, pixels: !!pixels && render > 0,
+      seed, page, preset, bot, chapter, ratio, cpu, render, god, set, pixels: !!pixels && render > 0, ...(before ? { before } : null),
       retries, tries: attempts.length + 1, attempts,
       clock: parts.end.clock,
       start, ...parts,
@@ -1641,6 +1687,7 @@ if (invoked) {
     bot: arg('bot', 'shooter'), max: Number(arg('max', 900)), render: Number(arg('render', 6)), ratio: Number(arg('ratio', 1.5)),
     cpu: Number(arg('cpu', 1)), chapter: arg('chapter', 'c1'), god: process.argv.includes('--god'), set: parseSet(arg('set', '')),
     retries: Math.max(0, Math.floor(Number(arg('retries', 0)) || 0)), pixels: process.argv.includes('--pixels'),
+    after: parseAfter(arg('after', '')),
   };
   const out = arg('out', '');
   const from = arg('from', '');

@@ -64,10 +64,10 @@ export function createSquadBlip(ctx, host) {
     return true;
   }
 
-  ctx.events.on('campaign:squad:say', (e) => {
-    if (!e || !host.playing) return;
-    try { if (sound(e.who)) played += 1; } catch { /* a context that refuses a node: the line is read without its blip */ }
-  });
+  const say = (who) => { try { if (sound(who)) played += 1; } catch { /* a context that refuses a node: the line is read without its blip */ } };
+  ctx.events.on('campaign:squad:say', (e) => { if (e && host.playing) say(e.who); });
+  // In the scene a chapter ends with the run is over, and whoever of the companions speaks there has their two notes.
+  ctx.events.on('campaign:scene', (e) => { if (e && e.key) say(e.who); });
 
   return { name: 'squadblip', snapshot: () => ({ played }) };
 }

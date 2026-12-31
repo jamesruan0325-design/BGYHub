@@ -30,7 +30,7 @@
 // the spawn picks, so a run with a seeded stream repeats. The director's own draw (which gun,
 // which Standers, which items) is `draws`, plain data a checkpoint can store and hand back.
 import { CONFIG } from '../config.js';
-import { createPacing, gaugeThreat } from './pacing.js';
+import { createPacing, directorOf, gaugeThreat } from './pacing.js';
 import {
   createSpawns, createStanders, createCull, createEyeSight, stepStanders, wakeStander, wakeByShot, wakeByAlarm,
   standerFacing, turnStander,
@@ -42,23 +42,32 @@ import { isApart } from '../minds.js';
 // once. The objects are shared by every call; the horde only reads them.
 const STANDS = { rise: false };
 const STANDS_ASLEEP = { rise: false, dormant: true };
+const EARSHOT = 10;      // m: who is as near as that to a survivor is not taken away, seen or not
+const CALLED_OFF = ['tide', 'stuck'].map((why) => ({ kind: 'drop', why }));      // calm(): who of the queue does not come any more
+const STANDS_WATCHING = { rise: false, dormant: true, quiet: true };      // before a sheet: it has stood there all along
 
 /**
  * @param {object} ctx   the shared context (events, player, zombies, rng, isTouch)
  * @param {object} host  the frame of the run (src/campaign/index.js): run, chapter, playing
- * @returns the part {name: 'road', build, enter, leave, step, snapshot} and, for the parts and
+ * @returns the part {name: 'road', build, enter, leave, drop, step, snapshot} and, for the parts and
  *   tools that work with it:
  *     director   the director itself (src/campaign/pacing.js): state, strain, tides, draws
+ *     table      the director's numbers of this run: CONFIG.campaign.director, with the level's own
+ *                laid over it where it has some (directorOf() in src/campaign/pacing.js)
  *     draws      the run's draws, plain data for a checkpoint (null before the first run)
  *     spawns     the places of the chapter being played (src/campaign/spawns.js): seen(), pending
  *     sight      (ax, az, bx, bz) -> whether a body at one place is seen from the other
  *     survivors  the survivors as the director reads them, the player first: {x, z, alive, down, held, health, ...}
  *     sleepers   the Standers that stand asleep now: [{index, type, x, z, dirX, dirZ, zombie}]
  *     alarm      (x, z, radius) -> how many Standers woke: an alarm rings there
+ *     tide, calm, wake   for the film of a chapter that has one (src/campaign/film.js): a tide of its own
+ *                size is ordered, or called off; one that stands is woken, and no neighbour with it
+ *     makeRoom   and those that nobody sees and nobody is near to are taken out until so many are left
  */
 export function createRoad(ctx, host) {
   const cfg = CONFIG.campaign;
-  const D = cfg.director;
+  let D = cfg.director;               // the director's numbers of this run: the chapter's own are laid over the table
+  let told = cfg;                     // the campaign's numbers with that table in them, for whoever takes them whole
   const R = cfg.road;
   const events = ctx.events;
   const zombies = ctx.zombies;
@@ -68,8 +77,9 @@ export function createRoad(ctx, host) {
   const rng = () => ctx.rng();
 
   const pacing = createPacing(cfg, rng);
-  const cull = createCull(D.behind);
-  const byChapter = new Map();        // chapter id -> {spawns, eye, zones}
+  let cull = createCull(D.behind);
+  let still = cull;                   // the same for those that stand; before a sheet they have numbers of their own (CONFIG.campaign.film.behind)
+  const byChapter = new Map();        // chapter id -> {table, spawns, eye, zones}
   let chapter = null;                 // the chapter of the run this part is working for
   let spawns = null;
   let eye = null;                     // sight at the height of the eye, for a Stander's view
@@ -88,6 +98,8 @@ export function createRoad(ctx, host) {
   let shutter = false;                // a shutter has opened since the last step
   let sealed = false;                 // the squad stands in a room on the way, its shutter down behind them (level.checkpoints, `shut`)
   let alarmed = false;                // an alarm has rung since the last step (alarm() below)
+  let ordered = null;                 // a tide of its own size has been ordered since then (tide() below)...
+  let calmed = false;                 // ...or called off (calm())
   let standerTimer = 0;
   let cullTimer = 0;
   let patched = null;                 // the path grid whose pickSpawn has been replaced
@@ -100,6 +112,10 @@ export function createRoad(ctx, host) {
     states: { rest: 0, quiet: 0, dread: 0, tide: 0, lull: 0, hold: 0 },
   };
   const awakeNow = { awake: 0, alive: 0 };
+
+  // A chapter that plays before a sheet (src/campaign/film.js): there the Standers watch it, and what wakes
+  // one, or turns it, is the film's to say, not the lamp's, the player's nearness or a neighbour's.
+  const film = () => { const part = host.part('film'); return part && part.on ? part : null; };
 
   const pathMetres = (i, z) => chapter.fields.bySurvivor[i].distanceTo(z.x, z.z);
 
@@ -135,12 +151,15 @@ export function createRoad(ctx, host) {
     // first measured run), or a free line over the path grid, which sees over what is low.
     const body = createBodySight(c.level, R.body);
     const wide = (ax, az, bx, bz) => c.fields.bySurvivor[0].hasLineOfSight(ax, az, bx, bz) || body(ax, az, bx, bz);
-    byChapter.set(c.id, { spawns: createSpawns(c.level, c.fields, D, rng, { sight: wide, dark, darkEntry }), eye: sight, wide, zones: zoneMap });
+    const table = directorOf(c.level, cfg.director);
+    byChapter.set(c.id, { table, spawns: createSpawns(c.level, c.fields, table, rng, { sight: wide, dark, darkEntry }), eye: sight, wide, zones: zoneMap });
   }
 
   function enter(c) {
     chapter = c;
     const own = byChapter.get(c.id);
+    D = own.table;
+    told = D === cfg.director ? cfg : { ...cfg, director: D };
     spawns = own.spawns;
     eye = own.eye;
     wide = own.wide;
@@ -159,7 +178,7 @@ export function createRoad(ctx, host) {
     // The director's sizes and the first table's gun are those of a survivor alone while one
     // walks alone, and while the companions are stand-ins that do not fight (host.solo).
     const solo = host.solo !== undefined ? !!host.solo : host.squad.length <= 1;
-    const reset = { level: c.level, solo, touch: !!ctx.isTouch, metres: host.run.metres, shelter: true };
+    const reset = { level: c.level, director: D, solo, touch: !!ctx.isTouch, metres: host.run.metres, shelter: true };
     if (resume) {
       const settled = resume.taken.slice();
       c.level.spots.item.forEach((spot, k) => {
@@ -173,11 +192,14 @@ export function createRoad(ctx, host) {
     const draws = pacing.reset(reset);
     spawns.clear();
     standers = createStanders(c.level, draws.standers, D.standers, resume ? { from: host.run.metres, lit: burns } : { lit: burns });
-    cull.clear();
+    cull = createCull(D.behind);
+    still = c.level.film ? createCull(cfg.film.behind) : cull;
     sleepers.length = 0;
     marks.clear();
     shutter = false;
     alarmed = false;
+    ordered = null;
+    calmed = false;
     standerTimer = 0;
     cullTimer = R.cullBeat;
     patched = null;
@@ -196,7 +218,19 @@ export function createRoad(ctx, host) {
     sleepers.length = 0;
     marks.clear();
     cull.clear();
+    still.clear();
     patched = null;
+  }
+
+  /** The chapter goes for good: its places, its sight tests and its zones are not kept. */
+  function drop(c) {
+    byChapter.delete(c.id);
+    spawns = null;
+    eye = null;
+    wide = null;
+    zones = null;
+    standers = null;
+    pacing.forget();
   }
 
   /** The survivors as the director and the spawn picks read them: plain records, the human first. */
@@ -261,6 +295,8 @@ export function createRoad(ctx, host) {
     if (!z) { stats.refused += 1; return; }
     stats.spawned += 1;
     stats.types[type] = (stats.types[type] || 0) + 1;
+    const plays = film();
+    if (plays) plays.came(z, s.why);
     events.emit('campaign:spawn', { type, x: s.x, z: s.z, side: s.side, why: s.why, via: s.via });
   }
 
@@ -288,14 +324,16 @@ export function createRoad(ctx, host) {
   function placeStanders() {
     const room = cfg.aliveCap - zombies.count - spawns.pending;
     const plan = standers.plan(host.run.metres, unseen, sleepers.length, room);
+    const plays = film();
     stats.skipped += plan.skip.length;
     for (const s of plan.create) {
-      const z = zombies.spawn(s.type, s.x, s.z, undefined, STANDS_ASLEEP);
+      const z = zombies.spawn(s.type, s.x, s.z, undefined, plays ? STANDS_WATCHING : STANDS_ASLEEP);
       if (!z) continue;
       // It looks at its lamp, not at whoever comes: the horde faces a new body toward the player.
       z.yaw = s.yaw;
       z.fx = s.dirX;
       z.fz = s.dirZ;
+      if (plays) plays.seat(z);
       sleepers.push({ index: s.index, type: s.type, x: s.x, z: s.z, dirX: s.dirX, dirZ: s.dirZ, awake: false, zombie: z });
       stats.standing += 1;
       stats.types[s.type] += 1;
@@ -343,12 +381,39 @@ export function createRoad(ctx, host) {
     }
   }
 
+  /**
+   * A tide of its own size is ordered (src/campaign/film.js): {n, runners, most, warn}, as inputs.tide of
+   * src/campaign/pacing.js. The director hears of it in its next step.
+   */
+  function tide(order) { if (chapter && host.playing) ordered = order; }
+  /**
+   * It is called off: whoever still waits for a place does not come. (The director lets go of a tide that is
+   * nearly spent before the film is light again, and its last one or two wait on in the queue.)
+   */
+  function calm() { if (chapter && host.playing) calmed = true; }
+
+  /** The film sets one free, or somebody has woken it (`why`): no neighbour of it hears of that. */
+  function wake(zombie, why) {
+    const record = sleeperOf(zombie);
+    if (record) { record.woke = why; rouse(record); return; }
+    if (!zombies.wake(zombie)) return;
+    stats.woke[why] = (stats.woke[why] || 0) + 1;
+    events.emit('campaign:wake', { why, index: null, type: zombie.type, x: zombie.pos.x, z: zombie.pos.z });
+  }
+
   const sleeperOf = (zombie) => sleepers.find((record) => record.zombie === zombie) || null;
 
   // A blow wakes a Stander by itself (src/zombies.js); here its neighbours hear of it.
   events.on('zombie:wake', ({ zombie, hurt }) => {
     if (!chapter || !hurt) return;
     const record = sleeperOf(zombie);
+    const plays = film();
+    if (plays) {
+      if (record) sleepers.splice(sleepers.indexOf(record), 1);
+      stats.woke.hurt += 1;
+      plays.hurt(zombie);
+      return;
+    }
     if (record && wakeStander(D.standers.wake, sleepers, record, 'hurt')) rouse(record);
   });
   // One that is killed in its sleep falls without a sound: its neighbours sleep on (design 3.4
@@ -359,15 +424,16 @@ export function createRoad(ctx, host) {
     if (i >= 0) sleepers.splice(i, 1);
     marks.delete(zombie);
     cull.forget(zombie);
+    still.forget(zombie);
   });
   // A shot is heard from where the gun is: the player's, and a companion's as well (a shot or a
   // burst of theirs is told with the place of its gun).
   events.on('weapon:fire', ({ muzzle }) => {
-    if (!chapter || !host.playing || sleepers.length === 0 || !muzzle) return;
+    if (!chapter || !host.playing || sleepers.length === 0 || !muzzle || film()) return;
     for (const record of wakeByShot(D.standers.wake, sleepers, muzzle.x, muzzle.z)) rouse(record);
   });
   events.on('campaign:squad:fire', (e) => {
-    if (!chapter || !host.playing || sleepers.length === 0 || !e) return;
+    if (!chapter || !host.playing || sleepers.length === 0 || !e || film()) return;
     for (const record of wakeByShot(D.standers.wake, sleepers, e.x, e.z)) rouse(record);
   });
   // The horde hands its records out again: a body that is new has no history here.
@@ -375,6 +441,7 @@ export function createRoad(ctx, host) {
     if (!chapter) return;
     marks.delete(zombie);
     cull.forget(zombie);
+    still.forget(zombie);
   });
   // The director rests until a shutter goes up (design 3.3). The doors say when: 'campaign:door'
   // (src/campaign/doors.js, when the chain of the first shutter has been worked). In a room on
@@ -401,6 +468,7 @@ export function createRoad(ctx, host) {
     if (i >= 0) sleepers.splice(i, 1);
     marks.delete(z);
     cull.forget(z);
+    still.forget(z);
     stats.removed[why] += 1;
     events.emit('campaign:cull', { why, type, x, z: zz, asleep });
   }
@@ -460,7 +528,7 @@ export function createRoad(ctx, host) {
       // A Stander stands where no path field reaches yet; only a hunter can have lost its way.
       const lost = !z.dormant && !seen && noWayToAnybody(fields, x, zz);
       const stuck = stuckFor(z, dt);
-      if (cull.judge(z, dt, { behind: at === null ? 0 : rear - at, seen, lost })) {
+      if ((z.dormant ? still : cull).judge(z, dt, { behind: at === null ? 0 : rear - at, seen, lost })) {
         takeOut(z, lost ? 'lost' : 'behind');
       } else if (stuck >= R.stuck.after && !seen) {
         // It has stood against something for that long and nobody watches: it is taken out, and
@@ -471,6 +539,19 @@ export function createRoad(ctx, host) {
         spawns.take([{ kind: 'spawn', type, side, why: 'stuck' }]);
       }
     }
+  }
+
+  /**
+   * Makes room for an audience (src/campaign/film.js): of those that no survivor can see, and that are not
+   * within EARSHOT of one, the farthest back goes first, until no more than `most` are alive. Whoever
+   * `spare` says yes to is left alone: the audience itself.
+   */
+  function makeRoom(most, spare) {
+    if (!chapter || zombies.count <= most) return;
+    const at = (z) => { const m = chapter.fields.metresAt(z.pos.x, z.pos.z); return m === null ? -1 : m; };
+    const by = (z) => survivors.some((s) => s.alive !== false && Math.hypot(s.x - z.pos.x, s.z - z.pos.z) < EARSHOT);
+    const unseen = zombies.list.filter((z) => z.alive && !z.mind && !spare(z) && !by(z) && !spawns.seen(z.pos.x, z.pos.z, survivors)).sort((a, b) => at(a) - at(b));
+    for (const z of unseen) { if (zombies.count <= most) return; takeOut(z, 'behind'); }
   }
 
   // ---- the step --------------------------------------------------------------------------------------
@@ -484,7 +565,7 @@ export function createRoad(ctx, host) {
     refuseReEmerge();
     mirror();
     count();
-    const close = gaugeThreat(cfg, survivors, views, pathMetres);
+    const close = gaugeThreat(told, survivors, views, pathMetres);
     const items = host.part('items');
     const survivor = host.part('survivor');
     const orders = pacing.update(dt, {
@@ -505,9 +586,14 @@ export function createRoad(ctx, host) {
       sealed,
       hold: (gate && gate.hold) || (bus && bus.hold) || null,
       alarm: alarmed,
+      tide: ordered,
+      calm: calmed,
     });
+    if (calmed) spawns.take(CALLED_OFF);
     shutter = false;
     alarmed = false;
+    ordered = null;
+    calmed = false;
     stats.states[pacing.resting ? 'rest' : pacing.state] += dt;
     spawns.take(orders);
     obey(orders);
@@ -524,7 +610,7 @@ export function createRoad(ctx, host) {
     if (sleepers.length > 0) {
       turnSleepers(dt);
       human[0] = survivors[0];
-      for (const record of stepStanders(D.standers.wake, dt, sleepers, human, eye)) rouse(record);
+      if (!film()) for (const record of stepStanders(D.standers.wake, dt, sleepers, human, eye)) rouse(record);
     }
 
     cullTimer -= dt;
@@ -558,8 +644,9 @@ export function createRoad(ctx, host) {
 
   return {
     name: 'road',
-    build, enter, leave, step, snapshot, alarm,
+    build, enter, leave, drop, step, snapshot, alarm, tide, calm, wake, makeRoom,
     director: pacing,
+    get table() { return D; },
     sleepers,
     survivors,
     get spawns() { return spawns; },

@@ -440,6 +440,14 @@ export const CONFIG = {
     // Where two targets pull against each other they do so in one place, the gate's hold: what
     // stops the idle player there also stops the newcomer, half as much at best. So the idle
     // player is not a target any more, only told.
+    // What a chapter is begun with where that is not the pistol alone, by the chapter's id
+    // (kitFor() in src/campaign/checkpoint.js). guns: with full magazines and the reserve they are
+    // found with. hand: the gun that is in the hand. grenades, boxes: how many the player has. The
+    // last finished run of the chapter before can only add to it: a gun that is not in the list, more
+    // grenades, more boxes up to rules.box.carry. The companions come with what is theirs.
+    kit: {
+      c2: { guns: ['pistol', 'shotgun', 'smg'], hand: 'smg', grenades: 2, boxes: 1 },
+    },
     director: {
       strain: { perHealth: 1, near: { range: 7, perWeight: 2 }, hunt: { range: 25, each: 0.4, max: 4 }, down: 22, held: 12,
                 calmAfter: 2, calmRate: 6, slowRate: 1.5, humanShare: 0.6,
@@ -542,7 +550,8 @@ export const CONFIG = {
       // tide runners, a share of 0.8 gave 70 % ± 10 against 85 % ± 8; with 0.5 of a tide runners,
       // 0.8 gave 70 % ± 10 and 0.4 gave 80 % ± 9 against 45 % ± 11. More Standers made it harder
       // in one pair and easier in the other: no direction to follow, so nothing was moved.
-      standers: { share: 0.6, runners: 0.1, create: 80, skip: 45, max: 10,
+      // sure: the first so many of a level's places have one in every run, whatever the share (a level sets it: levels/c2-willow.js).
+      standers: { share: 0.6, runners: 0.1, sure: 0, create: 80, skip: 45, max: 10,
                   wake: { view: 10, viewAngle: 120, near: 4, shot: 12, chain: 5, chainDelay: 0.4 } },
       behind: { metres: 60, unseen: 10, lost: 2 },
       items: { luck: 0.35, needWithin: 40, boxBelow: 50, ammoBelow: 0.4 },
@@ -648,7 +657,6 @@ export const CONFIG = {
     // snuffer: the second of the clock from which the finale asks for the Lamp-Snuffer, which goes for
     //   all four lamps of the yard (specials.snuffer.lamps is the road's number): by foot from lamp to
     //   lamp they are out 25 to 35 s later, when nobody stops it.
-    // seatView: where the eyes of a player who is in stand, and which way they look first (yaw).
     // tryTime: seconds a failing try shakes the bus and dips its lamp, after which whoever drives says
     //   what became of it; slide: seconds its door takes.
     // boxes: the medicine boxes a companion starts with in the chapter that ends here, where that is
@@ -663,8 +671,8 @@ export const CONFIG = {
     //   of the scene it shows. The way: `lead` metres straight on, a quarter turn with the rear
     //   axle on a bend of `radius`, straight on to `metres`; `slow` m/s through the bend, gathered
     //   and then left behind at `pull` m/s2; lean: radians the body leans out of the bend. room:
-    //   metres round the bus in which nobody who was left lies. eye: where the yard is seen from,
-    //   [x, y, z]; look: metres along the bus the view rests on, at first and at last, and over
+    //   metres round the bus in which nobody who was left lies. (Where the yard is seen from is the
+    //   level's: the bus event's `eye`.) look: metres along the bus the view rests on, at first and at last, and over
     //   the ground; fov: degrees at first and at last; on a page narrower than `across` (width by
     //   height) the same is taken from side to side, up to `most` degrees. away, far: behind the
     //   end screen it drives on at `away` m/s and is out of sight after `far` metres.
@@ -674,14 +682,74 @@ export const CONFIG = {
       board: { min: 2, max: 6 },
       hold: { awake: [6, 10], refill: 3, breath: 8, runners: 0.1, perTry: 2, brute: 0, openRefill: 1, solo: 0.5 },
       snuffer: 30,
-      seatView: { x: 4.4, y: 0.42, z: -311.35, yaw: 180 },
       tryTime: 1.6, slide: 0.7,
       boxes: { hui: 1 },
       leave: {
         time: 6, skip: 0.5, inside: 0.75, rolls: 0.45, still: 3, stillAt: 5,
         lead: 0.3, radius: 4.8, metres: 46, slow: 3.8, pull: 2, lean: 0.03, room: 1.1,
-        eye: [6.5, 2.3, -302], look: [2.5, -4, 1.5], fov: [56, 38], across: 1.3, most: 80,
+        look: [2.5, -4, 1.5], fov: [56, 38], across: 1.3, most: 80,
         away: 4, far: 110,
+      },
+    },
+    // The film of chapter 2 (src/campaign/film-core.js, src/campaign/film.js): while it plays the dead
+    // stand and watch it, when it stops they come. Metres, seconds, shares; every number with the
+    // name of the rule it is the start of. Read when a run begins; nothing here is read in a level
+    // without a film.
+    film: {
+      touch: { near: 0.95, hold: 0.5, shows: 1.7 },            // L3: the player's body this near for this long wakes one; from `shows` on its head comes round
+      shot: { reach: 8, heads: 3, together: 0.8 },             // L4: the player's shot turns the nearest `heads` of those within `reach`; shots within `together` are one; a blast turns all within `reach`
+      tell: { road: 3, ground: 2.5 },                          // L6, D12: from the first sign to the dark
+      turn: { road: 25, ground: 60, time: 1.2, wait: 0.8 },    // L7: who is within so many metres of a survivor turns to the nearest in `time`, each after up to `wait`; nobody sets out before `time`
+      free: { per: 2, every: 0.4 },                            // L8: of those who have turned one more sets out every so often while fewer than `per` for each survivor on their feet hunt
+      held: { foot: 0.4, turn: [0.3, 1.5], mid: 1.5, aside: 0.55 },   // L9: how long a foot stays in the air, and the turn back to the sheet; nearer than `mid` to the middle of an opening of the maize it steps `aside` in that turn
+      behind: { metres: 25, unseen: 0.5, lost: 2 },            // one that stands and watches is taken out sooner than one that hunts (director.behind): after every light a crowd stands behind the squad, and the audience needs its places
+      fade: 0.6,                                               // light to dark and dark to light, never quicker
+      // R1: the darks of the road, in their order: who comes with each, the share of runners among
+      // them, and how long it lasts at the most (R5: each longer than the last). `jitter`: the metres
+      // by which it begins sooner or later than its place, drawn once a run. `gap`: light between two of
+      // them. `least`: none is shorter (R2). `solo`: the share of `n` that comes to a squad of one (R3).
+      // `power`: from this one on (counted from 0) they wait until the generator has run (R4).
+      // Where on the way they begin, and beyond which metre none does (R7), is the level's: its
+      // film.metres, with the metres of the audience, of the breaks and of the keeper below.
+      road: {
+        jitter: 8, gap: 12, least: 8, solo: 0.4, power: 3,
+        darks: [
+          { n: 8, runners: 0, most: 14 }, { n: 12, runners: 0.3, most: 18 }, { n: 14, runners: 0.5, most: 21 },
+          { n: 16, runners: 0.5, most: 23 }, { n: 18, runners: 0.6, most: 25 },
+        ],
+      },
+      // G1: the generator coughs when the player is in its yard and the film has played for `after`.
+      // G2: the can is taken within `near`. G3: the hand at the set, `time`. G4: after `help` in which
+      // nobody has touched anything a companion does it, unless the player carries the can, and after `most`
+      // it catches by itself.
+      gen: { after: 4, n: 16, runners: 0.5, near: 1.6, time: 3, help: 20, most: 60 },
+      seats: { n: 18, runners: 0.2, alive: 24 },               // A1: filled when the player passes their metre while it plays; no more stand in the chapter than `alive`
+      tail: { left: 60, near: 1.6 },                           // B3: what is left of the reel at the line; B4: the tin is taken within `near`
+      // C6: `total` for each survivor are set free in this dark. C7: the hand at the machine, `time`.
+      // C8: nobody there for `help`, or no tin after `helpTin`: a companion does it. One who does not
+      // get there is not waited for longer than `wait`. C9: 5 4 3 2 1, the sheet lit by `lit`.
+      change: { total: 2, time: 3, help: 8, helpTin: 15, wait: 12, leader: 5, lit: 0.5 },
+      late: { pair: 2, every: 2.5, n: 14, solo: 6, room: 18, runners: 0.25, deep: 6 },     // C6, D13: they enter by the yards, `n` in all (`solo`, one at a time, to a squad of one) and none while `room` are alive; in the light each goes in up to `deep` metres before it is held
+      // D11: the last reel lasts `most` or until the player is within `door` of the storehouse. D12: it
+      // breaks at the level's metres (give or take `jitter`), or `clock` after the light; each break has its
+      // tell and its dark of `dark`, in which `total` for each survivor are set free; never less than
+      // `least` of light, the tell among it. D14: whoever minds the machine leaves it once they have mended it
+      // and the player is past the metre `keeper`; after that it does not break again.
+      last: { most: 70, door: 6, jitter: 3, clock: 18, least: 7, dark: 6, total: 1 },
+      // E16: silence. E17: `per` for each survivor hunt at once, one more every `every`; new ones every
+      // `pulse`, by how many are on their feet (one to four): so many at a time, one after the other (`apart`),
+      // so many in all, a share of them (`behind`) from where the squad came and the others by the yards.
+      // E18: the door: a line of light under it, a hand's breadth, open.
+      over: { silence: 1.2, per: 4, every: 0.25, pulse: 6, apart: 0.6, n: [2, 3, 4, 5], total: [4, 6, 8, 10], runners: 0.4, behind: 0.5, door: [1.5, 6, 8] },
+      // The end of the chapter (src/campaign/storeout.js): seconds of its four views, from the sheet over the
+      // ground, the same without its light, black, and inside, 14 in all. A press before `skip` does nothing. The
+      // light goes out in `out`; the lamp is lit in `lamp`. The lines inside: the first after `first`, each stands
+      // alone for as long as it takes to read (letters a second, by the kind of script, and never less than
+      // `least`), and `last` after the final one the scene is over: where a language needs longer than
+      // `inside`, the view inside lasts as long as that. `said`: when somebody asks for no light.
+      store: {
+        white: 2.5, eyes: 1.5, black: 1, inside: 9, skip: 0.5, out: 0.6, lamp: 0.9, knocks: 0.05, said: 0.45,
+        lines: { first: 0.7, last: 0.8, least: 1, han: 11, latin: 24 },
       },
     },
     // The squad (src/campaign/squad.js). size: survivors in a run, the player counted (1: the
@@ -843,6 +911,11 @@ export const CONFIG = {
         mole: 24,
         gong: 45,                        // metres within which somebody says that the Gong-Beater is in sight
         most: { standers: 2, gong: 1, gongSeen: 1, gongAlarm: 1 }, busWait: 16,
+        // Before a sheet (src/campaign/filmtalk.js), metres unless it says otherwise. first: seconds into the run at which
+        // it is said why one walks. view: radians to either side of the look in which a thing is before the player. backs:
+        // to one who watches. sheet: from where the picture is seen over the walls. slab, lamp: to the stone, and to the
+        // village's lamp. beside: to the companion who speaks because they stand nearest.
+        film: { first: 1.5, view: 0.9, backs: 14, sheet: 118, slab: 14, lamp: 14, beside: 20 },
       },
       blip: { gain: 0.05, note: 0.07, gap: 0.085, notes: { zhou: [196, 247], hui: [330, 415], shitou: [523, 659] } },
     },
@@ -912,7 +985,7 @@ export const CONFIG = {
       // The Mole holds one survivor by the legs and leaves them everything else.
       mole: {
         count: 3,                        // in a chapter at most, and never more than one alive
-        from: 'market',                  // the zone from which the first may come
+        // (From which zone the first may come, and under which none digs, is the level's: its `dig`.)
         every: 40,                       // seconds at least between the end of one and the next
         // (Five of them, 20 s apart, were tried for more danger between the market and the gate: 1.3 a run came
         // where 1.1 had, and in 80 first tries nothing else moved; the player fell in 25 % of them and not in 26.)
@@ -922,9 +995,6 @@ export const CONFIG = {
         // is nothing to dig in. (Nor while somebody is on the ground: special/mole.js.) What has set
         // out comes on through a tide; the gate's hold and a shelter send it away.
         notIn: ['tide', 'lull', 'hold', 'rest'],
-        // Never dug under one of these zones: a bridge is stone, a shelter has a floor. Elsewhere it
-        // digs where somebody could walk, so round houses, walls, stalls and cars and never under them.
-        notUnder: ['bridge', 'shelterA', 'shelterB', 'yard'],
         // (The checkpoint before the gate was tried as well, so that they come to the hold unhurt: they fell
         // in it in 17 % ± 4 of 80 tries where 23 ± 7 % had, and 41 of the 80 met no Mole at all, where 14 did.)
         band: [14, 34],                  // metres of path from the nearest survivor at which its heap first shows, unseen
@@ -965,10 +1035,9 @@ export const CONFIG = {
         hud: { from: 16, aside: 30, step: 3, near: 0.4 },
         up: 0.9, rise: 0.35, sink: 0.6, // how deep it stands when it is up (metres below the ground: it shows from the chest), and the seconds up and down
       },
-      // The Gong-Beater walks a round in Old Street with a lantern and wakes it when it sees the player.
+      // The Gong-Beater walks a round with a lantern, one of the level's `rounds`, and wakes the street when it sees the player.
       gong: {
         count: 1,
-        zone: 'oldstreet',               // the zone its rounds lie in (the level's `rounds`; one of them is drawn)
         within: 60,                      // metres of the way before its round begins at which it is made, on a hidden part of it
         wait: 0.6,                       // seconds it stands at a corner of the round before it turns
         stroke: 2.4, heard: 60,          // a stroke of the gong every so many seconds, heard so many metres off
@@ -1042,7 +1111,9 @@ export const CONFIG = {
     // one sleeping Stander without a round leaving for it before it gives that one up for the try and
     // walks on (src/campaign/bot/careful.js; owner's decision I-4). 0: never, which is how the bots of
     // the prologue played: a run of one is held against those runs with it at 0.
-    bot: { speaker: 0, reaction: 0, aimError: 0, sleeperPatience: 6 },
+    // clumsy: 1, and before a sheet it walks straight on into whoever stands there, as somebody does who does
+    // not see that they are near (src/campaign/bot/film.js); chapter 1 has nothing it is read in.
+    bot: { speaker: 0, reaction: 0, aimError: 0, sleeperPatience: 6, clumsy: 0 },
     // The play HUD of a run (src/campaign/guide.js, src/hud.js). Metres: within `straight` of the
     // goal's own thing (a chain, the control box) the objective's arrow points straight at it and
     // no longer along the way; a named place counts as reached `arrive` short of it, and as ahead
@@ -1067,10 +1138,11 @@ export const CONFIG = {
       // crosshair, at most `up` of half the height above it and never lower than `lift` (the
       // sine of the angle over the level) lets it. hint: seconds of play the mode's first-run
       // hint stays up, and hintGap: seconds after it before a first-time line may come (its
-      // fade); unlock: seconds the new-weapon plate is up (its animation's length).
+      // fade); hintLeast: seconds after which it gives way to a line that speaks of what stands before the
+      // player now (src/campaign/coach.js, `backs`); unlock: seconds the new-weapon plate is up (its animation's length).
       markWithin: 40, markChain: 1.9, markBox: 1.6, markThing: 0.35,
       edge: { x: 0.8, y: 0.66, top: 0.35, half: 34, up: 0.3, lift: 0.5 },
-      hint: 10, hintGap: 1, unlock: 4.6,
+      hint: 10, hintGap: 1, hintLeast: 5, unlock: 4.6,
     },
     // What a first run is told (src/campaign/coach.js). Seconds: a line stays up `show`, the next
     // comes no sooner than `gap` after it, and one that has waited `drop` since its occasion was
@@ -1091,19 +1163,7 @@ export const CONFIG = {
       sleeper: 12, sleeperShare: 0.5, sleeperCalm: 15, lift: 26,
       mole: 20,
       gong: 45,                          // metres within which the Gong-Beater is in view while the line about it comes up
-    },
-    // The screens of the mode (src/hud.js, src/main.js). endView: where the finished screen of a
-    // chapter looks from and at, each [x, y, z] in the chapter's own metres; the view sways `sway`
-    // metres to either side once in `period` seconds, with a field of view of `fov` degrees.
-    // c1: from the forecourt at the waiting hall's front, the shutter down under its sign.
-    // bus: from the ring road after the Route 13 bus as it drives away, for a run that ends with it;
-    // it goes to the right of the middle, where the screen's card leaves room on a phone too. tall:
-    // what a page taller than wide looks at instead: there the room is over the card.
-    screens: {
-      endView: {
-        c1: { eye: [-7.5, 3.4, -251.5], look: [1.5, 3.1, -270], sway: 1.2, period: 26, fov: 62 },
-        bus: { eye: [-1.8, 2.3, -347], look: [-5.4, 0.1, -362], tall: [1.4, -0.6, -362], sway: 0.5, period: 26, fov: 58 },
-      },
+      backs: 8,                          // the same for one who watches the film, in the middle of the view
     },
     // How the mode sounds (src/campaign/sound.js; the cues and the beds themselves are in
     // src/audio.js). cueVoices: one-shot voices the mode's cues may hold at once (design 7.5: 4 of
@@ -1131,6 +1191,23 @@ export const CONFIG = {
       creak: [6, 13], chainY: 1.5, gateY: 0.6, wakeY: 1.4, lampY: 7,
       bus: { engine: 4.4, y: 1, piece: 40, join: 0.4, under: 2, rise: 1, fade: 0.6 },
       dip: { reach: 60, at: [0.1, 0.5], width: 0.24, depth: 0.3, fall: 0.2, rise: 0.4 },
+      // The chapter before the sheet (src/campaign/filmsound.js). hornY, machineY, genY: the heights the loudspeaker,
+      // the machine and the generator are heard from. sink: the share of its pitch and speed to which a failing film
+      // sinks. opens: s of the film that have run when a run begins: its wolves' scene is just on, so that the first thing
+      // heard over the maize is a shot. shotAt: the second of that scene at which it falls (as on the sheet). rise: s in
+      // which the tune comes up when the chapter begins. lay: ms of a frame that go into writing the tapes, until they
+      // are whole. machine, gen: metres within which each is heard. caught: s after the generator has caught until its
+      // own sound follows. crickets: they come back `after` s of light, in `rise`, and are `inside` as loud under a
+      // roof. crowd: they are heard to turn within `near` m on the road and `ground` before the sheet; at most `last`
+      // of those within `reach` groan once more in the light, one every `every` s. leaves: a brush of maize at every
+      // so many `metres` walked within `reach` m of a row, by whoever is faster than `speed`. breath: s before the same
+      // one breathes at the player again. roll: s the storehouse's door is on its way up. cross: s from bed to bed.
+      film: {
+        hornY: 6.4, machineY: 1.2, genY: 0.7, sink: 0.7, opens: 14, shotAt: 5, rise: 1.6, lay: 2.5, machine: 24, gen: 95, caught: 1.3, cross: 1.2, roll: 0.9, breath: 6,
+        crickets: { after: 1.6, rise: 2.8, inside: 0.25 },
+        crowd: { near: 32, ground: 60, last: 4, reach: 36, every: 0.62 },
+        leaves: { reach: 0.5, metres: [1.1, 2], speed: 1 },
+      },
     },
   },
 

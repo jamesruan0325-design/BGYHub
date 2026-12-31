@@ -10,6 +10,9 @@
 // others than the one before it (wordingOf); who drives speaks in their own voice, and is heard
 // from the wheel, where they are neither about nor hunted.
 //
+// A chapter that plays before a sheet (src/campaign/film.js) has occasions of its own, and does not say those of
+// the road that would speak against its law: src/campaign/filmtalk.js holds both, and what stands here asks it.
+//
 // The part listens to the run's facts and looks at the road, and each thing worth a line is an
 // OCCASION: its line, who would say it, who it is about. The choosing is a small thing of its
 // own (createTalk below, no page needed) and holds the rules:
@@ -36,11 +39,13 @@
 // shows and the blips (src/campaign/squadblip.js) sound, and snapshot(): {lines, said {line: n},
 // silence, waiting, last}.
 //
-// In a run of one there is nobody to speak: the part hears nothing and does nothing. It makes
+// In a run of one there is nobody to speak: the part hears nothing and does nothing (but for the voice behind the
+// storehouse door of such a chapter, which calls whoever is left). It makes
 // no object of the scene and draws no number from the page's random stream.
 import { CONFIG } from '../config.js';
 import { isShy } from '../minds.js';
 import { createBodySight } from './sight.js';
+import { FILM_KEEP, FILM_LINES, FILM_MOST, DOOR_LINE, DOOR_VOICE, createFilmTalk } from './filmtalk.js';
 
 /** The companions, in the order another speaker is looked for. */
 export const SPEAKERS = ['zhou', 'hui', 'shitou'];
@@ -98,6 +103,9 @@ export const LINES = {
   busDoor:  { by: 'zhou',   rank: 'special', own: true, wheel: true, repeat: 0, ways: { zhou: 2, hui: 2, shitou: 2 } },
   busWait:  { by: 'zhou',   rank: 'rescue',  wheel: true, repeat: 12, ways: 3 },
   busSit:   { by: 'zhou',   rank: 'special', own: true, wheel: true, repeat: 0, ways: { zhou: 2, hui: 2, shitou: 2 } },
+  // Before the sheet: `keep`, seconds the occasion waits, where the class's do not hold; `soon`, seconds after another
+  // line at which this one may be said already, where it is no use later.
+  ...FILM_LINES,
 };
 
 /** The lines of the bus: what no run without the yard says. */
@@ -154,7 +162,8 @@ export function speakerOf(line, wanted, about, able) {
 
 /**
  * The choosing. Times are seconds on any one clock that stands still while the game is paused.
- * @param {{every: number, repeat: number, keep: {[rank: string]: number}}} rules
+ * @param {{every: number, repeat: number, keep: {[rank: string]: number}, longer?: (name: string) => number|undefined}} rules
+ *   longer: where a line's occasion waits longer than its class's do, by its name
  * @returns {{raise, choose, clear, waiting}}
  *   raise(name, now, who?, about?, still?)  an occasion for the line `name`; who: the companion
  *       who would say it, where the occasion knows; about: the companion it names; still: a
@@ -187,7 +196,7 @@ export function createTalk(rules) {
       w.still = still || w.still;
       return true;
     }
-    waiting.push({ name, who: who || null, about: about || null, still: still || null, at: now, until: now + rules.keep[line.rank], rank: RANKS.indexOf(line.rank) });
+    waiting.push({ name, who: who || null, about: about || null, still: still || null, at: now, until: now + (line.keep || (rules.longer && rules.longer(name)) || rules.keep[line.rank]), rank: RANKS.indexOf(line.rank) });
     return true;
   }
 
@@ -197,11 +206,11 @@ export function createTalk(rules) {
       const w = waiting[i];
       if (now > w.until || (w.still && !w.still(w))) waiting.splice(i, 1);
     }
-    if (now - last < rules.every) return null;
+    const since = now - last;
     let best = null;
     let who = null;
     for (const w of waiting) {
-      if (fresh(w.name, now)) continue;
+      if (since < (LINES[w.name].soon || rules.every) || fresh(w.name, now)) continue;
       if (grave && LINES[w.name].rank === 'talk') continue;
       if (best && (w.rank < best.rank || (w.rank === best.rank && w.at >= best.at))) continue;
       const speaker = speakerOf(LINES[w.name], w.who, w.about, (id) => able(id, w.name));
@@ -242,11 +251,13 @@ export function createSquadTalk(ctx, host) {
   const T = CONFIG.campaign.squadHud.talk;
   const events = ctx.events;
   const player = ctx.player;
-  const talk = createTalk({ every: L.every, repeat: L.repeat, keep: T.keep });
+  let before = null;              // the lines of a chapter that plays before a sheet, while one is played
+  const talk = createTalk({ every: L.every, repeat: L.repeat, keep: T.keep, longer: (name) => (before ? FILM_KEEP[name] : undefined) });
   const offs = [];                // what takes this run's listeners off the bus again
   const sights = new Map();       // chapter -> the sight test over its level
   const able = (id, name) => {
-    for (const s of host.squad) if (s.id === id) return (s.alive !== false && !s.downed) || (s.aboard === true && LINES[name].wheel === true);
+    if (before && name && !before.may(name)) return false;
+    for (const s of host.squad) if (s.id === id) return (s.alive !== false && !s.downed) || (s.aboard === true && !!name && LINES[name].wheel === true);
     return false;
   };
 
@@ -255,6 +266,7 @@ export function createSquadTalk(ctx, host) {
   let lookIn = 0;
   let sees = null;
   let endZone = null;             // the shelter the last shutter closes
+  let endDoor = null;             // that shutter's id
   let opened = false;             // the first shutter has gone up (or stood open)
   let tide = false;               // the director's state is a tide
   let comingSaid = false;         // "I'm coming" was raised for this time on the ground
@@ -275,7 +287,8 @@ export function createSquadTalk(ctx, host) {
 
   const hear = (name, fn) => offs.push(events.on(name, (e) => { if (on) fn(e || {}); }));
   // (A line that has been said as often as a try may hear it, T.most, is not raised again.)
-  const raise = (name, who, about, still) => (on && !((stats.said[name] || 0) >= T.most[name]) ? talk.raise(name, clock, who, about, still) : false);
+  const mostOf = (name) => LINES[name] && LINES[name].most || (before && FILM_MOST[name]) || T.most[name];
+  const raise = (name, who, about, still) => (on && !((stats.said[name] || 0) >= mostOf(name)) ? talk.raise(name, clock, who, about, still) : false);
   /** One of the three, by the id a fact carries (not the player, and nobody unknown). */
   const mate = (id) => (SPEAKERS.includes(id) ? id : null);
   /** The medicine boxes companion `id` carries now (the squad's records; where there are none to ask, none). */
@@ -474,6 +487,7 @@ export function createSquadTalk(ctx, host) {
     const up = me.alive !== false && !me.downed;
 
     lookAtBus();
+    if (before) before.look();
 
     // The player is hurt, no tide is on, and they carry a medicine box: time to use it. (To a
     // player who carries none the line would ask for what they cannot do; the box that is
@@ -544,9 +558,11 @@ export function createSquadTalk(ctx, host) {
     }
 
     // Everybody who lives stands in the last shelter, and its shutter is still up. (The chain asks
-    // less while the companions only walk: it does not wait for them. The line does.)
+    // less while the companions only walk: it does not wait for them. The line does, and it waits for
+    // the shutter's power where that has gone, src/campaign/film.js: nobody is told to pull what does not move.)
     const doors = endZone ? host.part('doors') : null;
-    if (doors && !flags.inside && opened && !doors.snapshot().closed) {
+    const film = host.part('film');
+    if (doors && !flags.inside && opened && !doors.snapshot().closed && !(film && film.refuses(endDoor))) {
       let all = true;
       for (const s of squad) {
         if (s.alive === false) continue;
@@ -555,6 +571,13 @@ export function createSquadTalk(ctx, host) {
       if (all) { flags.inside = true; raise('inside', null, null, () => !doors.snapshot().closed); }
     }
   }
+
+  /** A line of nobody among the three, said over whatever else waits. */
+  function voice(who, name) {
+    stats.said[name] = (stats.said[name] || 0) + 1;
+    events.emit('campaign:squad:say', { who, key: LINE_KEY + name, about: null });
+  }
+  const filmTalk = createFilmTalk(ctx, host, { raise, voice, able, nearest: nearestMate, said: (name) => stats.said[name] > 0, order: SPEAKERS });
 
   /** Somebody of the four lies on the ground, or a companion has just died. */
   const grave = () => clock - diedAt < T.after || host.squad.some((s) => s.alive !== false && s.downed === true);
@@ -594,24 +617,50 @@ export function createSquadTalk(ctx, host) {
       stats.last = 0;
       sees = null;
       endZone = null;
-      if (host.squad.length <= 1) return;      // nobody walks with the player: nothing is heard, nothing is said
+      endDoor = null;
+      before = null;
+      filmTalk.end();
+      if (host.squad.length <= 1) {            // nobody walks with the player: nothing is heard, nothing is said
+        if (chapter.level.film) offs.push(events.on('campaign:film', (e) => { if (host.playing && e.phase === 'door' && e.share === 'open') voice(DOOR_VOICE, DOOR_LINE); }));
+        return;
+      }
       on = true;
       if (!sights.has(chapter)) sights.set(chapter, createBodySight(chapter.level, CONFIG.campaign.road.body));
       sees = sights.get(chapter);
+      if (chapter.level.film) {
+        before = filmTalk;
+        before.begin(chapter, sees);
+        hear('campaign:film', before.hear);
+      }
       const doors = host.part('doors');
       const close = doors ? doors.chains(chapter).find((c) => c.role === 'close') : null;
       endZone = close ? chapter.level.zones.find((zone) => zone.id === close.zone) || null : null;
+      endDoor = close ? close.id : null;
       listen();
     },
+
+    /** Every part has entered: what the run is begun with is known. */
+    ready() { if (before) before.ready(); },
 
     leave() {
       quiet();
       talk.clear();
+      before = null;
+      filmTalk.end();
+    },
+
+    /** The chapter goes for good: nothing of its level is kept. */
+    drop(chapter) {
+      sights.delete(chapter);
+      sees = null;
+      endZone = null;
+      endDoor = null;
     },
 
     step(dt) {
       if (!on) return;
       clock += dt;
+      if (before) before.step(dt);
       lookIn -= dt;
       if (lookIn <= 0) { lookIn = T.look; look(); }
       lookAtTry();
@@ -624,6 +673,7 @@ export function createSquadTalk(ctx, host) {
       const box = line.name === 'lampAhead' ? fuseBox() : null;
       const name = box ? lampLine({ x: player.pos.x, z: player.pos.z, yaw: player.yaw }, box.x, box.z) : line.name;
       stats.said[name] = (stats.said[name] || 0) + 1;
+      if (before) before.told(name, line.who);
       const nth = line.name === 'busTry' ? turn : line.name === 'busWait' ? waits.times++ : 0;
       events.emit('campaign:squad:say', { who: line.who, key: LINE_KEY + name + wordingOf(line.name, line.who, Math.max(0, yard), nth), about: line.about });
     },

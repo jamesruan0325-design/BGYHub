@@ -625,6 +625,7 @@ function hudMarkup(config, isTouch) {
 // game's HUD is, element for element, the one that was released.
 // ---------------------------------------------------------------------------------------------------
 
+const CG_STRIP = 64;                      // ... and the strip of film by a sixty-fourth of its length
 const CG_RING_STEPS = 100;                // a ring is drawn again when its fill has moved by a hundredth of a turn
 const CG_ARROW_STEP = 3;                  // degrees between two positions of the objective's arrow
 const CG_ARC_STEP = 2;                    // ... and of the tide's arc
@@ -639,7 +640,7 @@ const CG_BREAK_TIME = 0.35;               // seconds a ring that broke stays up 
 // stick reaches to 45% of the width and the lower buttons stand between it and the right column (they begin at
 // 533.5 of 720 px and 647.5 of 844 px).
 const CG_STICK = { right: 0.3, top: 0.5 };
-const CG_BUTTONS = { left: 0.72, top: 0.31 };
+const CG_BUTTONS = { left: 0.72, top: 0.31, wide: 187, high: 252 };    // ... and on its side no less than so many px from the right and up from the foot: on the smallest phone the buttons take more than those shares
 const CG_BUTTONS_UP = { left: 0.72, top: 0.5 };
 const CG_FOOT_UP = 0.73;
 
@@ -664,6 +665,12 @@ const CG_COACH = {
   // The bus.
   bus: ['campaign.coach.bus'],
   board: ['campaign.coach.board'],
+  // Before the sheet.
+  film: ['campaign.coach.film'],
+  backs: ['campaign.coach.backs'],
+  tell: ['campaign.coach.tell'],
+  gen: ['campaign.coach.gen'],
+  reel: ['campaign.coach.reel'],
 };
 // A line that reads otherwise in a run with companions: there a medicine box can be given, and it is not what
 // gets the player up (a companion is). A run of one keeps the prologue's sentence.
@@ -701,7 +708,9 @@ const CG_HINT = ['campaign.hint.keys', 'campaign.hint.touch'];
 // What the ui:start of a retry carries beside `resume`: the failed screen's own mark (the failure was counted
 // when the run ended), or the pause screen's `retry` (src/campaign/checkpoint.js counts it at the start).
 const CG_AGAIN = 'again';
-const CG_CHAPTER = 'c1';                  // the chapter the title's button plays (src/campaign/index.js, FIRST_CHAPTER)
+const CG_CHAPTER = 'c1';                  // the chapter a screen speaks of where the campaign names none (src/campaign/index.js, FIRST_CHAPTER)
+/** The chapters the title's switch has a half for, in its order (src/campaign/index.js, CHAPTERS). Exported for the tests and the tools. */
+export const PICK_CHAPTERS = ['c1', 'c2'];
 
 const CG_ICON = {
   // A case with a cross cut out of it: the medicine box.
@@ -709,6 +718,9 @@ const CG_ICON = {
   // A horn and two bars of sound: the loudspeaker.
   horn: svg('0 0 20 20', '<path d="M2 7.5h3.5L11 3v14l-5.5-4.5H2zM13 6.5h1.8v7H13zM16.2 4.5H18v11h-1.8z"/>'),
   // A boot between two claws that come up out of the ground: somebody is held by the leg.
+  // A fuel can with its spout and a drop cut out of it, and a reel of film with its five holes: what a hand carries before the sheet.
+  can: svg('0 0 20 20', '<path fill-rule="evenodd" d="M1.5 7H4V2.5h8.5V7L16 2l2.7 1.9L15 9.2V19H1.5zM6 4.5V7h4.5V4.5zM8.2 9.2c1.8 2.3 2.7 3.7 2.7 5a2.7 2.7 0 0 1-5.4 0c0-1.3.9-2.7 2.7-5z"/>'),
+  reel: svg('0 0 20 20', `<path fill-rule="evenodd" d="M10 1a9 9 0 1 0 0 18a9 9 0 1 0 0-18z${[[10, 5.4], [14.4, 8.6], [12.7, 13.7], [7.3, 13.7], [5.6, 8.6]].map(([x, y]) => `M${x} ${(y - 1.9).toFixed(1)}a1.9 1.9 0 1 0 0 3.8a1.9 1.9 0 1 0 0-3.8z`).join('')}"/>`),
   leg: svg('0 0 24 20', '<path d="M8 0h5v8.2l3.5 2c1 .6 1.6 1.4 1.6 2.6V15H8z"/>'
     + '<path d="M1.5 20C-.7 14.5.2 8 6.4 4.2 4.2 9 4.6 14 7.2 20z M17.2 20c3-3.6 3.7-8 2.3-13.2 4.4 3.2 5.4 8.2 3 13.2z"/>'),
 };
@@ -865,14 +877,56 @@ export function namesOf(ids) {
   return ids.split(',').map((id) => t(`campaign.squad.name.${id}`)).join(getLanguage() === 'en' ? ', ' : '、');
 }
 
-/** The result's line on whoever the bus left without, by their ids: "没上车：阿慧"; '' when all who live are on it. Exported for the tests. */
-export function leftLine(left) {
-  if (!Array.isArray(left) || left.length === 0) return '';
-  return t('campaign.squad.end.left', { who: namesOf(left.join(',')).replace(/([^,]) /g, '$1\u00a0') });
+/**
+ * What was carried out of the chapter before (`added` of the kit, src/campaign/checkpoint.js), in words, or '' for
+ * nothing: guns by name, then grenades and medicine by number. Exported for the tests.
+ */
+export function giftOf(added) {
+  const what = added.guns.map((id) => t(`common.weapon.${id}`));
+  if (added.grenades > 0) what.push(t('campaign.toast.c2.grenades', { n: added.grenades }));
+  if (added.boxes > 0) what.push(t('campaign.toast.c2.boxes', { n: added.boxes }));
+  return what.join(getLanguage() === 'en' ? ', ' : '、');
 }
+
+/**
+ * The one notice a start from the chapter's beginning may raise, as `{ key, tone, args }`, or null: a place of the
+ * other chapter that is still there (`kept`, the stored one), or else what was carried out of the chapter before
+ * (`added`). One and not both: on a small phone the lane has room for one notice of two lines, and what can still
+ * be lost goes before what the slots show anyway. Exported for the tests.
+ */
+export function startNotice(kept, added) {
+  if (kept) return { key: 'campaign.toast.otherKept', tone: 'info', args: () => ({ chapter: t(`campaign.chapter.${kept.chapter}`) }) };
+  if (added && giftOf(added)) return { key: 'campaign.toast.c2.carry', tone: 'good', args: () => ({ what: giftOf(added) }) };
+  return null;
+}
+
+/**
+ * The result's line on whoever the bus left without, by their ids: "没上车：阿慧"; '' when all who live are on it.
+ * `key`: another chapter's own words for it. Exported for the tests.
+ */
+export function leftLine(left, key = 'campaign.squad.end.left') {
+  if (!Array.isArray(left) || left.length === 0) return '';
+  return t(key, { who: namesOf(left.join(',')).replace(/([^,]) /g, '$1\u00a0') });
+}
+
+/**
+ * How a chapter's result is worded where it is not chapter 1's: the word on its spine, who arrived and who did not
+ * (keys of the string table), whether it counts the times down and the retries beside four lamps, and whether its first
+ * line says where it ends (the last place of the level's way) and not the chapter's name, which is on the spine.
+ * Exported for the tests.
+ */
+export const END_WORDS = {
+  c2: { word: 'campaign.squad.end.c2.word', lamps: 'campaign.squad.end.c2.inside', left: 'campaign.squad.end.c2.left', counts: true, place: true },
+};
 
 /** The objective's rows at the bus (src/campaign/guide.js), which stand in the colour of the gate's hold. */
 const BUS_GOALS = new Set(['engine', 'wheel', 'driver', 'back', 'door', 'board']);
+// Before the sheet: the goals that say to stand and hold while something is done or comes.
+const FILM_HOLDS = new Set(['c2.change', 'c2.leader', 'c2.break', 'c2.over']);
+// The voice behind the storehouse door (src/campaign/filmtalk.js, DOOR_VOICE): a name of its own, and no shape.
+const DOOR_VOICE = 'inside';
+/** The first of the film's darks, and of its lights after one, that are said in words in a page: after that the picture and the strip are read. */
+const FILM_SAID = 2;
 
 /**
  * The seconds left of a lift of `all` seconds whose ring a blow has stepped back to `at` seconds
@@ -997,6 +1051,47 @@ function campaignMarkup(isTouch) {
     med: `<span class="cg-med" id="cg-med">${CG_ICON.box}<b class="num" id="cg-med-n">0</b>${isTouch ? '' : '<kbd class="cg-key">F</kbd>'}</span>`,
     cap: '<i class="cg-cap" id="cg-cap"></i>',
   };
+}
+
+/**
+ * What a chapter that plays before a sheet puts on the page (src/campaign/film.js): the strip of film under the
+ * objective, what the player carries for it beside their medicine, and the same sign for a companion's plate.
+ * Exported for the tests.
+ */
+export function filmMarkup() {
+  return {
+    strip: '<div class="cg-film" id="cg-film" data-state="play"><i class="cg-film-lit" id="cg-film-lit"></i></div>',
+    carry: '<i class="cg-carry" id="cg-carry"></i>',
+    badge: '<i class="cg-mate-carry" id="cg-mate-carry"></i>',
+  };
+}
+
+/**
+ * The strip of film, from the clock's snapshot (snapshot().film; `tell`: the seconds the glow browns on the road).
+ * state: 'play' it runs, 'tell' it is about to stop (the strip beats), 'dark' it has stopped, 'torn' it has
+ * snapped and what is left of it waits, 'lead' the numbers count up to the new reel, 'over' there is no more.
+ * fill: how much of the strip is lit, 0 to 1: what is left of the reel where the clock knows it (the old one's last
+ * minute, the last one's), all of it on the road, where only the way decides, but for the moments before it stops,
+ * in which it runs out. The last reel is over when the squad is at the door, and never when it has run its length:
+ * as the sheet goes white what is left of the strip runs out within STRIP_OUT seconds. Exported for the tests.
+ */
+const STRIP_OUT = 0.3;
+export function stripOf(film, tell, out) {
+  const s = out || { state: '', fill: 0 };
+  s.state = 'dark';
+  s.fill = 0;
+  if (film.state === 'over' || film.state === 'white') {
+    s.state = 'over';
+    if (film.state === 'white' && film.of > 0) s.fill = film.left / film.of * (1 - film.since / STRIP_OUT);
+  } else if (film.state === 'leader') { s.state = 'lead'; s.fill = (6 - film.number) / 5; } else if (film.state === 'tail' || film.state === 'last') {
+    s.state = film.film === 'tell' ? 'tell' : film.film === 'play' ? 'play' : 'torn';
+    s.fill = film.of > 0 ? film.left / film.of : 0;
+  } else if (film.state === 'road' && film.film === 'play') { s.state = 'play'; s.fill = 1; } else if (film.state === 'road' && film.film === 'tell') {
+    s.state = 'tell';
+    s.fill = 1 - film.since / tell;
+  }
+  s.fill = Math.min(1, Math.max(0, s.fill));
+  return s;
 }
 
 /**
@@ -1167,11 +1262,13 @@ function menuMarkup(isTouch) {
         </section>
         <div class="actions" id="menu-actions">
           <button type="button" class="btn btn--go btn--two" id="btn-start" data-for="title">${ICON.play}<span class="btn-lines"><span data-i18n="hud.menu.start"></span><span class="best" id="title-best"></span></span>${isTouch ? '' : '<kbd>Enter</kbd>'}</button>
-          <button type="button" class="btn btn--road" id="btn-campaign" data-for="title"><span data-i18n="campaign.mode"></span><span id="btn-campaign-line"></span></button>
+          <button type="button" class="btn btn--road" id="btn-campaign" data-for="title"><span class="btn-name">${ICON.play}<span data-i18n="campaign.mode"></span></span><span id="btn-campaign-line"></span></button>
+          <div class="pick" id="title-pick" role="radiogroup" data-for="title" data-i18n-label="campaign.title.pick">${PICK_CHAPTERS.map((id) => `<button type="button" class="pick-half" role="radio" aria-checked="false" data-chapter="${id}" data-i18n="campaign.title.pick.${id}"></button>`).join('')}</div>
           <button type="button" class="btn btn--small" id="btn-fresh" hidden></button>
           <button type="button" class="btn btn--go" id="btn-resume" data-for="pause">${ICON.play}<span data-i18n="hud.menu.resume"></span></button>
           <button type="button" class="btn btn--go" id="btn-again" data-for="gameover">${ICON.play}<span data-i18n="hud.menu.again"></span></button>
           <button type="button" class="btn btn--go" id="btn-retry" hidden>${ICON.play}<span id="btn-retry-text"></span></button>
+          <button type="button" class="btn btn--go" id="btn-next" hidden>${ICON.play}<span id="btn-next-text"></span></button>
           <button type="button" class="btn" id="btn-walk" hidden data-i18n="campaign.end.walk"></button>
           <button type="button" class="btn btn--cost" id="btn-pause-retry" hidden><span data-i18n="campaign.menu.retry"></span><span class="btn-cost" id="pause-retry-cost" hidden>${PHRASE_SPANS}</span></button>
           <button type="button" class="btn btn--cost" id="btn-chapter" hidden><span id="btn-chapter-text"></span><span class="btn-cost" id="pause-restart-cost" hidden>${PHRASE_SPANS}</span></button>
@@ -1511,7 +1608,8 @@ export function createHud(ctx) {
   let laneWord = null;
   let roadHintSeen = false;       // the mode's own first-run hint came up in this page
   let tellUntil = 0;              // a campaign run's game time (ctx.state.time) until which its screen is telling something
-  let plateUntil = 0;             // ... and until which the new-weapon plate is up over the foot of its screen
+  let hintUntil = 0;              // ... and until which the first-run hint holds the foot of it
+  let plateUntil = 0;             // ... and until which the new-weapon plate is up over it
   let freeLook = false;           // the card and the hint describe the free-cursor look (input mode 'fallback')
   let announceUntil = 0;          // performance.now() time until which a banner or countdown is on screen
   let warnLeft = 0;               // seconds of play a charge warning is still kept up for at the most (0: none is)
@@ -1547,6 +1645,16 @@ export function createHud(ctx) {
     wordToast(row.parts[1], String(message));
     toasts.measure();
     return row;
+  }
+
+  /** The rows of what is said in a chapter's last scene, in the language in use. */
+  let saidRows = null;
+  function wordSaid() {
+    if (!saidRows) return;
+    for (const row of saidRows) {
+      row.words.textContent = row.word ? row.word() : '';
+      row.p.hidden = !row.word;
+    }
   }
 
   /** A toast's line: the journey's with the separator that leaves no dot at a line break (E-9), the wave game's as released. */
@@ -1621,6 +1729,8 @@ export function createHud(ctx) {
       main = t('hud.banner.clear');
       if (b.bonus > 0) bonus = `+${formatInt(b.bonus)}`;
       if (b.flawless > 0) sub = t('hud.banner.flawless', { n: formatInt(b.flawless) });
+    } else if (b.kind === 'over') {
+      main = t('campaign.c2.over');
     } else {
       return;
     }
@@ -1737,8 +1847,15 @@ export function createHud(ctx) {
     // A coach line of the run, or the mode's own hint, stood where the first-run hint stands: the hint's own
     // words are back.
     dropCoachLine();
-    tellUntil = 0;
+    tellUntil = hintUntil = 0;
     plateUntil = 0;
+    // The one word a campaign run says across the screen.
+    if (bannerNow.kind === 'over') {
+      bannerNow.kind = '';
+      halt(anim.banner);
+      bannerEl.removeAttribute('data-kind');
+      bannerText.textContent = '';
+    }
     // Everything the run's own HUD put on the page: its nodes, and with them every word, style and flag on them.
     dropCampaign();
     if (root.classList.length === 0) root.removeAttribute('class');      // a flag that came and went leaves the attribute behind
@@ -1850,7 +1967,7 @@ export function createHud(ctx) {
     // A coach line waits for the hint to have gone and its fade to be over (CH.hintGap): the hint is no line
     // of the coach's, and the first line is the one about taking what lies in this room, so the wait between
     // two lines is not added to it.
-    tellFor(CH.hint + CH.hintGap);
+    hintUntil = playTime() + CH.hint + CH.hintGap;
   }
 
   // ---- whose turn it is on a campaign run's screen ---------------------------------------------------
@@ -1866,15 +1983,25 @@ export function createHud(ctx) {
     if (until > tellUntil) tellUntil = until;
   }
 
-  /** True while a toast, the new-weapon plate or the first-run hint of a campaign run is up; `what` 'plate': while that plate is. */
+  /**
+   * True while a toast, the new-weapon plate or the first-run hint of a campaign run is up; `what` 'plate': while that
+   * plate is; 'sight': the same as without it, but the hint counts for its first CH.hintLeast seconds only (what a
+   * line has to say of something that stands before the player now is no use later).
+   */
   function telling(what) {
-    return ctx.game === 'campaign' && playTime() < (what === 'plate' ? plateUntil : tellUntil);
+    if (ctx.game !== 'campaign') return false;
+    const now = playTime();
+    if (what === 'plate') return now < plateUntil;
+    return now < tellUntil || now < (what === 'sight' ? hintUntil - CH.hintGap - CH.hint + CH.hintLeast : hintUntil);
   }
+
+  // A line that came up stands where the hint stood.
+  events.on('campaign:coach', () => { hintUntil = 0; });
 
   events.on('game:start', () => {
     reset();
     calmVitalsFx();
-    tellUntil = 0;
+    tellUntil = hintUntil = 0;
     if (ctx.game === 'campaign') { startRoadHint(); return; }
     if (!coachSeen) {
       coachSeen = true;
@@ -1958,7 +2085,8 @@ export function createHud(ctx) {
     const hint = coachLine === null && coachLeft > 0;
     if (getComputedStyle($('hud-unlock')).display !== 'none') {
       plateUntil = playTime() + CH.unlock;
-      tellFor(hint ? CH.unlock + coachLeft + CH.hintGap : CH.unlock);
+      tellFor(CH.unlock);
+      if (hint) hintUntil = playTime() + CH.unlock + coachLeft + CH.hintGap;
     }
   });
 
@@ -2587,6 +2715,7 @@ export function createHud(ctx) {
     mole: '',                     // what the Mole does to the player: 'crack', 'hold', '' (moleOnMe)
   };
   const downParams = { n: 0, name: '' };    // scratch parameters of the down view's lines
+  const stripNow = { state: '', fill: 0 };  // scratch: what the strip of film shows (stripOf)
   const plateNow = { state: '', fill: 0, secs: -1, box: false };      // scratch: what a plate shows (plateOf)
   const cgSquare = { x: 0, y: 0, size: 0, depth: 0 };   // scratch: the loudspeaker's bracket as the gate part has it (showMark)
   const seen = { x: 0, y: 0, depth: 0, scale: 0 };      // scratch: where a point of the world stands on the screen (project)
@@ -2757,8 +2886,46 @@ export function createHud(ctx) {
     cg.gong = null;
   }
 
+  /** The film's nodes go into the page when a run plays before a sheet, and out of it with the run. */
+  function buildFilm() {
+    const parts = filmMarkup();
+    $('cg-goal').insertAdjacentHTML('beforeend', parts.strip);
+    $('cg-med').insertAdjacentHTML('afterend', parts.carry);
+    root.insertAdjacentHTML('beforeend', parts.badge);
+    const badge = $('cg-mate-carry');
+    badge.remove();               // it hangs on the plate of whoever carries, and nowhere while nobody does
+    cg.film = { nodes: [$('cg-film'), $('cg-carry'), badge], strip: $('cg-film'), lit: $('cg-film-lit'), carry: $('cg-carry'), badge, state: 'play', fill: -1, own: '', theirs: '', who: '' };
+    root.dataset.film = '1';
+  }
+
+  function dropFilm() {
+    delete root.dataset.film;
+    if (!cg || !cg.film) return;
+    for (let i = 0; i < cg.film.nodes.length; i++) cg.film.nodes[i].remove();
+    cg.film = null;
+  }
+
+  /** The strip of film, and what somebody carries for it: on the player's own row, or on the plate of the companion who has it. */
+  function showFilm(film) {
+    if (!film) { if (cg.film) dropFilm(); return; }
+    if (!cg.film) buildFilm();
+    const c = cg.film;
+    const s = stripOf(film, config.campaign.film.tell.road, stripNow);
+    if (s.state !== c.state) { c.state = s.state; c.strip.dataset.state = s.state; }
+    const fill = Math.ceil(s.fill * CG_STRIP);
+    if (fill !== c.fill) { c.fill = fill; c.lit.style.clipPath = `inset(0 ${(100 - fill * 100 / CG_STRIP).toFixed(2)}% 0 0)`; }
+    const held = film.carries;
+    const own = held && held.who === CG_YOU ? held.what : '';
+    if (own !== c.own) { c.own = own; c.carry.innerHTML = own ? CG_ICON[own] : ''; }
+    const who = held && held.who !== CG_YOU && cg.squad && cg.squad.by[held.who] ? held.who : '';
+    const what = who ? held.what : '';
+    if (who !== c.who) { c.who = who; if (who) cg.squad.by[who].plate.querySelector('.cg-mate-end').prepend(c.badge); else c.badge.remove(); }
+    if (what !== c.theirs) { c.theirs = what; c.badge.innerHTML = what ? CG_ICON[what] : ''; }
+  }
+
   /** The run's own HUD leaves the page, and nothing of what it showed is remembered. */
   function dropCampaign() {
+    dropFilm();
     dropSquad();
     dropMole();
     dropGong();
@@ -2834,7 +3001,7 @@ export function createHud(ctx) {
       wordGoal();
     }
     // While the gate is held the line is its counter: the plate says so by its colour.
-    setFlag(cg.goalHold, guide.id === 'hold' || guide.id === 'pass' || BUS_GOALS.has(guide.id));
+    setFlag(cg.goalHold, guide.id === 'hold' || guide.id === 'pass' || BUS_GOALS.has(guide.id) || FILM_HOLDS.has(guide.id));
     const still = !(typeof guide.bearing === 'number');
     setFlag(cg.arrowOff, still);
     if (still) return;
@@ -3130,16 +3297,18 @@ export function createHud(ctx) {
     seen.scale = p[5] * viewHalfH / w;      // CSS pixels a metre takes there
   }
 
+  /** Where the buttons' part of a touch page that lies on its side begins, px from the left. */
+  const buttonsFrom = (w) => Math.min(w * CG_BUTTONS.left, w - CG_BUTTONS.wide);
   /** On a touch page: does a square of `half` px to each side of (x, y) reach into one of the thumbs' parts? */
   function underThumb(x, y, half) {
     if (!isTouch) return false;
     const w = viewHalfW * 2;
     const h = viewHalfH * 2;
     const upright = viewHalfH > viewHalfW;
-    const buttons = upright ? CG_BUTTONS_UP : CG_BUTTONS;
     if (upright && y + half > h * CG_FOOT_UP) return true;
     if (x - half < w * CG_STICK.right && y + half > h * CG_STICK.top) return true;
-    return x + half > w * buttons.left && y + half > h * buttons.top;
+    return upright ? x + half > w * CG_BUTTONS_UP.left && y + half > h * CG_BUTTONS_UP.top
+      : x + half > buttonsFrom(w) && y + half > Math.min(h * CG_BUTTONS.top, h - CG_BUTTONS.high);
   }
 
   /**
@@ -3196,7 +3365,7 @@ export function createHud(ctx) {
           // page) the gun strip are: at the control box the loudspeaker is up and ahead, and the sign stood on them.
           let ry = viewHalfH * (ey < 0 ? Math.min(E.y, 1 - 2 * E.top) : E.y);
           if (isTouch) {
-            right = w * CG_BUTTONS.left - viewHalfW - E.half;
+            right = (viewHalfH > viewHalfW ? w * CG_BUTTONS.left : buttonsFrom(w)) - viewHalfW - E.half;
             if (viewHalfH > viewHalfW) {
               left = viewHalfW - E.half;
               ry = viewHalfH * E.up;
@@ -3286,6 +3455,7 @@ export function createHud(ctx) {
     // clock with it: the radar is asked to draw again once the stand-in's companions are known.)
     if (staged && cgNow.squad !== snap.squad) radar.clock = RADAR_INTERVAL;
     showSquad(snap.squad, player);
+    showFilm(snap.film);
     showMole(snap.specials ? snap.specials.mole : null, player);
     showBox(snap.specials ? snap.specials.snuffer : null, player);
     showAct(snap.use, snap.survivor, step, player);
@@ -3317,9 +3487,9 @@ export function createHud(ctx) {
   function later(show) {
     if (cgLater.length < TOAST_SLOTS) cgLater.push(show);
   }
-  /** A toast of the mode: `key` of the string table with `params`, worded again when the language changes. */
+  /** A toast of the mode: `key` of the string table with `params` (or a function that gives them, for a word that has two languages), worded again when the language changes. */
   function say(key, tone, icon, params, notice) {
-    const word = () => t(key, params);
+    const word = () => t(key, typeof params === 'function' ? params() : params);
     // A coach line waits as long as the toast stays (telling()).
     const show = () => { tellFor(notice ? CH.notice : MOTION.toast.ms / 1000); toast(word(), tone, icon, word, notice); };
     // Said while the run is being entered, the start of the run would clear it at once: it waits for that.
@@ -3376,10 +3546,35 @@ export function createHud(ctx) {
   events.on('campaign:tide', (e) => {
     if (!e || !inCampaign()) return;
     const side = e.side === 'behind' ? 'behind' : 'ahead';
-    say(`campaign.tide.${side}`, 'warn', '');
+    // Before a sheet a tide is the film's: it is called while the film still plays, and it is the film stopping that says so.
+    if (!beforeSheet()) say(`campaign.tide.${side}`, 'warn', '');
     cgNow.tideSide = side;
     cgNow.tideLeft = (e.seconds > 0 ? e.seconds : 0) + CH.tideAfter;
     cgNow.tideDeg = NaN;
+  });
+
+  // ---- before the sheet (src/campaign/film.js) ----
+  const beforeSheet = () => {
+    const part = ctx.campaign && typeof ctx.campaign.part === 'function' ? ctx.campaign.part('film') : null;
+    return !!part && part.on === true;
+  };
+  let darksSaid = 0;              // how often in this page it was said in words that the film has stopped, and that it plays again
+  let lightsSaid = 0;
+  events.on('campaign:film', (e) => {
+    if (!e || !inCampaign()) return;
+    switch (e.phase) {
+      case 'dark':
+        if ((e.kind === 'road' || e.kind === 'gen') && darksSaid < FILM_SAID) { darksSaid += 1; say('campaign.toast.c2.dark', 'warn', ''); }
+        break;
+      case 'light':
+        if (e.kind === 'road' && lightsSaid < FILM_SAID) { lightsSaid += 1; say('campaign.toast.c2.light', 'good', ''); }
+        break;
+      case 'power': say('campaign.toast.c2.power', 'good', ''); break;
+      case 'can': if (e.by === CG_YOU) say('campaign.take.can', 'good', CG_ICON.can); break;
+      case 'tin': if (e.by === CG_YOU) say('campaign.take.reel', 'good', CG_ICON.reel); break;
+      case 'turn': banner('over'); break;
+      default:
+    }
   });
 
   events.on('campaign:special:gong', (e) => {
@@ -3425,7 +3620,13 @@ export function createHud(ctx) {
       if (n > 0) sayNamed('campaign.toast.retried', 'info', e.zh, e.en, n);
       else sayNamed('campaign.toast.resumed', 'info', e.zh, e.en);
     }
-    // A start from the chapter's beginning stores it too; nothing was reached, and nothing is said.
+    if (e.how !== 'start') return;
+    // A start from the chapter's beginning reached nothing, and nothing is said of that. A place of the other chapter
+    // stays stored until this one reaches a place of its own: said once, now that it can still be gone back for (the
+    // press that started this asked nothing). Or else what was carried out of the chapter before is said.
+    const part = ctx.campaign && typeof ctx.campaign.part === 'function' ? ctx.campaign.part('checkpoint') : null;
+    const notice = startNotice(e.stored === false ? readStored() : null, part && part.kit ? part.kit.added : null);
+    if (notice) say(notice.key, notice.tone, '', notice.args);
   });
 
   // ---- the companions' facts (brief 9.3) ----
@@ -3464,11 +3665,28 @@ export function createHud(ctx) {
   let busRow = null;              // the row whoever drives said last in that the bus waits, and how it is worded
   let busWord = null;
   events.on('campaign:squad:say', (e) => {
-    if (!e || !inCampaign() || !SQUAD_MARKS[e.who] || !e.key) return;
+    if (!e || !inCampaign() || !(SQUAD_MARKS[e.who] || e.who === DOOR_VOICE) || !e.key) return;
     if (ctx.state && ctx.state.mode !== 'playing') return;
     const word = () => t(e.key, { who: t(`campaign.squad.name.${e.who}`), name: SQUAD_MARKS[e.about] ? t(`campaign.squad.name.${e.about}`) : '' });
-    const row = toast(word(), 'info', shapeMarkup(e.who), word, false, SH.line);
+    const row = toast(word(), 'info', e.who === DOOR_VOICE ? '' : shapeMarkup(e.who), word, false, SH.line);
     if (e.key.includes('.busWait.')) { busWord = word; busRow = row; }
+  });
+  // What is said in the scene a chapter ends with (src/campaign/storeout.js): the HUD is away, so it stands under the
+  // picture as under a film, the line before it above it and dimmer. The two rows are made when the first is said.
+  events.on('campaign:scene', (e) => {
+    if (!e || !inCampaign()) return;
+    if (!saidRows) {
+      if (!e.key) return;
+      const box = document.createElement('div');
+      box.className = 'said';
+      box.setAttribute('aria-live', 'polite');
+      saidRows = [0, 1].map(() => { const p = document.createElement('p'); const words = document.createElement('span'); p.append(words); box.append(p); return { p, words, word: null }; });
+      root.append(box);
+    }
+    const [before, now] = saidRows;
+    before.word = e.key ? now.word : null;
+    now.word = e.key ? () => t(e.key, { who: t(`campaign.squad.name.${e.who}`) }) : null;
+    wordSaid();
   });
   // "The bus waits" is not so any more once the player is in it: it leaves two seconds later.
   events.on('campaign:bus', (e) => {
@@ -3703,7 +3921,8 @@ export function createHud(ctx) {
     // A chapter that was not finished ends under the words a lost wave run ends under.
     const lost = screen === 'chapterend' && shownEnd && shownEnd.failed;
     // (The bus has not arrived anywhere yet: a chapter that ends on it ends under a word of its own.)
-    const away = screen === 'chapterend' && shownEnd && Array.isArray(shownEnd.aboard) ? 'campaign.squad.end.away' : null;
+    const own = screen === 'chapterend' && shownEnd ? END_WORDS[shownEnd.chapter] : null;
+    const away = own ? own.word : screen === 'chapterend' && shownEnd && Array.isArray(shownEnd.aboard) ? 'campaign.squad.end.away' : null;
     const title = t(view === 'settings' ? 'hud.settings.title' : lost ? screenTitles.gameover : (away || screenTitles[screen] || screenTitles.title));
     const cut = named ? title.lastIndexOf(' ') : -1;
     if (cut < 0) {
@@ -3777,18 +3996,57 @@ export function createHud(ctx) {
   const btnPauseRetry = $('btn-pause-retry');
   const btnChapter = $('btn-chapter');
   let shownStored = null;         // what stored() gave when the screen that is up was shown
-  let shownRecord = null;         // title: what is kept of the chapter when it was finished, {done, best}, or null
+  let shownPick = CG_CHAPTER;     // title: the chapter that is chosen (ctx.campaign.picked()): its button plays that one
+  let shownRecord = null;         // title: what is kept of that chapter when it was finished, {done, best, lamps}, or null
+  const btnNext = $('btn-next');
+  const pickHalves = Array.from($('title-pick').children);
 
   function readStored() {
     return (ctx.campaign && typeof ctx.campaign.stored === 'function' && ctx.campaign.stored()) || null;
   }
 
   /**
-   * Was the chapter the title's button plays finished, and in what time at the best: {done, best} or null
-   * (ctx.campaign.record(chapter): the save keeps the shortest time a finished chapter took).
+   * The same for a screen of the run that is on: one checkpoint is stored, and it may be of the chapter that
+   * was played before this one. That is no way back for this run, and nothing this screen can throw away.
    */
-  function readRecord() {
-    return (ctx.campaign && ctx.campaign.record(CG_CHAPTER)) || null;
+  function readStoredHere() {
+    const kept = readStored();
+    return kept && kept.chapter === chapterOn() ? kept : null;
+  }
+
+  /** The chapter that is being played or has just ended. */
+  function chapterOn() {
+    return ctx.campaign && ctx.campaign.chapter ? ctx.campaign.chapter.id : CG_CHAPTER;
+  }
+
+  /**
+   * The chapter the title has chosen, and whether it was finished, and in what time at the best: {done, best,
+   * lamps} or null (ctx.campaign.record(chapter): the save keeps the shortest time a finished chapter took).
+   */
+  function readPick() {
+    const id = ctx.campaign && typeof ctx.campaign.picked === 'function' ? ctx.campaign.picked() : CG_CHAPTER;
+    shownPick = PICK_CHAPTERS.includes(id) ? id : CG_CHAPTER;
+    shownRecord = (ctx.campaign && ctx.campaign.record(shownPick)) || null;
+  }
+
+  /** Does a start of `chapter` go on from a stored place on its way? One place is stored, and it may be the other chapter's. */
+  const goesOnIn = (kept, chapter) => beyondStart(kept) && kept.chapter === chapter;
+
+  /** What a press that plays `chapter` adds to its start: it goes on from a stored place on the way, else it begins. Storage is read at the press. */
+  const goingOn = (chapter) => (goesOnIn(readStored(), chapter) ? { resume: true } : null);
+
+  /** The chapter that comes after the one that has just ended, or null. */
+  function nextChapter() {
+    const id = ctx.campaign && typeof ctx.campaign.next === 'function' && shownEnd && shownEnd.chapter ? ctx.campaign.next(shownEnd.chapter) : null;
+    return PICK_CHAPTERS.includes(id) ? id : null;
+  }
+
+  /** The place the way of the chapter that is played ends at, as its level names it: {id, zh, en}, or null. */
+  function lastPlace() {
+    const chapter = ctx.campaign && ctx.campaign.chapter ? ctx.campaign.chapter : null;
+    const route = chapter && chapter.level ? chapter.level.route : null;
+    const last = route && route.length ? route[route.length - 1] : null;
+    return last && last.zh ? last : null;
   }
 
   /** The place the chapter that is played begins at, as its level names it: {id, zh, en}, or null. */
@@ -3812,6 +4070,8 @@ export function createHud(ctx) {
   const CG_WORDS = {
     about: ['campaign.title.about', 'campaign.squad.title.about', 'campaign.squad.title.aboutBus'],
     done: ['campaign.title.done', 'campaign.squad.title.done', 'campaign.squad.title.doneBus'],
+    // A chapter after the first has one form of each.
+    c2: { about: 'campaign.squad.title.c2.about', done: 'campaign.squad.title.c2.done' },
     fresh: ['campaign.title.fresh', 'campaign.squad.title.fresh'],
     restart: ['campaign.pause.restart', 'campaign.squad.pause.restart'],
     next: ['campaign.end.next', 'campaign.squad.end.next'],
@@ -3820,8 +4080,8 @@ export function createHud(ctx) {
   const roadForm = () => (fourUp() && config.campaign.yard ? 2 : fourUp());
   $('end-next').dataset.i18n = CG_WORDS.next[fourUp()];
   const twoStep = {
-    fresh: { button: btnFresh, label: btnFresh, get key() { return CG_WORDS.fresh[fourUp()]; } },
-    chapter: { button: btnChapter, label: $('btn-chapter-text'), get key() { return CG_WORDS.restart[fourUp()]; } },
+    fresh: { button: btnFresh, label: btnFresh, kept: () => { const kept = readStored(); return goesOnIn(kept, shownPick) ? kept : null; }, get key() { return CG_WORDS.fresh[fourUp()]; } },
+    chapter: { button: btnChapter, label: $('btn-chapter-text'), kept: readStoredHere, get key() { return CG_WORDS.restart[fourUp()]; } },
   };
   let sure = null;                // the entry of twoStep that waits for its second press
   let sureTimer = 0;
@@ -3845,7 +4105,7 @@ export function createHud(ctx) {
   function pressTwoStep(entry, act) {
     const second = sure === entry;
     unsure();
-    if (second || !beyondStart(readStored())) { act(); return; }
+    if (second || !beyondStart(entry.kept())) { act(); return; }
     sure = entry;
     wordTwoStep();
     sureTimer = setTimeout(unsure, SURE_MS);
@@ -3853,19 +4113,28 @@ export function createHud(ctx) {
   }
 
   /**
-   * The second line of the title's button, in its three forms: what the part that is played is (nothing is
-   * stored past its start and it was never finished), where a stored run goes on, or that it was finished and
+   * The second line of the title's button, in its three forms, of the chapter that is chosen: what it is (nothing
+   * is stored past its start and it was never finished), where a stored run goes on, or that it was finished and
    * in what time at the best.
    */
-  // Everything on the title that depends on what storage holds is said by this line and by the small button
-  // under it, and by nothing else: no class, attribute or display of another element follows it.
+  // Everything on the title that depends on what storage holds is said by this line, by the small button under
+  // it and by which half of the switch is chosen (aria-checked), and by nothing else: no class, style or display
+  // of another element follows it.
   function wordRoadButton() {
-    const goesOn = beyondStart(shownStored);
-    if (goesOn) {
+    for (let i = 0; i < pickHalves.length; i++) pickHalves[i].setAttribute('aria-checked', String(pickHalves[i].dataset.chapter === shownPick));
+    const goesOn = goesOnIn(shownStored, shownPick);
+    const later = CG_WORDS[shownPick] || null;
+    if (goesOn && fourUp()) {
+      // The chapter and the place, each on one line: where the button is narrow the line breaks at the dot.
+      setPhrases(roadLine, t('campaign.title.continueAt', { chapter: t(`campaign.chapter.${shownPick}`), name: placeName(shownStored) }));
+    } else if (goesOn) {
       // The place keeps to one line: where the button is narrow the line breaks before it.
       const place = document.createElement('span');
       place.textContent = placeName(shownStored);
       setFramed(roadLine, t('campaign.title.continue'), { name: place });
+    } else if (later) {
+      const done = shownRecord && shownRecord.done && shownRecord.best > 0;
+      setPhrases(roadLine, done ? t(later.done, { time: formatTime(shownRecord.best), n: shownRecord.lamps | 0 }) : t(later.about));
     } else if (shownRecord && shownRecord.done && shownRecord.best > 0) {
       // (A result kept from before lamps were counted has none: its line says the time alone.)
       const lamps = shownRecord.lamps | 0;
@@ -3885,11 +4154,12 @@ export function createHud(ctx) {
     const beyond = beyondStart(shownStored);
     const ended = screen === 'chapterend';
     const failed = ended && !!(shownEnd && shownEnd.failed);
-    btnFresh.hidden = !(screen === 'title' && beyond);
+    btnFresh.hidden = !(screen === 'title' && goesOnIn(shownStored, shownPick));
     btnRestart.hidden = !(screen === 'pause' && !road);
     btnChapter.hidden = !(screen === 'pause' && road);
     btnPauseRetry.hidden = !(screen === 'pause' && road && beyond);
     btnRetry.hidden = !failed;
+    btnNext.hidden = !(ended && !failed && nextChapter());
     btnWalk.hidden = !(ended && !failed);
   }
 
@@ -3902,6 +4172,30 @@ export function createHud(ctx) {
       line.textContent = t('hud.menu.noBest');
     }
     wordRoadButton();
+  }
+
+  /** What the second game's button does: the chosen chapter, from its stored place when it has one. */
+  function startRoad() {
+    events.emit('ui:start', { game: 'campaign', chapter: shownPick, ...goingOn(shownPick) });
+  }
+
+  /** A press on a half of the title's switch: it is chosen; the one that is chosen starts (whoever saw nothing start presses it again). */
+  function pressHalf(id) {
+    if (id === shownPick) startRoad();
+    else pickChapter(id);
+  }
+
+  /** That chapter is chosen, and the choice is kept. The next Enter plays it. */
+  function pickChapter(id) {
+    unsure();
+    if (ctx.campaign && typeof ctx.campaign.choose === 'function') ctx.campaign.choose(id);
+    shownStored = readStored();
+    shownPick = id;
+    shownRecord = (ctx.campaign && ctx.campaign.record(id)) || null;
+    showRoadParts();
+    wordRoadButton();
+    focusOn($('btn-campaign'));
+    events.emit('ui:click', {});
   }
 
   function fillTitle(data) {
@@ -3963,14 +4257,19 @@ export function createHud(ctx) {
     const end = shownEnd;
     const failed = !!end.failed;
     const beyond = failed && beyondStart(shownStored);
-    $('end-chapter').textContent = end.chapter ? chapterLine(end.chapter) : '';
+    const own = (!failed && END_WORDS[end.chapter]) || null;
+    const last = own && own.place ? lastPlace() : null;
+    $('end-chapter').textContent = last ? `${t('campaign.end.done')}${PHRASE_JOIN}${placeName(last)}` : end.chapter ? chapterLine(end.chapter) : '';
+    // A chapter with one after it leads on by its first button; the last one says that more is being made.
+    const next = failed ? null : nextChapter();
+    $('btn-next-text').textContent = next ? t('campaign.end.nextChapter', { name: t(`campaign.chapter.${next}`) }) : '';
     const after = $('end-next');
-    after.hidden = failed;
+    after.hidden = failed || !!next;
     after.dataset.i18n = CG_WORDS.next[fourUp()];
     after.textContent = t(CG_WORDS.next[fourUp()]);
     // A run with companions that arrived (owner's decision H-10): a lamp for each survivor, lit for those who
     // arrived, in their colour with their shape; the time; the metres of the way; and no count of anybody's
-    // (the times down and the retries are the result of a run of one). The lamps are elements of the page from
+    // (the times down and the retries are the result of a run of one, and of chapter 2: its own words say so). The lamps are elements of the page from
     // the start: they are shown and lit, never made.
     const lamps = failed || !end.lamps ? [] : end.lamps;
     const four = lamps.length > 0;
@@ -3978,11 +4277,11 @@ export function createHud(ctx) {
     // A chapter that ends at the bus says who is on it, and names who is not (owner's decision L-6).
     const byBus = four && Array.isArray(end.aboard);
     const label = $('end-lamps-row').firstElementChild;
-    label.dataset.i18n = byBus ? 'campaign.squad.end.aboard' : 'campaign.squad.end.lamps';
+    label.dataset.i18n = byBus ? 'campaign.squad.end.aboard' : own ? own.lamps : 'campaign.squad.end.lamps';
     label.textContent = t(label.dataset.i18n);
     $('end-metres-row').hidden = !four;
-    $('end-downs-row').hidden = failed || four;
-    $('end-retries-row').hidden = failed || four;
+    $('end-downs-row').hidden = failed || (four && !(own && own.counts));
+    $('end-retries-row').hidden = failed || (four && !(own && own.counts));
     const lampNodes = $('end-lamps').children;
     for (let i = 0; i < lampNodes.length; i++) {
       const node = lampNodes[i];
@@ -4007,16 +4306,19 @@ export function createHud(ctx) {
     // Where the next try begins and with what: the failed run's result says it (`next`: the stored
     // checkpoint with the health a start there gives, or the chapter's start).
     const from = $('end-from');
-    const next = failed ? end.next : null;
+    const tryAt = failed ? end.next : null;
     let line = '';
     let names = false;
-    if (next && next.beyond === true) {
+    if (tryAt && tryAt.beyond === true) {
       // "At least" is the rules' promise for every start beyond the first (stored().floor), not the health
       // this one start happens to give: with 62 stored the line read "at least 62 health".
-      const floor = shownStored && shownStored.floor > 0 ? Math.min(shownStored.floor, next.health) : next.health;
-      if (floor > 0) line = t('campaign.end.from', { name: placeName(next), n: Math.round(floor), time: formatTime(next.clock) });
-    } else if (next) {
-      line = t('campaign.end.fromStart', { name: placeName(next) });
+      const floor = shownStored && shownStored.floor > 0 ? Math.min(shownStored.floor, tryAt.health) : tryAt.health;
+      if (floor > 0) line = t('campaign.end.from', { name: placeName(tryAt), n: Math.round(floor), time: formatTime(tryAt.clock) });
+    } else if (tryAt) {
+      line = t('campaign.end.fromStart', { name: placeName(tryAt) });
+    } else if (own) {
+      line = leftLine(lamps.filter((l) => !l.lit).map((l) => l.id), own.left);
+      names = line !== '';
     } else if (byBus) {
       line = leftLine(end.left);
       names = line !== '';
@@ -4035,8 +4337,9 @@ export function createHud(ctx) {
     root.dataset.end = shownEnd.failed ? 'failed' : 'done';
     $('end-time').textContent = formatTime(shownEnd.time);
     // Enter does the first thing a player wants there: back to the checkpoint after a failure; after an
-    // arrival, the title (walking the chapter again is the other button, a choice and not a reflex).
-    primaryButton.chapterend = shownEnd.failed ? btnRetry : $('btn-quit');
+    // arrival, on into the chapter after it, or, where none is, the title (walking the chapter again is the
+    // other button, a choice and not a reflex).
+    primaryButton.chapterend = shownEnd.failed ? btnRetry : nextChapter() ? btnNext : $('btn-quit');
     wordChapterEnd();
   }
 
@@ -4086,13 +4389,14 @@ export function createHud(ctx) {
     root.dataset.game = ctx.game === 'campaign' && screen !== 'title' ? 'campaign' : 'wave';
     // How a chapter ended belongs to its end screen alone (fillChapterEnd sets it below).
     if (screen !== 'chapterend') delete root.dataset.end;
-    if (screen === 'chapterend') shownEnd = { failed: !!(data && data.failed), aboard: data ? data.aboard : null };      // the spine's title is worded below, from this
+    if (screen === 'chapterend') shownEnd = { failed: !!(data && data.failed), aboard: data ? data.aboard : null, chapter: data ? data.chapter : null };      // the spine's title is worded below, from this, and the way on is offered
     focusWanted = null;             // a request left over from the screen before belongs to that screen
     unsure();                       // ... and so does a first press that waited for its second
     // Storage is read for the title, every time it comes up, and for a campaign run's own screens: never
     // on a screen of the wave game.
-    if (screen === 'title' || (screen && ctx.game === 'campaign')) shownStored = readStored();
-    if (screen === 'title') shownRecord = readRecord();
+    if (screen === 'title') shownStored = readStored();
+    else if (screen && ctx.game === 'campaign') shownStored = readStoredHere();
+    if (screen === 'title') readPick();
     setView('main');
     for (let i = 0; i < screenParts.length; i++) {
       screenParts[i].node.hidden = !screen || screenParts[i].screens.indexOf(screen) < 0;
@@ -4138,12 +4442,17 @@ export function createHud(ctx) {
   $('btn-start').addEventListener('click', () => events.emit('ui:start', {}));
   // The second game's button goes on from a checkpoint past the start when one is stored at the press, and
   // begins the chapter otherwise. 'resume' starts at the stored checkpoint; 'retry' also counts the line of
-  // play that is given up for it (src/campaign/checkpoint.js).
-  $('btn-campaign').addEventListener('click', () => events.emit('ui:start', beyondStart(readStored()) ? { game: 'campaign', resume: true } : { game: 'campaign' }));
-  btnFresh.addEventListener('click', () => pressTwoStep(twoStep.fresh, () => events.emit('ui:start', { game: 'campaign' })));
-  btnRetry.addEventListener('click', () => events.emit('ui:start', { game: 'campaign', resume: true, [CG_AGAIN]: true }));
-  btnWalk.addEventListener('click', () => events.emit('ui:start', { game: 'campaign' }));
-  btnPauseRetry.addEventListener('click', () => events.emit('ui:start', { game: 'campaign', resume: true, retry: true }));
+  // play that is given up for it (src/campaign/checkpoint.js). Each of them says which chapter it means: the
+  // title's two the one that is chosen, the others the one that is on. A start in one chapter while a place of the
+  // other is stored asks nothing: that place is given up only when this chapter reaches one of its own.
+  $('btn-campaign').addEventListener('click', startRoad);
+  for (const half of pickHalves) half.addEventListener('click', () => pressHalf(half.dataset.chapter));
+  btnFresh.addEventListener('click', () => pressTwoStep(twoStep.fresh, () => events.emit('ui:start', { game: 'campaign', chapter: shownPick })));
+  // The finished screen of a chapter that has one after it leads on by one press.
+  btnNext.addEventListener('click', () => { const id = nextChapter(); if (id) events.emit('ui:start', { game: 'campaign', chapter: id, ...goingOn(id) }); });
+  btnRetry.addEventListener('click', () => events.emit('ui:start', { game: 'campaign', chapter: chapterOn(), resume: true, [CG_AGAIN]: true }));
+  btnWalk.addEventListener('click', () => events.emit('ui:start', { game: 'campaign', chapter: chapterOn() }));
+  btnPauseRetry.addEventListener('click', () => events.emit('ui:start', { game: 'campaign', chapter: chapterOn(), resume: true, retry: true }));
   btnChapter.addEventListener('click', () => pressTwoStep(twoStep.chapter, () => events.emit('ui:restart', {})));
   $('btn-resume').addEventListener('click', () => events.emit('ui:resume', {}));
   $('btn-again').addEventListener('click', () => events.emit('ui:restart', {}));
@@ -4176,6 +4485,11 @@ export function createHud(ctx) {
     } else if (onButton && e.repeat && (e.key === ' ' || e.key === 'Enter')) {
       // A key held since the fight (Space to jump) auto-repeats onto the freshly focused button;
       // only a new press may activate it.
+      e.preventDefault();
+    } else if (onButton && (e.key === 'ArrowLeft' || e.key === 'ArrowRight') && (e.target.id === 'btn-campaign' || pickHalves.includes(e.target))) {
+      // Left/Right on the second game's button or on its switch chooses the chapter beside.
+      const at = pickHalves.findIndex((half) => half.dataset.chapter === shownPick) + (e.key === 'ArrowRight' ? 1 : -1);
+      if (pickHalves[at] && !e.repeat) pickChapter(pickHalves[at].dataset.chapter);
       e.preventDefault();
     } else if (onButton && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
       // Up/Down walk the visible buttons, like a console menu.
@@ -4280,6 +4594,7 @@ export function createHud(ctx) {
     wordCount();
     wordGoal();
     wordDown();
+    wordSaid();
     if (cg && cg.verb.v === CG_MATE) cg.verb.v = null;       // the prompt on a companion: the next frame words it again
     if (cg && cg.healVerb.v === CG_MATE) cg.healVerb.v = null;   // and the medicine's ring, where it names one
     showLanguage();

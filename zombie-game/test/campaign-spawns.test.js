@@ -301,6 +301,26 @@ test('orders for the side "entry" go to a yard at once; a drop order takes back 
   assert.equal(spawns.stats.dropped, 2);
 });
 
+test('orders that come one after the other: once one has a place no other of them looks for one for so long; all the others do', () => {
+  const survivors = [{ x: 0, z: -224, alive: true }];
+  const spawns = createSpawns(level, fieldsFor(survivors), D, mulberry32(11));
+  const one = { ...order('entry', 'more'), apart: 0.6 };
+  spawns.take([one, one, one, order('entry', 'hold'), one]);
+  const at = { more: [], hold: [] };
+  for (let i = 0; i < 40; i++) for (const p of spawns.update(0.1, survivors)) at[p.why].push(i);
+  assert.equal(at.more.length, 4);
+  assert.ok(at.more.slice(1).every((t, i) => t - at.more[i] >= 6), at.more.join());
+  assert.ok(at.more[1] - at.more[0] < 9 && at.hold[0] < 3, 'and not longer, and nobody else waits for them');
+  // Nothing of it is left to the next try.
+  spawns.take([one]);
+  assert.ok(spawns.update(0.1, survivors).length <= 1);
+  spawns.clear();
+  spawns.take([one, order('entry', 'hold')]);
+  let left = 0;
+  for (let i = 0; i < 4; i++) left += spawns.update(0.1, survivors).filter((p) => p.why === 'more').length;
+  assert.equal(left, 1);
+});
+
 test('the dead are left out: only the living are hidden from and measured from', () => {
   const a = person(walk[300]);
   const b = { ...person(walk[120]), alive: false };
@@ -339,6 +359,8 @@ test('which Standers stand: each spot with probability 0.6, one in ten a runner,
   // By the stream's own numbers: under 0.6 it stands, and the next draw under 0.1 makes it a runner.
   const fixed = (list) => { let i = 0; return () => list[i++]; };
   assert.deepEqual(drawStanders(4, S, fixed([0.59, 0.5, 0.6, 0.0, 0.09, 0.99, 0.2])), ['walker', null, 'runner', null]);
+  assert.equal(S.sure, 0, 'no place is sure of one but where a level says so');
+  assert.deepEqual(drawStanders(4, { ...S, sure: 2 }, fixed([0.7, 0.5, 0.8, 0.05, 0.9, 0.59, 0.2])), ['walker', 'runner', null, 'walker']);
 });
 
 test('when a Stander is created, when it is skipped', () => {

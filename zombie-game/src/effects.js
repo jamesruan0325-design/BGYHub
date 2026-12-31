@@ -1747,7 +1747,7 @@ export function createEffects(ctx) {
 
   function onZombieSpawn(e) {
     const zombie = e && e.zombie;
-    if (!zombie || !zombie.pos) return;
+    if (!zombie || !zombie.pos || e.quiet) return;
     dirtBurst(zombie.pos.x, zombie.pos.z, zombie.radius > 0 ? clamp(zombie.radius / 0.38, 0.8, 2.8) : 1);
   }
 

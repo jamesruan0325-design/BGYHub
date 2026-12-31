@@ -79,7 +79,7 @@ test('what is collected in the page: the events, who fell while the bus was bein
   const at = { time: 100, clock: 90, tries: 1 };
   const campaign = {
     part: (id) => (id === 'bus' ? bus : null), snapshot: () => ({ clock: at.clock, checkpoint: { reached: 'hall', resumed: true } }),
-    chapter: { level: { zoneAt: (x, z) => (z < -285 ? { id: 'yard' } : null) } },
+    chapter: { level: { events: [{ kind: 'gate', zone: 'road' }, { kind: 'bus', zone: 'yard' }], zoneAt: (x, z) => (z < -285 ? { id: 'yard' } : null) } },
   };
   const c = collectBus({ hear: (name, fn) => { heard[name] = fn; }, now: () => at.time, tryNo: () => at.tries, campaign, ctx: { player, zombies, survivors: [player, { alive: true }, { alive: true, downed: true }, { alive: false }] } });
   heard['campaign:squad:down']({ who: 'hui' });

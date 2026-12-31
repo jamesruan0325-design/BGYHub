@@ -9,6 +9,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { CONFIG } from '../src/config.js';
+import { mulberry32 } from '../src/mathutil.js';
 import { compileLevel } from '../src/campaign/level.js';
 import { LEVEL_YARD } from '../src/campaign/levels/c1-oldstreet.js';
 import { createPacing } from '../src/campaign/pacing.js';
@@ -408,14 +409,18 @@ inYard('places: wherever in the yard the player stands while the clock runs, the
 test('places: to stand at the wall by the fuse box and do nothing is no way through the hold', () => yard(() => noLead(() => {
   // The horde of the road, and a player who has the bus started, stands there and fires nothing.
   let fell = 0;
-  for (const seed of [1, 2, 3]) {
-    const s = hall({ horde: true, seed }).go();
-    s.use();
-    s.ctx.debug.god = false;
-    s.put(-7.5, -286, NORTH);
-    for (let i = 0; i < 95 * 60 && s.ended.length === 0 && s.bus().state !== 'open' && !s.player.downed; i++) s.step();
-    if (s.player.downed || s.ended.length > 0) fell += 1;
-  }
+  const random = Math.random;
+  try {
+    for (const seed of [1, 2, 3]) {
+      Math.random = mulberry32(seed + 2000);          // the horde draws from here; seeded so that a run repeats
+      const s = hall({ horde: true, seed }).go();
+      s.use();
+      s.ctx.debug.god = false;
+      s.put(-7.5, -286, NORTH);
+      for (let i = 0; i < 95 * 60 && s.ended.length === 0 && s.bus().state !== 'open' && !s.player.downed; i++) s.step();
+      if (s.player.downed || s.ended.length > 0) fell += 1;
+    }
+  } finally { Math.random = random; }
   assert.ok(fell >= 2, `down in ${fell} of 3`);
 })));
 
@@ -563,7 +568,8 @@ inYard('leaving: the player who is in stays at the door, whatever the keys say, 
   const { place } = s.part('bus');
   assert.ok(Math.hypot(s.player.pos.x - place.x, s.player.pos.z - place.z) < 1);
   const eye = s.ctx.camera.position;
-  assert.ok(Math.hypot(eye.x - B.seatView.x, eye.z - B.seatView.z) < 0.3 && eye.z < place.z, 'behind the door');
+  const seat = s.campaign.chapter.level.events.find((e) => e.kind === 'bus').seat;
+  assert.ok(Math.hypot(eye.x - seat.x, eye.z - seat.z) < 0.3 && eye.z < place.z, 'behind the door');
 });
 
 // ---- what the player reads --------------------------------------------------------------------------------
@@ -663,7 +669,7 @@ inYard('the Lamp-Snuffer is asked for once, in the yard, at its second of the cl
   specials.callOff = (...a) => { calls.push(['off', a[0], Math.round(s.bus().t)]); };
   try { s.until(() => s.bus().state === 'open', 100); } finally { Object.assign(specials, { call, callOff }); }
   assert.deepEqual(calls, [['call', 'snuffer', 'yard', B.snuffer], ['off', 'snuffer', B.tries.at(-1)]]);
-  assert.ok(C.specials.mole.notUnder.includes('yard'), 'no Mole under the yard');
+  assert.ok(s.campaign.chapter.level.dig.never.includes('yard'), 'no Mole under the yard');
 });
 
 inYard('the hold as it is played: nobody is made in anybody\'s view, all of them come from the level\'s places, the runners at the tries that fail', () => {

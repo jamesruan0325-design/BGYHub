@@ -109,14 +109,16 @@ function calmWanted() {
  *   settle()           what the end screen looks at, however the scene ended or if none was shown:
  *                      the bus out on the ring road, going away
  *   drop()             the run is left: the bus's collider stands again
+ *   forget()           the chapter goes for good, and its bus with it
  */
 export function createBusOut(ctx, host) {
   const N = CONFIG.campaign.bus;
   const W = N.leave;
   const player = ctx.player;
   let way = null;
-  let wayOf = null;              // the bus the way was made for: a chapter has one
+  let wayOf = null;              // the bus the way was made for: a chapter that is loaded has one
   let bus = null;
+  let event = null;              // the level's record of it: its seat, and the eye that sees it off
   let body = null;               // the bus's collider, which stands where the bus stood
   let t = 0;
   let over = false;
@@ -134,12 +136,13 @@ export function createBusOut(ctx, host) {
     const chapter = host.chapter;
     bus = chapter ? chapter.world.bus : null;
     if (!bus) return;
+    event = chapter.level.events.find((e) => e.kind === 'bus');
     if (wayOf !== bus) { way = createWay(bus.state, W); wayOf = bus; }
     t = 0;
     over = false;
     still = calmWanted();
     // Eyes that rest far aside of the door are there at once: a scene does not whirl anybody round.
-    const door = (N.seatView.yaw * Math.PI) / 180;
+    const door = (event.seat.yaw * Math.PI) / 180;
     looked = Math.cos(player.yaw - door) > 0.4 ? player.yaw : door;
     bus.setWarning(false);
     way.at(0, at);
@@ -227,7 +230,7 @@ export function createBusOut(ctx, host) {
     let fov = CONFIG.player.fov;
     if (!still && t < W.inside) {
       // From inside, the eyes turned to the door, going with the bus.
-      const V = N.seatView;
+      const V = event.seat;
       const k = smooth(t / (W.inside * 0.6));
       let turn = (V.yaw * Math.PI) / 180 - looked;
       turn = Math.atan2(Math.sin(turn), Math.cos(turn));
@@ -241,7 +244,7 @@ export function createBusOut(ctx, host) {
       // From the yard. The view leads the nose at first and rests on the tail lamps at the end.
       const k = still ? 1 : smooth((t - W.inside) / (W.time - W.inside - 0.4));
       const along = W.look[0] + (W.look[1] - W.look[0]) * k;
-      camera.position.set(W.eye[0], W.eye[1], W.eye[2]);
+      camera.position.set(event.eye[0], event.eye[1], event.eye[2]);
       camera.lookAt(placeX(along, 0), W.look[2], placeZ(along, 0));
       const wide = W.fov[0] + (W.fov[1] - W.fov[0]) * k;
       // On a page taller than wide the same angle is taken across, as far as the picture bears it.
@@ -264,6 +267,7 @@ export function createBusOut(ctx, host) {
     begin, step, settle,
     skip() { if (bus && !over && t >= W.skip) over = true; return over; },
     drop() { if (body) body.active = true; body = null; bus = null; over = false; },
+    forget() { way = null; wayOf = null; event = null; },
     get on() { return !!bus && !over; },
     get t() { return t; },
     get still() { return still; },

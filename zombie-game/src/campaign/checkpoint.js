@@ -54,12 +54,14 @@
 // It carries `downsAll` as well: the times down in every try since the chapter was begun (D-10).
 // The times down of a try that fails after its checkpoint would go with that try; they are kept
 // on the stored checkpoint's tally instead, and every later checkpoint carries them on. A failed
-// run's result says in `next` where the next try starts and with what.
+// run's result says in `next` where the next try starts and with what. Where no place of the chapter
+// is stored (another chapter's place on the way is kept, or storage takes nothing), this page keeps
+// the tally until a place takes it or the chapter is begun anew.
 //
 // What leaves this part (src/events.js): 'campaign:checkpoint'; snapshot(), which
-// campaign.snapshot() carries as `checkpoint`; stored() and record() for the screens.
+// campaign.snapshot() carries as `checkpoint`; stored(), record() and picked() for the screens.
 import { CONFIG } from '../config.js';
-import { writeCheckpoint, readCheckpoint, readSave, finishChapter, countRetry, chapterRecord } from './save.js';
+import { writeCheckpoint, readCheckpoint, readSave, readCarry, readPick, writePick, finishChapter, countRetry, chapterRecord } from './save.js';
 
 /**
  * A list of draws made for a shorter list of spots, filled up with nothing: how a checkpoint that
@@ -103,6 +105,41 @@ export function resumeGuns(weapons, beyond, magazines = CONFIG.campaign.rules.re
 }
 
 /**
+ * What a chapter is begun with where it is not the pistol alone (CONFIG.campaign.kit): the kit
+ * itself, and on top what the last finished run of the chapter before it brought (`carry`, as
+ * src/campaign/save.js keeps it; null when there is none). It can only add: a gun the kit does not
+ * have, with the reserve it had there and at least the one it is found with; the grenades and the
+ * medicine boxes where they were more. Every magazine is full. A gun this build does not have is
+ * left out. Nothing of `carry` is changed.
+ * @returns null for a chapter without a kit, else {weapons, boxes, added, left}: the guns and the
+ *   grenades in the form they are stored in ({current, grenades, guns: [{id, mag, reserve}]}), the
+ *   boxes in the player's pocket, what came on top ({guns: [id], grenades, boxes}: the two numbers
+ *   are what there is now, 0 where it is the kit's own), and the ids of the companions who were
+ *   left behind there
+ */
+export function kitFor(chapter, carry, kits = CONFIG.campaign.kit, defs = CONFIG.weapons, limits = { grenades: CONFIG.grenade.max, boxes: CONFIG.campaign.rules.box.carry }) {
+  const kit = kits ? kits[chapter] : null;
+  if (!kit) return null;
+  const guns = [];
+  const add = (id, had) => {
+    const def = defs[id];
+    if (!def || guns.some((g) => g.id === id)) return false;
+    const endless = !Number.isFinite(def.reserveMax);
+    guns.push({ id, mag: def.magSize, reserve: endless ? null : Math.min(def.reserveMax, Math.max(def.reserveStart, had || 0)) });
+    return true;
+  };
+  for (const id of kit.guns) add(id, 0);
+  const added = { guns: [], grenades: 0, boxes: 0 };
+  if (carry) for (const g of carry.guns) if (add(g.id, g.reserve)) added.guns.push(g.id);
+  const more = (own, had, most) => Math.min(most, Math.max(own, had));
+  const grenades = more(kit.grenades, carry ? carry.grenades : 0, limits.grenades);
+  const boxes = more(kit.boxes, carry ? carry.boxes : 0, limits.boxes);
+  if (grenades > kit.grenades) added.grenades = grenades;
+  if (boxes > kit.boxes) added.boxes = boxes;
+  return { weapons: { current: kit.hand, grenades, guns }, boxes, added, left: carry ? carry.left.slice() : [] };
+}
+
+/**
  * Are the draws of a stored checkpoint (guns, things, sleepers) as many as `spots` of its level
  * ({weapon, item, dormant}; the level as written or as built, the lists are alike)? Drawn for
  * other spots, it is a checkpoint of another level's: no run goes on from it, and no screen
@@ -123,7 +160,11 @@ export function drawsFit(draws, spots, grown = {}) {
  *     beyond      true when this run started at a checkpoint beyond the chapter's start
  *     sealed      true when it started at one that is a room on the way (`shut`)
  *     armed       null, or what this run starts armed with, in the stored form: the guns of
- *                 `resume`, loaded beyond the chapter's start (resumeGuns), with its grenades
+ *                 `resume`, loaded beyond the chapter's start (resumeGuns), with its grenades;
+ *                 or those of `kit`. Null: with what every game starts with
+ *     kit         null, or what a run from the beginning of a chapter that has a kit starts with
+ *                 (kitFor above). A start from the stored beginning has none: what was given then
+ *                 is in the checkpoint
  *     reached     the id of the last checkpoint of this run
  *     retries     how often this line of play failed and was taken up again
  *     stored()    for the screens: null, or {chapter, id, zh, en, beyond, time, downs, retries,
@@ -135,6 +176,7 @@ export function drawsFit(draws, spots, grown = {}) {
  *                 with reserve null for an endless one (resumeGuns: loaded beyond the start)
  *     record(id)  for the screens: null when the save holds nothing of chapter `id`, or
  *                 {done, best}: whether it was finished, and the least clock of a finished run
+ *     picked()    for the title: the id of the chapter it chooses; choose(id) chooses one and keeps it
  *     write(id)   stores the run as it stands as the checkpoint `id` of the level. Returns true
  *                 when storage took it. The part calls it itself; a tool may
  */
@@ -143,6 +185,7 @@ export function createCheckpoint(ctx, host) {
   const R = CONFIG.campaign.rules;
   let chapter = null;
   let resume = null;
+  let kit = null;             // what a run from the beginning is given (kitFor)
   let sealed = false;         // `resume` lies in a room on the way, whose shutter is down
   let reached = null;         // the level's checkpoint record that was reached last
   let waiting = [];           // the level's checkpoints still ahead
@@ -151,6 +194,7 @@ export function createCheckpoint(ctx, host) {
   let refused = 0;            // writes storage would not take
   let lost = 0;               // times down in tries that failed, after the checkpoint this line of play went on from
   let live = false;           // a run was entered and has neither ended nor been left
+  let unkept = null;          // {chapter, retries, downsAll}: the tally of a line of play of which no place is stored
 
   const named = (level, id) => level.checkpoints.find((cp) => cp.id === id) || null;
   /** The checkpoint a chapter begins at: the one called 'start', or the first of the list. */
@@ -158,23 +202,34 @@ export function createCheckpoint(ctx, host) {
   /** Times the player has gone down in this run, as the survivor part counts them. */
   const downsNow = () => { const s = host.part('survivor'); return s ? s.downs : 0; };
 
+  /** One more retry of the chapter `id`: on the stored checkpoint's tally, or here where there is none to count it on. */
+  function again(id, downsAll = 0) {
+    const was = unkept && unkept.chapter === id ? unkept : { retries: 0, downsAll: 0 };
+    const had = chapter && chapter.id === id ? retries : 0;
+    unkept = countRetry(id, downsAll) ? null : { chapter: id, retries: Math.max(was.retries, had) + 1, downsAll: Math.max(was.downsAll, downsAll) };
+  }
+
   function enter(c, payload) {
+    // A run given up for its checkpoint counts as one that failed: one more retry on the stored
+    // tally, and its times down are kept there (the survivor part, which enters after this one,
+    // still holds them).
+    if (!payload || !payload.resume) unkept = null;
+    else if (payload.retry && live) again(c.id, lost + downsNow());
+    else if (payload.retry) countRetry(c.id, 0);        // (no run was given up here: there is only what is stored to count on)
     chapter = c;
     resume = null;
+    kit = null;
     sealed = false;
     retries = 0;
     wrote = 0;
     refused = 0;
     const level = c.level;
     reached = startOf(level.checkpoints);
-    // A run given up for its checkpoint counts as one that failed: one more retry on the stored
-    // tally, and its times down are kept there (the survivor part, which enters after this one,
-    // still holds them).
-    const givenUp = live ? lost + downsNow() : undefined;
     lost = 0;
     live = true;
+    // Whoever leaves this run for the title finds its chapter chosen there.
+    choose(c.id);
     if (payload && payload.resume) {
-      if (payload.retry) countRetry(c.id, givenUp);
       const kept = readCheckpoint();
       const at = kept && kept.chapter === c.id ? named(level, kept.id) : null;
       // A checkpoint this build cannot place (another level's, an edited one) is no checkpoint:
@@ -198,7 +253,12 @@ export function createCheckpoint(ctx, host) {
         const spot = at.spawn[0];
         host.place(spot.x, spot.z, Number.isFinite(at.yaw) ? at.yaw : level.start.yaw, kept.time);
       }
+      if (unkept && unkept.chapter === c.id) {
+        retries = Math.max(retries, unkept.retries);
+        lost = Math.max(lost, unkept.downsAll - (resume ? kept.tally.downs : 0));
+      }
     }
+    if (!resume) kit = kitFor(c.id, readCarry(host.before(c.id)));
     // What lies ahead: every checkpoint farther along the way than the one the run begins at.
     waiting = level.checkpoints.filter((cp) => cp !== reached && cp.metres !== null && (reached === null || cp.metres > reached.metres));
   }
@@ -214,12 +274,16 @@ export function createCheckpoint(ctx, host) {
       }
       events.emit('campaign:checkpoint', said(reached, 'resume'));
     } else if (reached) {
-      write(reached.id);
+      // One place is stored. A place on the way of another chapter is not given up for this one's
+      // beginning, which is nothing yet: it goes when this run reaches a place of its own.
+      const kept = stored();
+      if (kept && kept.beyond && kept.chapter !== chapter.id) events.emit('campaign:checkpoint', said(reached, 'start', false));
+      else write(reached.id);
     }
   }
 
   // `time` is the chapter's clock (the one the first shutter starts and the result reports).
-  const said = (cp, how) => ({ id: cp.id, zh: cp.zh, en: cp.en, time: host.run.clock, how, stored: how !== 'refused' });
+  const said = (cp, how, kept = how !== 'refused') => ({ id: cp.id, zh: cp.zh, en: cp.en, time: host.run.clock, how, stored: kept });
 
   function write(id) {
     if (!chapter || !host.playing) return false;
@@ -303,11 +367,27 @@ export function createCheckpoint(ctx, host) {
       } else {
         for (const s of host.squad) if (s.alive !== false && !s.standIn) lamps += 1;
       }
-      finishChapter(result.chapter, { lamps, time: result.time }, endOf(result.chapter));
+      finishChapter(result.chapter, { lamps, time: result.time }, endOf(result.chapter), handOn(result), host.next(result.chapter) || result.chapter);
+      unkept = null;
     } else if (result.failed) {
-      countRetry(result.chapter, result.downsAll);
+      again(result.chapter, result.downsAll);
       result.next = nextStart(result.chapter);
     }
+  }
+
+  /**
+   * What a finished run hands to the chapter after it (kitFor reads it): the guns, the grenades and
+   * the boxes the player has at the end, and which companions did not arrive. Null where no chapter
+   * comes after, or that one is begun with the pistol alone.
+   */
+  function handOn(result) {
+    const next = host.next(result.chapter);
+    const survivor = host.part('survivor');
+    if (!next || !CONFIG.campaign.kit[next] || !survivor || !ctx.weapons || typeof ctx.weapons.snapshot !== 'function') return null;
+    const { grenades, guns } = ctx.weapons.snapshot();
+    const arrived = result.arrived || [];
+    const left = host.squad.slice(1).map((s) => s.id).filter((id) => !arrived.includes(id));
+    return { from: result.chapter, guns, grenades, boxes: survivor.boxes, left };
   }
 
   /** The run was left for the title or the wave game: nothing of it is given up later. */
@@ -354,6 +434,27 @@ export function createCheckpoint(ctx, host) {
   }
 
   /**
+   * The chapter the title chooses, by its id: the one that was chosen, begun or led on to last. A save that
+   * does not say (nothing was played, or before there were two) has the one a stored place on the way
+   * lies in, else the first that was not finished.
+   */
+  function picked() {
+    const kept = readPick();
+    if (kept && host.source(kept)) return kept;
+    const place = stored();
+    if (place && place.beyond) return place.chapter;
+    let id = host.first;
+    for (let next = host.next(id); next && (chapterRecord(id, endOf(id)) || {}).done; next = host.next(id)) id = next;
+    return id;
+  }
+
+  /** Chooses a chapter for the title. Nothing is written where it is chosen already: a first run of the first leaves the save as it was. */
+  function choose(id) {
+    if (!host.source(id)) return false;
+    return picked() === id || writePick(id);
+  }
+
+  /**
    * Where the next try of a chapter starts, and with what: {id, zh, en, beyond, health, clock}.
    * The stored checkpoint; with nothing stored (storage refused it), the chapter's start.
    */
@@ -373,18 +474,20 @@ export function createCheckpoint(ctx, host) {
     return {
       reached: reached ? reached.id : null, resumed: !!resume, retries, wrote, refused, downsAll: lost + downsNow(),
       ahead: waiting.map((cp) => cp.id),
+      ...(kit ? { kit: { guns: kit.weapons.guns.map((g) => g.id), grenades: kit.weapons.grenades, boxes: kit.boxes, added: kit.added, left: kit.left } } : null),
     };
   }
 
   return {
     name: 'checkpoint',
-    enter, ready, step, end, leave, snapshot, stored, write,
+    enter, ready, step, end, leave, snapshot, stored, write, picked, choose,
     record: (id) => chapterRecord(id, endOf(id)),
     get resume() { return resume; },
     get beyond() { return beyond(); },
     /** This run started in a room on the way, whose shutter is down behind it. */
     get sealed() { return sealed; },
-    get armed() { return resume ? resumeGuns(resume.weapons, beyond()) : null; },
+    get armed() { return resume ? resumeGuns(resume.weapons, beyond()) : kit ? kit.weapons : null; },
+    get kit() { return kit; },
     get reached() { return reached ? reached.id : null; },
     get retries() { return retries; },
   };

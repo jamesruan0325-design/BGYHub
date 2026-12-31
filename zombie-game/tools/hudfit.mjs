@@ -1,17 +1,18 @@
-// Does a screen fit? (design 8.6) Opens the built page at eight sizes in both languages (the title at
+// Does a screen fit? (design 8.6) Opens the built page at nine sizes in both languages (the title at
 // four more: three low upright phones and one low window), puts a screen up, and measures every part of it: no part may cross
 // another, and no text may be cut.
 //
-//   node tools/hudfit.mjs [--screen title|play|pause|result|all] [--root <built page>] [--shots <dir>]
+//   node tools/hudfit.mjs [--screen title|play|pause|result|scene|all] [--root <built page>] [--shots <dir>]
 //        [--json out.json] [--both] [--size 390x844] [--lang zh|en] [--state <name>]
 //
 //   --screen   which screen: the title (the default), the play HUD of a campaign run (`play`), the
-//              pause screen (`pause`), the screen a chapter ends on (`result`), or `all` four
+//              pause screen (`pause`), the screen a chapter ends on (`result`), the words under the scene
+//              chapter 2 ends with (`scene`), or `all` five
 //   --shots    also save a picture of every case there (title-fresh-1280x720-mouse-zh.png,
 //              play-<state>-1280x720-mouse-zh.png)
 //   --both     every size on the mouse page and on the touch page (32 cases), not only on the
 //              page a screen of that size normally is (16)
-//   --size, --lang, --state   only that size, language or state: for the edit loop (a size that is not in the
+//   --size, --lang, --state   only that size, language or state (or states: a,b): for the edit loop (a size that is not in the
 //              list is measured too: on the mouse page, or with --touch on the touch page)
 //
 // A part is one thing the player reads or presses: a line, a button, the card. Two parts cross
@@ -70,10 +71,11 @@ import { openGame, realErrors, screenshot } from './lib/browser.mjs';
 import { stringTables } from '../src/i18n.js';
 import { TROUBLE_REACH } from '../src/hud.js';
 
-/** The sizes of design 8.6, each with the page a screen of that size normally is. */
+/** The sizes of design 8.6, each with the page a screen of that size normally is, and the smallest phone on its side the game is made for. */
 export const SIZES = [
   { width: 1280, height: 720, touch: false },
   { width: 640, height: 360, touch: false },
+  { width: 640, height: 360, touch: true },
   { width: 844, height: 390, touch: true },
   { width: 667, height: 375, touch: true },
   { width: 800, height: 450, touch: false },
@@ -85,7 +87,7 @@ export const SIZES = [
  * Three low upright phones more, for the title alone: the title has to hold two games' buttons there, and under
  * 700 px of height it did not (at 568 px its pitch lay under the first button). And one low window wider than a
  * phone, where the controls card is set under the menu: at 500 x 600 the English pitch lay under the first
- * button. The other screens are measured at the eight sizes.
+ * button. The other screens are measured at the nine sizes.
  */
 export const TITLE_SIZES = [
   { width: 320, height: 568, touch: true },
@@ -99,8 +101,8 @@ export const TITLE_SIZES = [
 // column, and the controls card. `inside` names the boxes a text must stay within.
 const MENU = {
   scope: '#menu',
-  parts: ['#menu-title', '.seal', '#menu-main > p', '#menu-main > section > *', '#menu-actions > button', '#manual'],
-  inside: ['#menu-actions > button', '#manual', '#menu-col'],
+  parts: ['#menu-title', '.seal', '#menu-main > p', '#menu-main > section > *', '#menu-actions > button', '.pick-half', '#manual'],
+  inside: ['#menu-actions > button', '.pick-half', '#manual', '#menu-col'],
 };
 
 /** Runs in the page before each form: the title of a page that has stored nothing of a run, and nothing that moves. */
@@ -149,12 +151,32 @@ const BUS_RESULT = (aboard) => {
 /** The title of that chapter, never walked to its end, or finished with all four. */
 const YARD_TITLE = (finished) => {
   window.__game.ctx.config.campaign.yard = 1;
-  if (finished) window.localStorage.setItem('zombie-night:campaign', JSON.stringify({ v: 1, chapters: { c1: { done: true, lamps: 4, time: 5999, best: 5999, end: 'bus' } }, checkpoint: null, taught: [] }));
+  if (finished) window.localStorage.setItem('zombie-night:campaign', JSON.stringify({ v: 1, chapters: { c1: { done: true, lamps: 4, time: 5999, best: 5999, end: 'bus' } }, checkpoint: null, taught: [], pick: 'c1' }));
   window.__game.ctx.events.emit('ui:quit', {});
 };
-// A chapter that was finished, with nothing stored past its start: the title's third form, under the longest time.
+// A chapter that was finished, with nothing stored past its start: the title's third form, under the longest time. (A
+// save that says nothing of a choice has the chapter after it chosen: this one says that the first was chosen again.)
 const FINISHED = () => {
-  window.localStorage.setItem('zombie-night:campaign', JSON.stringify({ v: 1, chapters: { c1: { done: true, lamps: 0, time: 5999, best: 5999, end: 'bus' } }, checkpoint: null, taught: [] }));
+  window.localStorage.setItem('zombie-night:campaign', JSON.stringify({ v: 1, chapters: { c1: { done: true, lamps: 0, time: 5999, best: 5999, end: 'bus' } }, checkpoint: null, taught: [], pick: 'c1' }));
+};
+// Chapter 2 on the title. `how`: 'pick': chosen by a press on its half on a fresh page; 'led': the first was finished, as a
+// save from before there were two says it; 'done': both were, this one by all four under the longest time.
+const SECOND = (how) => {
+  const G = window.__game;
+  const done = { done: true, lamps: 4, time: 5999, best: 5999 };
+  if (how !== 'pick') window.localStorage.setItem('zombie-night:campaign', JSON.stringify({ v: 1, chapters: { c1: { ...done, end: 'bus' }, ...(how === 'done' ? { c2: done } : null) }, checkpoint: null, taught: [], ...(how === 'done' ? { pick: 'c2' } : null) }));
+  G.ctx.events.emit('ui:quit', {});
+  if (how === 'pick') document.querySelector('.pick-half[data-chapter="c2"]').click();
+};
+// A run of chapter 2, and one with its place of the longest name stored.
+const ROAD_2 = () => { window.__game.start({ game: 'campaign', chapter: 'c2' }); };
+const AT_STATION = () => { window.__game.start({ game: 'campaign', chapter: 'c2' }); window.__game.campaign.part('checkpoint').write('station'); };
+// The end of chapter 2: with so many in the storehouse, the player among them, and those who are not named in one line.
+const SECOND_RESULT = (inside) => {
+  const G = window.__game;
+  const all = ['you', 'zhou', 'hui', 'shitou'];
+  G.campaign.finish();
+  G.ctx.hud.showScreen('chapterend', { chapter: 'c2', done: true, failed: false, time: 5999, downs: 2, downsAll: 12, retries: 12, metres: 1555, arrived: all.slice(0, inside) });
 };
 // The failed screen as a result that says where the next try begins shows it (campaign:end's `next`): at the
 // checkpoint with the longest name, with three figures of health and the longest time; and at the start.
@@ -166,6 +188,15 @@ const FAILED_AT = (beyond) => {
     : { id: start.id, zh: start.zh, en: start.en, beyond: false, health: 100, clock: 0 };
   G.ctx.hud.showScreen('chapterend', { chapter: 'c1', done: false, failed: true, time: 5999, downs: 3, retries: 12, checkpoint: next.id, next });
 };
+
+// What is said under the scene chapter 2 ends with (src/campaign/storeout.js): each line with the one before it.
+const SAID = (lines) => {
+  const G = window.__game;
+  G.campaign.finish();                            // (its first words are said three seconds on: by then this form is measured)
+  G.ctx.events.emit('campaign:scene', { key: null, who: null, seconds: 0 });      // what the form before it said
+  for (const [key, who] of lines) G.ctx.events.emit('campaign:scene', { key: `campaign.squad.line.c2.${key}`, who, seconds: 2 });
+};
+const TOLD = [['dark', 'hui'], ['told', 'projectionist'], ['told2', 'projectionist'], ['give', 'shitou'], ['got', 'villager'], ['ask', 'zhou'], ['yes', 'projectionist']];
 
 /**
  * A screen: its forms, each a name and the steps that put it up (run in the page, in order), and its
@@ -190,6 +221,12 @@ export const SCREENS = {
       { name: 'done-record', steps: [[FINISHED], [QUIT], [RECORD]] },
       { name: 'yard', steps: [[YARD_TITLE, false]] },
       { name: 'yard-done', steps: [[YARD_TITLE, true]] },
+      // The other chapter chosen: by its half, by having finished the first, with a place stored in it, and finished.
+      { name: 'second', steps: [[SECOND, 'pick']] },
+      { name: 'second-led', steps: [[SECOND, 'led']] },
+      { name: 'second-stored', steps: [[AT_STATION], [QUIT], [RECORD]] },
+      { name: 'second-sure', steps: [[AT_STATION], [QUIT], [RECORD], [PRESS, 'btn-fresh']] },
+      { name: 'second-done', steps: [[SECOND, 'done'], [RECORD]] },
     ],
   },
   pause: {
@@ -199,6 +236,7 @@ export const SCREENS = {
       { name: 'road', steps: [[ROAD], [PAUSE]] },                               // a campaign run with nothing beyond the start stored: one way back, with its cost
       { name: 'market', steps: [[AT_MARKET], [PAUSE]] },                        // ... and with a checkpoint to go back to: two, each with its cost
       { name: 'sure', steps: [[AT_MARKET], [PAUSE], [PRESS, 'btn-chapter']] },
+      { name: 'station', steps: [[AT_STATION], [PAUSE]] },
     ],
   },
   result: {
@@ -216,6 +254,17 @@ export const SCREENS = {
       { name: 'bus-3', steps: [[ROAD], [BUS_RESULT, 3]], lamps: 4, lit: 3 },
       { name: 'bus-2', steps: [[ROAD], [BUS_RESULT, 2]], lamps: 4, lit: 2 },
       { name: 'bus-1', steps: [[ROAD], [BUS_RESULT, 1]], lamps: 4, lit: 1 },
+      // Chapter 2: all four in the storehouse, one of them, and a try that was lost behind its station.
+      { name: 'store-4', steps: [[ROAD_2], [SECOND_RESULT, 4]], lamps: 4, lit: 4 },
+      { name: 'store-1', steps: [[ROAD_2], [SECOND_RESULT, 1]], lamps: 4, lit: 1 },
+      { name: 'store-failed', steps: [[AT_STATION], [() => { window.__game.campaign.fail(); }]] },
+    ],
+  },
+  scene: {
+    scope: '.said', parts: ['.said p'], inside: ['.said', '#hud-root'],
+    forms: [
+      { name: 'dark', steps: [[ROAD_2], [SAID, [TOLD[0]]]], rows: 1 },
+      ...TOLD.slice(1).map((line, i) => ({ name: line[0], steps: [[ROAD_2], [SAID, i ? [TOLD[i], line] : [line]]], rows: i ? 2 : 1 })),
     ],
   },
 };
@@ -256,12 +305,13 @@ const SQUAD = [MATE('zhou', -1.8, 1.4), MATE('hui', 1.6, 1.8), MATE('shitou', 0.
 const ON_GROUND = { down: true, health: 1, bar: 23.4, downs: 1 };
 const MATE_USE = { id: 'mate:zhou', kind: 'mate', who: 'zhou', verb: 'lift', time: 3, still: false, blocked: null, refused: null, by: 'key', progress: 0.5, speed: 0 };
 // The longest of the companions' lines in each language, three of them (what the notice lane holds at the most),
-// with the longest name where a line names a companion.
+// with the longest name where a line names a companion. (What is said in the scene chapter 2 ends with never stands in
+// that lane; the screen `scene` measures it where it stands.)
 const LONG_LINES = {};
 const TABLES = stringTables();
 for (const lang of Object.keys(TABLES)) {
   const table = TABLES[lang];
-  LONG_LINES[lang] = Object.keys(table).filter((key) => key.startsWith('campaign.squad.line.')).sort((a, b) => table[b].length - table[a].length || (a < b ? -1 : 1)).slice(0, 3);
+  LONG_LINES[lang] = Object.keys(table).filter((key) => key.startsWith('campaign.squad.line.') && !TOLD.some(([line]) => key === `campaign.squad.line.c2.${line}`)).sort((a, b) => table[b].length - table[a].length || (a < b ? -1 : 1)).slice(0, 3);
 }
 // The Mole's row of the snapshot (src/campaign/special/mole.js), its place (dx, dz) metres from the player.
 const MOLE = (phase, whom, dx, dz, more = {}) => ({ toCome: 2, next: 0, phase, whom, left: 0.6, all: 1, dx, dz, ...more });
@@ -544,6 +594,48 @@ PLAY_STATES.push(
     events: [LAMP_SAYS('zhou', 'busDoor.zhou.2'), ['campaign:squad:say', { who: 'zhou', about: 'hui', key: 'campaign.squad.line.busWait.2' }]] },
 );
 
+// Before the sheet (chapter 2, src/campaign/film.js): the strip of film under the objective in every state it has,
+// each of the film's goals at its longest, what is carried for it on the player's row and on a companion's plate, the
+// refusals of its things, the word across the screen, and the first-time lines and voices beside them. The stand-in's
+// clock is the one the HUD reads; what is up in a state is the most a run can put up with it.
+const FILM = (state, film, more = {}) => ({ state, film, kind: 'road', number: 5, left: 0, of: 0, since: 1, carries: null, ...more });
+const FILM_PLACE = { id: 'station', zh: '农机站', en: 'Farm machine station' };
+const FILM_GO = { ...GO, args: { n: 188 }, place: FILM_PLACE };
+const SHEET = (id, n = 118, bearing = 0.6) => ({ id: `c2.${id}`, key: `campaign.goal.c2.${id}`, args: { n }, place: FILM_PLACE, metres: 0, bearing, way: 0.6, target: null });
+const FILM_USE = (verb, more = {}) => ({ id: 'show', kind: 'event', verb: `campaign.use.c2.${verb}`, who: null, time: 3, still: false, blocked: null, refused: null, by: 'key', progress: 0.5, speed: 0, ...more });
+const CARRIES = (what, who) => ({ carries: { what, who } });
+const FILM_SAY = (phase, more = {}) => ['campaign:film', { phase, kind: 'road', ...more }];
+const FILM_LINE = (line) => ({ line, args: {} });
+const TAIL = (left, film, more = {}) => FILM('tail', film, { left, of: 60, ...more });
+const LAST = (left, film, more = {}) => FILM('last', film, { left, of: 70, ...more });
+PLAY_STATES.push(
+  { name: 'film-start', stage: { guide: SHEET('start'), film: FILM('road', 'play'), squad: SQUAD, coach: FILM_LINE('backs') }, plates: 3, tip: true, lines: true, events: [LAMP_SAYS('zhou', 'c2.openLeft'), LAMP_SAYS('hui', 'c2.backs')] },
+  { name: 'film-gift', stage: { guide: SHEET('start'), film: FILM('road', 'play'), squad: SQUAD }, plates: 3, gift: { guns: ['rifle', 'sniper', 'launcher'], grenades: 4, boxes: 2 } },
+  { name: 'film-kept', stage: { guide: SHEET('start'), film: FILM('road', 'play'), squad: SQUAD }, plates: 3, say: [['campaign.toast.otherKept', {}, FILM_PLACE, 'c1']] },
+  { name: 'film-plays', stage: { guide: FILM_GO, film: FILM('road', 'play'), squad: SQUAD, coach: FILM_LINE('film') }, plates: 3, lines: true, events: [FILM_SAY('light'), LAMP_SAYS('shitou', 'c2.firstLight')] },
+  { name: 'film-tell', stage: { guide: FILM_GO, film: FILM('road', 'tell', { since: 1.6 }), squad: SQUAD, coach: FILM_LINE('tell') }, plates: 3, lines: true, or: 3, tip: true, events: [['campaign:tide', { index: 1, side: 'ahead', seconds: 3 }], LAMP_SAYS('zhou', 'c2.tell')] },
+  { name: 'film-dark', stage: { guide: FILM_GO, film: FILM('road', 'dark'), squad: [MATE('zhou', -9, 2, ON_GROUND), SQUAD[1], SQUAD[2]] }, plates: 3, arcs: 1, lines: true, tip: true, events: [FILM_SAY('dark'), LAMP_SAYS('hui', 'c2.firstDark')] },
+  { name: 'film-can', stage: { guide: SHEET('can'), film: FILM('road', 'dark'), use: { ...SHUTTER, id: 'shutterS', blocked: 'campaign.use.c2.noPower', refused: 'c2.noPower', progress: 0 }, squad: SQUAD, coach: FILM_LINE('gen') }, plates: 3, lines: true, events: [LAMP_SAYS('zhou', 'c2.power')] },
+  { name: 'film-no-can', stage: { guide: SHEET('can', 18), film: FILM('road', 'dark'), use: FILM_USE('gen', { id: 'gen', blocked: 'campaign.use.c2.noCan', refused: 'c2.noCan', progress: 0 }), squad: SQUAD }, plates: 3, tip: true },
+  { name: 'film-gen', stage: { guide: SHEET('gen', 29), film: FILM('road', 'dark', CARRIES('can', 'you')), survivor: { ...WELL, boxes: 1 }, squad: SQUAD, coach: FILM_LINE('gen') }, plates: 3, carried: 'you', events: [FILM_SAY('can', { by: 'you' })] },
+  { name: 'film-gen-use', stage: { guide: SHEET('gen', 1), film: FILM('road', 'dark', CARRIES('can', 'shitou')), use: FILM_USE('gen', { id: 'gen' }), squad: SQUAD }, plates: 3, carried: 'shitou' },
+  { name: 'film-power', stage: { guide: FILM_GO, film: FILM('road', 'play'), squad: SQUAD }, plates: 3, lines: true, events: [FILM_SAY('power', { by: 'you' }), LAMP_SAYS('zhou', 'c2.powerBack')] },
+  { name: 'film-village', stage: { guide: { ...GO, id: 'end', key: 'campaign.goal.end.c2', args: { n: 438 }, place: FILM_PLACE }, film: FILM('road', 'play'), squad: SQUAD }, plates: 3, tip: true, lines: true, events: [LAMP_SAYS('shitou', 'c2.parcel'), LAMP_SAYS('zhou', 'c2.wolves2'), LAMP_SAYS('zhou', 'c2.lamp2')] },
+  { name: 'film-tin', stage: { guide: SHEET('tin', 24), film: TAIL(44, 'play'), squad: SQUAD }, plates: 3, lines: true, tip: true, events: [LAMP_SAYS('zhou', 'c2.line')] },
+  { name: 'film-no-tin', stage: { guide: SHEET('tin', 24), film: TAIL(30, 'play', CARRIES('reel', 'zhou')), use: FILM_USE('reel', { blocked: 'campaign.use.c2.noTin', refused: 'c2.noTin', progress: 0 }), squad: SQUAD }, plates: 3, carried: 'zhou' },
+  { name: 'film-table', stage: { guide: SHEET('table', 24), film: TAIL(21, 'play', CARRIES('reel', 'you')), survivor: { ...WELL, health: 100, boxes: 1 }, squad: SQUAD, coach: FILM_LINE('reel') }, plates: 3, carried: 'you', tip: true, events: [FILM_SAY('tin', { by: 'you' })] },
+  { name: 'film-table-use', stage: { guide: SHEET('table', 1), film: TAIL(1.4, 'tell', CARRIES('reel', 'you')), use: FILM_USE('reel'), squad: SQUAD }, plates: 3, carried: 'you' },
+  { name: 'film-change', stage: { guide: SHEET('change', 0, null), film: FILM('change', 'dark', CARRIES('reel', 'you')), use: FILM_USE('reel'), squad: [SQUAD[0], MATE('hui', -9, 2, ON_GROUND), SQUAD[2]] }, plates: 3, arcs: 1, carried: 'you', lines: true, events: [LAMP_SAYS('zhou', 'c2.hand')] },
+  { name: 'film-leader', stage: { guide: SHEET('leader', 0, null), film: FILM('leader', 'white', { number: 3 }), squad: SQUAD }, plates: 3, lines: true, tip: true, events: [LAMP_SAYS('zhou', 'c2.handMate')] },
+  { name: 'film-door', stage: { guide: SHEET('door', 21), film: LAST(58, 'play'), squad: SQUAD }, plates: 3, lines: true, tip: true, events: [LAMP_SAYS('zhou', 'c2.keeper')] },
+  { name: 'film-snap', stage: { guide: SHEET('door', 21), film: LAST(31, 'tell'), squad: SQUAD }, plates: 3, lines: true, tip: true, events: [LAMP_SAYS('shitou', 'c2.snap')] },
+  { name: 'film-break', stage: { guide: SHEET('break', 0, null), film: LAST(31, 'dark'), squad: [SQUAD[0], SQUAD[1], MATE('shitou', 8, 3, ON_GROUND)] }, plates: 3, arcs: 1, lines: true, tip: true, events: [LAMP_SAYS('zhou', 'c2.splice'), LAMP_SAYS('hui', 'c2.snap')] },
+  { name: 'film-over', stage: { guide: SHEET('over', 6), film: FILM('over', 'dark'), squad: SQUAD }, plates: 3, lines: true, tip: true, word: true, rows: 1, events: [FILM_SAY('turn'), LAMP_SAYS('shitou', 'c2.over')] },
+  { name: 'film-in', stage: { guide: SHEET('in', 4), film: FILM('over', 'dark'), squad: SQUAD }, plates: 3, lines: true, events: [LAMP_SAYS('inside', 'c2.doorUp')] },
+  { name: 'film-down', stage: { guide: SHEET('door', 21), film: LAST(12, 'dark'), survivor: { ...DOWN, boxes: 0 }, squad: SQUAD }, plates: 3, events: [['campaign:squad:coming', { who: 'hui', whom: 'you', metres: 6 }]] },
+  { name: 'film-alone', stage: { guide: SHEET('table', 24), film: TAIL(21, 'play', CARRIES('reel', 'you')), squad: [], coach: FILM_LINE('reel') }, plates: 0, carried: 'you', tip: true },
+);
+
 /** Runs in the page, once: a campaign run is begun and then held where it is. */
 const PLAY_OPEN = () => {
   const G = window.__game;
@@ -634,6 +726,7 @@ const PLAY_SHOW = ({ state, touch, lines }) => {
   window.__fitEvents = (state.events || []).map(([name, payload]) => (name === 'campaign:squad:say' && !payload.key ? [name, { who: payload.who, about: payload.about, key: lines[payload.line] }] : [name, payload]));
   for (const [name, payload] of window.__fitEvents) if (name === 'campaign:special:gong') { payload.x = player.pos.x + payload.dx; payload.z = player.pos.z + payload.dz; }
   window.__fitSay = state.say || [];
+  window.__fitGift = state.gift || null;
   window.__fitTouch = touch;
 };
 /** ... a frame later, when the HUD has drawn the state: what happens in it. Every toast is stopped in the middle of its stay. */
@@ -641,14 +734,20 @@ const PLAY_EVENTS = () => {
   const ctx = window.__game.ctx;
   for (const [name, payload] of window.__fitEvents) ctx.events.emit(name, payload);
   // A line of the string table put up as a toast, with a place's name in the page's language.
-  for (const [key, params, place] of window.__fitSay) {
+  for (const [key, params, place, chapter] of window.__fitSay) {
     const i18n = window.__game.i18n;
-    ctx.events.emit('ui:notify', { text: i18n.t(key, { ...params, name: i18n.getLanguage() === 'zh' ? place.zh : place.en }), tone: 'info' });
+    ctx.events.emit('ui:notify', { text: i18n.t(key, { ...params, name: i18n.getLanguage() === 'zh' ? place.zh : place.en, ...(chapter ? { chapter: i18n.t(`campaign.chapter.${chapter}`) } : null) }), tone: 'info' });
+  }
+  // What chapter 1 has given on, at its longest: the toast of the start, as the HUD words it.
+  if (window.__fitGift) {
+    const { t } = window.__game.i18n; const gift = window.__fitGift;
+    const what = [...gift.guns.map((id) => t(`common.weapon.${id}`)), t('campaign.toast.c2.grenades', { n: gift.grenades }), t('campaign.toast.c2.boxes', { n: gift.boxes })].join(window.__game.i18n.getLanguage() === 'en' ? ', ' : '、');
+    ctx.events.emit('ui:notify', { text: t('campaign.toast.c2.carry', { what }), tone: 'good' });
   }
   if (window.__fitTouch) ctx.input.holdButtons({ use: true, heal: true });
   for (const a of document.getAnimations()) {
     const el = a.effect && a.effect.target;
-    if (el && el.closest && el.closest('#hud-toasts, #hud-unlock') && a.playState === 'running') { a.currentTime = 700; a.pause(); }
+    if (el && el.closest && el.closest('#hud-toasts, #hud-unlock, #hud-banner') && a.playState === 'running') { a.currentTime = 700; a.pause(); }
     if (el && el.id === 'cg-toll' && a.playState === 'running') { a.currentTime = 300; a.pause(); }       // a stroke's arc, while it stands
   }
 };
@@ -752,9 +851,9 @@ SCREENS.play = {
   },
   states: PLAY_STATES,
   scope: '#hud-root',
-  parts: ['#hud-radar', '#hud-vitals', '#hud-slots', '#hud-ammo', '.powerups .chip', '#cg-goal .wave-plate', '#cg-mates .cg-mate', '#cg-act > *', '.toast-body', '#hud-tip', '#hud-coach', '#hud-unlock', '#cg-bell',
+  parts: ['#hud-radar', '#hud-vitals', '#hud-slots', '#hud-ammo', '.powerups .chip', '#cg-goal .wave-plate', '#cg-film', '#hud-banner-text', '#cg-mates .cg-mate', '#cg-act > *', '.toast-body', '#hud-tip', '#hud-coach', '#hud-unlock', '#cg-bell',
     '#touch-root .tc-btn', '#touch-root .tc-stick', '#touch-root .tc-pause'],
-  inside: ['#cg-goal .wave-plate', '#cg-mates .cg-mate', '#cg-act > *', '.toast-body', '#hud-vitals', '#hud-tip'],
+  inside: ['#cg-goal .wave-plate', '#cg-film', '#hud-banner-text', '.cg-carry', '#cg-mates .cg-mate', '#cg-act > *', '.toast-body', '#hud-vitals', '#hud-tip'],
   marks: ['#cg-tide', '#cg-mark', '#cg-pin', '#cg-edge', '.cg-arc', '.cg-feet'],
   reach: TROUBLE_REACH,
   told: [],
@@ -821,10 +920,11 @@ const MEASURE = ({ parts, inside, scope = '#menu', marks = [], told = [], contro
   // What the HUD keeps its marks out of (src/hud.js underThumb, the same numbers): the stick's rectangle, the
   // buttons' (on a wide page from 31 % of the height, where the scope button begins), and on an upright page
   // the foot of the screen, where the stick and the lower buttons stand side by side. A mark is measured by its
-  // ink: a round one (the tide's arc, which turns) as the circle it turns in, any other as the box of its pieces.
+  // (On the smallest phone on its side the buttons take more than those shares: no less than so many pixels.)
+  // Its ink: a round one (the tide's arc, which turns) as the circle it turns in, any other as the box of its pieces.
   const keepOut = zones && touch ? [
     { name: 'the stick\'s area', x0: 0, y0: H * 0.5, x1: W * 0.3, y1: H },
-    { name: 'the buttons\' area', x0: W * 0.72, y0: H * (upright ? 0.5 : 0.31), x1: W, y1: H },
+    { name: 'the buttons\' area', x0: upright ? W * 0.72 : Math.min(W * 0.72, W - 187), y0: upright ? H * 0.5 : Math.min(H * 0.31, H - 252), x1: W, y1: H },
     ...(upright ? [{ name: 'the foot of the screen', x0: 0, y0: H * 0.73, x1: W, y1: H }] : []),
   ] : [];
   // ... and the stick and the buttons themselves, as they stand: a mark's ink may meet none of them.
@@ -1058,7 +1158,7 @@ export async function fitCase({ root, screen = 'title', width, height, touch, la
       // A menu screen: one page, every form in turn. The case's result is the sum of its forms'.
       const sum = { screen, width, height, touch, lang, parts: [], marks: [], texts: 0, crossings: [], cuts: [], dots: [], notes: [], states: [], shot: '' };
       for (const form of def.forms) {
-        if (only && form.name !== only) continue;
+        if (only && !only.split(',').includes(form.name)) continue;
         await g.page.evaluate(MENU_RESET);
         for (const [step, arg] of form.steps) { await g.page.evaluate(step, arg); await g.page.waitForTimeout(60); }
         await g.page.waitForTimeout(400);
@@ -1074,6 +1174,7 @@ export async function fitCase({ root, screen = 'title', width, height, touch, la
           const lit = form.lit === undefined ? 3 : form.lit;
           if (form.lamps && lamps.filter(Boolean).length !== lit) sum.crossings.push(`[${form.name}] ${lamps.filter(Boolean).length} lamps are lit, ${lit} expected`);
         }
+        if (form.rows !== undefined && m.parts.length !== form.rows) sum.crossings.push(`[${form.name}] ${m.parts.length} lines are up, ${form.rows} expected`);
         for (const line of m.crossings) sum.crossings.push(`[${form.name}] ${line}`);
         for (const line of m.cuts) sum.cuts.push(`[${form.name}] ${line}`);
         for (const line of m.dots) sum.dots.push(`[${form.name}] ${line}`);
@@ -1087,7 +1188,7 @@ export async function fitCase({ root, screen = 'title', width, height, touch, la
     await g.page.evaluate(PLAY_HOLD);
     const sum = { screen, width, height, touch, lang, parts: [], marks: [], texts: 0, crossings: [], cuts: [], dots: [], notes: [], states: [], shot: '' };
     for (const state of def.states) {
-      if (only && state.name !== only) continue;
+      if (only && !only.split(',').includes(state.name)) continue;
       await g.page.evaluate(PLAY_SHOW, { state, touch, lines: LONG_LINES[lang] });
       await g.page.waitForTimeout(120);
       await g.page.evaluate(PLAY_EVENTS);
@@ -1114,6 +1215,13 @@ export async function fitCase({ root, screen = 'title', width, height, touch, la
         const feet = await g.page.evaluate(() => { const el = document.getElementById('cg-feet'); return el ? el.dataset.state : ''; });
         if (feet !== state.feet) sum.crossings.push(`[${state.name}] the ring at the feet is "${feet}", "${state.feet}" expected`);
       }
+      // What is carried before the sheet: on the player's own row, or on the plate of the companion who has it; and the word across the screen.
+      if (state.stage.film) {
+        const up = await g.page.evaluate(() => { const own = document.querySelector('#cg-carry .icon'); const mate = document.querySelector('.cg-mate #cg-mate-carry .icon'); const el = own || mate; return !el || el.getBoundingClientRect().width < 6 ? '' : own ? 'you' : mate.closest('.cg-mate').id.slice(8); });
+        if (up !== (state.carried || '')) sum.crossings.push(`[${state.name}] "${up}" carries, "${state.carried || ''}" expected`);
+        if (!m.parts.some((p) => p.name === '#cg-film')) sum.crossings.push(`[${state.name}] the strip of film is not up`);
+        if (state.word && !m.parts.some((p) => p.name === '#hud-banner-text')) sum.crossings.push(`[${state.name}] the word across the screen is not up`);
+      }
       if (state.toll !== undefined && m.marks.some((k) => k.name === '#cg-toll') !== state.toll) sum.crossings.push(`[${state.name}] the Gong-Beater's arc is ${state.toll ? 'not up' : 'up'}`);
       if (state.bell !== undefined) {
         const bell = await g.page.evaluate(() => { const el = document.getElementById('cg-bell'); return !el || !el.classList.contains('is-on') ? '' : el.classList.contains('is-head') ? 'head' : 'body'; });
@@ -1129,7 +1237,7 @@ export async function fitCase({ root, screen = 'title', width, height, touch, la
       }
       if (state.lines) {
         const lane = await g.page.evaluate(() => ({ ...window.__game.ctx.hud.notices(), shapes: document.querySelectorAll('#hud-toasts .toast-icon .cg-shape').length }));
-        const said = state.events.filter((e) => e[0] === 'campaign:squad:say').length;
+        const said = state.events.filter((e) => e[0] === 'campaign:squad:say' && e[1].who !== 'inside').length;
         const most = touch && height > width ? 2 : 3;
         // What the state puts into the lane: every event of it, or the number the state names (`rows`: some of its
         // events are no row, and a first-time line that is read on the ground is one).
@@ -1172,7 +1280,7 @@ const onlyLang = arg('lang', '');
 const onlyState = arg('state', '');
 if (screen !== 'all' && !SCREENS[screen]) { console.error(`unknown screen "${screen}": ${Object.keys(SCREENS).join(', ')} or all`); process.exit(2); }
 const screens = screen === 'all' ? Object.keys(SCREENS) : [screen];
-/** The cases of a screen: the eight sizes (the title: and its two more), or the one size asked for. */
+/** The cases of a screen: the nine sizes (the title: and its four more), or the one size asked for. */
 function casesOf(name) {
   const sizes = name === 'title' ? [...SIZES, ...TITLE_SIZES] : SIZES;
   const asked = /^(\d+)x(\d+)$/.exec(onlySize);

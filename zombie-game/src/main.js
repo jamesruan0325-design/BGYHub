@@ -679,7 +679,7 @@ function boot() {
    * The end of a campaign run, finished or failed: the campaign calls this (ctx.endRun) with
    * {chapter, done, failed, time, metres, progress, downs, retries, checkpoint}. After a failure the
    * view goes round the place as after a wave run; a chapter that was finished is looked at from
-   * the place its screens name (CONFIG.campaign.screens.endView), since it ends indoors behind a
+   * the place its level names (endView, src/campaign/level.js), since it may end indoors behind a
    * shutter, where a view round the player is a view of walls. A chapter that has something to see
    * off (the bus: src/campaign/busout.js) is shown that first: the loop steps it, the screen comes
    * when it is over or skipped, and 'campaign:end' with the screen. A page that draws no frames goes
@@ -692,7 +692,7 @@ function boot() {
     state.dying = false;
     setMode('gameover');
     startOverCamera();
-    if (result && result.done) endView = CONFIG.campaign.screens.endView[result.view || result.chapter] || null;
+    if (result && result.done) endView = typeof ctx.campaign.endView === 'function' ? ctx.campaign.endView(result) : null;
     const scene = result && result.done && typeof ctx.campaign.scene === 'function' ? ctx.campaign.scene() : null;
     if (scene && !(ctx.debug.renderEvery > 1)) {
       seenOff = { scene, result };
@@ -718,7 +718,7 @@ function boot() {
 
   // ---- event wiring -----------------------------------------------------------------------
   events.on('ui:start', startRun);
-  events.on('ui:restart', () => startRun({ game: ctx.game }));      // the same game again
+  events.on('ui:restart', () => startRun(ctx.game === 'campaign' ? { game: 'campaign', chapter: ctx.campaign.chapter.id } : { game: ctx.game }));      // the same game again, and of the journey the chapter that is on
   events.on('ui:resume', resume);
   events.on('ui:quit', showTitle);
 

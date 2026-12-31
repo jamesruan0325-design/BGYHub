@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Renders the sounds of the second game, and three of the wave game beside them, offline in
 // headless Chromium through the builders the game itself plays them with (src/audio.js), measures
-// each one, writes it as a WAV with a picture of its spectrum, and checks six things that must
+// each one, writes it as a WAV with a picture of its spectrum, and checks eleven things that must
 // hold between them. The page that does the rendering is tools/lib/sound-page.js; how a sound is
 // rendered and what each measure means is told there.
 //
@@ -19,7 +19,7 @@
 //   level    LUFS, beds only: the K-weighted mean over the steady render
 //   energy   Hz: 5 % of the energy lies below the first number and 5 % above the second; then its centre of gravity
 //
-// The six checks:
+// The checks:
 //   1  no cue of the mode peaks above the loudest shot of the six guns
 //   2  no bed is nearer than 12 dB to a pistol shot: the loudest 50 ms of each ("punch"), the bed with the
 //      night's wind in it. A shot is over in a twentieth of a second, so a 400 ms window reads it
@@ -35,6 +35,17 @@
 //   6  the same counts and the same full scale for the end of the chapter in the yard: the bus started,
 //      caught, running and pulling out, with the gun, the companions and the infected at their loudest;
 //      and its engine, which runs under all of it, is at least 10 dB below a pistol shot (loudest 50 ms)
+// and of the chapter that plays before a sheet (the rows from film-walk on: what has a place is measured from
+// where it is heard, 18 m before the sheet, 200 m off at the generator, 385 m off at the bus):
+//   7  every strain of its tune is at least 7 dB under a pistol shot on the ground (loudest 50 ms), and still heard for what it is where the bus
+//      stands: between 400 and 3200 Hz, where the horn speaks, its loudest 400 ms are at least 6 dB over everything
+//      else that is always there while it plays (the wind and the crickets)
+//   8  on the road the light is quieter than the dark: the mean level of all that is always there
+//   9  the only shot in the film is 5 to 9 dB under one's own pistol (loudest 50 ms), and nothing of a horn's lies
+//      where a gun's body does: 95 % of it over 380 Hz
+//  10  nothing leaves the horn that a horn does not give (90 % of every strain between 380 and 3300 Hz), and a film that
+//      fails sinks to seven tenths of its pitch: read from the samples, before the tell and just before the dark
+//  11  the counts and the full scale of the fifth for that chapter's own minute, and never more than three long voices
 // Exit code 0 when every check that ran holds.
 import fs from 'node:fs';
 import path from 'node:path';
@@ -102,10 +113,19 @@ try {
     console.log(`        the voice: ${f.bursts} bursts, sounding for ${f.sounding} s of its seconds; its first formant moves between ${f.f1[0]} and ${f.f1[1]} Hz, its second between ${f.f2[0]} and ${f.f2[1]} Hz, and jumps more than 250 Hz from one 20 ms to the next ${f.jumps} times`);
   }
 
+  const fails = rows.find((r) => r.role === 'sinks');
+  if (fails) {
+    const f = fails.facts;
+    console.log(`film-fails: a note written as A5 is heard at ${f.before} Hz before the tell (${f.beforeShare} of it), one written as D5 at ${f.end} Hz 0.12 s before the dark (${f.endShare} of it; asked for: ${f.asked})`);
+  }
+  const alone = rows.find((r) => r.role === 'lightAlone');
+  const far = rows.find((r) => r.role === 'tuneFar');
+  if (alone && far) console.log(`film-walk-bus: between 400 and 3200 Hz its loudest 400 ms are ${fixed(far.horn.loud)} dB and its mean ${fixed(far.horn.level)}; the wind and the crickets there ${fixed(alone.horn.loud)} and ${fixed(alone.horn.level)}`);
+
   if (opt.minute && !opt.only) {
     console.log('');
-    for (const [campaign, squad, finale] of [[true, false, false], [false, false, false], [true, true, false], [true, true, true]]) {
-      const m = await h.page.evaluate(([c, files, q, f]) => window.__sound.minute(c, files, q, f), [campaign, true, squad, finale]);
+    for (const [campaign, squad, finale, film] of [[true, false, false], [false, false, false], [true, true, false], [true, true, true], [true, true, false, true]]) {
+      const m = await h.page.evaluate(([c, files, q, f, v]) => window.__sound.minute(c, files, q, f, v), [campaign, true, squad, finale, !!film]);
       if (m.png) fs.writeFileSync(path.join(opt.out, `${m.name}.png`), Buffer.from(m.png, 'base64'));
       if (m.wav) fs.writeFileSync(path.join(opt.out, `${m.name}.wav`), Buffer.from(m.wav, 'base64'));
       delete m.png;
@@ -113,7 +133,7 @@ try {
       minutes.push(m);
       console.log(`${m.name}: ${m.played} sounds played (${m.cues} cues of the mode, at most ${m.cuePeak} at once; ${m.cuesLeftOut} left out, ${m.cuesGaveWay} gave way), ${m.dropped} dropped, at most ${m.peakVoices} voices`);
       console.log(`${' '.repeat(m.name.length)}  after the master chain at full volume: peak ${fixed(m.peak, 2)} dBFS (sample ${m.peakSample} at ${m.peakAt} s), ${m.full} samples at full scale, ${m.knee} % of the samples in the soft clip's bend; whole minute ${fixed(m.level)} LUFS, loudest 400 ms ${fixed(m.loud)} LUFS`);
-      if (squad) console.log(`${' '.repeat(m.name.length)}  the companions: ${m.squadRounds} rounds and ${m.squadReloads} reloads sent, ${m.guns} played, ${m.gunsLeftOut} left out; at most ${m.gunPeak} voices of theirs at once, ${m.ownPeak} with the cues; at most ${m.livePeak} one-shot voices at once of 24`);
+      if (squad) console.log(`${' '.repeat(m.name.length)}  the companions: ${m.squadRounds} rounds and ${m.squadReloads} reloads sent, ${m.guns} played, ${m.gunsLeftOut} left out; at most ${m.gunPeak} voices of theirs at once, ${m.ownPeak} with the cues; at most ${m.livePeak} one-shot voices at once of 24${film ? `, ${m.longPeak} of them long` : ''}`);
     }
   }
 
@@ -159,6 +179,31 @@ try {
     say(6, yard.livePeak <= 24 && yard.ownPeak <= 16 && yard.cuePeak <= 4 && yard.full === 0 && yard.peakSample < 1 && pistol.punch - idle.punch >= 10,
       `the end in the yard, with the three companions firing: at most ${yard.livePeak} one-shot voices at once (24), ${yard.ownPeak} of the companions and the cues together (16), ${yard.cuePeak} cues (4), ${yard.cuesLeftOut} left out and ${yard.cuesGaveWay} given way; the mix peaks at ${fixed(yard.peak, 2)} dBFS, ${yard.full} samples at full scale; the running engine is ${fixed(pistol.punch - idle.punch)} dB under a pistol shot`);
   } else say(6, null, 'needs the scripted minutes, the pistol and the running engine');
+
+  const tune = rows.find((r) => r.role === 'tune');
+  const strains = rows.filter((r) => r.role === 'tune' || r.role === 'horn');
+  if (tune && far && alone && pistol) {
+    const over = far.horn.loud - alone.horn.level;
+    const loudest = strains.reduce((a, b) => (b.punch > a.punch ? b : a));
+    say(7, pistol.punch - loudest.punch >= 7 && over >= 6, `on the ground the tune's loudest 50 ms are ${fixed(pistol.punch - tune.punch)} dB under a pistol shot, those of its loudest strain (${loudest.name}) ${fixed(pistol.punch - loudest.punch)} (loudest 400 ms ${fixed(tune.loud)} and ${fixed(loudest.loud)} LUFS); where the bus stands (${fixed(far.loud)} LUFS) it is ${fixed(over)} dB over the wind and the crickets in the horn's range`);
+  } else say(7, null, 'needs the tune near and far, the road in the light and the pistol');
+  const light = rows.find((r) => r.role === 'light');
+  const night = rows.find((r) => r.role === 'dark');
+  if (light && night) say(8, light.level < night.level, `where the bus stands the light is ${fixed(light.level)} LUFS and the dark ${fixed(night.level)}: ${fixed(night.level - light.level)} dB louder`);
+  else say(8, null, 'needs the road in the light and in the dark');
+  const old = rows.find((r) => r.role === 'filmShot');
+  if (old && pistol) say(9, pistol.punch - old.punch >= 5 && pistol.punch - old.punch <= 9 && old.band.low >= 380, `the film's shot is ${fixed(pistol.punch - old.punch)} dB under one's own pistol on the ground; its energy lies between ${old.band.low} and ${old.band.high} Hz, the pistol's between ${pistol.band.low} and ${pistol.band.high}`);
+  else say(9, null, 'needs the film\'s shot and the pistol');
+  if (strains.length === 5 && fails) {
+    const f = fails.facts;
+    say(10, strains.every((r) => r.band.low >= 380 && r.band.high <= 3300) && Math.abs(f.beforeShare - 1) < 0.01 && Math.abs(f.endShare - f.asked) < 0.02,
+      `the strains lie between ${Math.min(...strains.map((r) => r.band.low))} and ${Math.max(...strains.map((r) => r.band.high))} Hz; before the tell the pitch is ${f.beforeShare} of what is written, just before the dark ${f.endShare}`);
+  } else say(10, null, 'needs the five strains and the one that fails');
+  const ground = minutes.find((m) => m.name === 'film-squad');
+  if (ground) {
+    say(11, ground.livePeak <= 24 && ground.ownPeak <= 16 && ground.cuePeak <= 4 && ground.longPeak <= 3 && ground.longPeak > 0 && ground.full === 0 && ground.peakSample < 1,
+      `the chapter's own minute, with the three companions firing: at most ${ground.livePeak} one-shot voices at once (24), ${ground.longPeak} long ones (3), ${ground.cuePeak} cues (4), ${ground.ownPeak} of the mode in all (16), ${ground.cuesLeftOut} cues left out and ${ground.cuesGaveWay} given way; the mix peaks at ${fixed(ground.peak, 2)} dBFS, ${ground.full} samples at full scale`);
+  } else say(11, null, 'the scripted minutes were left out');
 
   const errors = realErrors(h.errors);
   if (errors.length) {

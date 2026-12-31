@@ -1005,7 +1005,7 @@ test('campaign: a visit swaps the world, the path field, the drums and the survi
   assert.deepEqual(campaign.snapshot().state, 'none');
   const waveSurvivors = ctx.survivors;
   assert.deepEqual(waveSurvivors, [s.player]);
-  assert.deepEqual(Object.keys(CHAPTERS), ['c1']);
+  assert.deepEqual(Object.keys(CHAPTERS), ['c1', 'c2'], 'in the order they are played');
   const held = () => [ctx.world, ctx.nav, ctx.barrels, ctx.survivors];
   const arena = held();
   const children = ctx.scene.children.length;

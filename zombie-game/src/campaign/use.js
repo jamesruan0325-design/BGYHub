@@ -104,6 +104,7 @@ export function inReach(rules, things, x, z, ring) {
  *   blocked: a reason why it cannot be worked now (it is in reach, and the ring stays empty).
  *   inert: it is only named (another control works it), and the ring stays empty.
  *   who: whom it names, ids with commas between them: somebody new empties the ring
+ *   begun: seconds of its time that are done before the ring begins on it
  * @param {{x: number, z: number, speed: number, use: boolean}} me  the player: place, ground
  *   speed in metres a second, and whether the use control is held
  * @param {number} dt
@@ -149,6 +150,7 @@ export function stepRing(rules, ring, things, me, dt) {
     }
   }
   if (!by) { ring.by = null; ring.seconds = 0; return out; }
+  if (ring.by === null && thing.begun > 0) ring.seconds = Math.min(thing.begun, thing.time);
   ring.by = by;
   ring.seconds += dt;
   out.by = by;
@@ -169,8 +171,10 @@ const out = { thing: null, by: null, progress: 0, done: null, again: false };
  *
  * @param {object} ctx   the shared context (events, player, input)
  * @param {object} host  the frame of the run (src/campaign/index.js)
- * @returns the part {name: 'use', enter, leave, step, snapshot} and, for the other parts:
- *   offer(thing)   make a thing known, once, at any time before the run that needs it. A thing is
+ * @returns the part {name: 'use', enter, leave, drop, step, snapshot} and, for the other parts:
+ *   offer(thing, chapter?)   make a thing known, once, at any time before the run that needs it.
+ *     chapter: the one it belongs to, and is forgotten with (drop()); a thing that is offered
+ *     without one, as a companion is, stays for as long as the page does. A thing is
  *     {id, kind (one of USE_ORDER), x, z, time, still, verb, on(), blocked?(), work?(progress, by), done()}:
  *       still     standing beside it works it; read in every step, so a thing may answer with a getter
  *       verb      the key of the words on the prompt ('campaign.use.…', src/lang/campaign.js)
@@ -179,6 +183,8 @@ const out = { thing: null, by: null, progress: 0, done: null, again: false };
  *       blocked() null, or the key of the reason it cannot be worked now; asked while in reach
  *       work(progress, by)   called every step with the ring's progress on this thing, 0 when the
  *                 ring is empty or has broken: a shutter is seen to move by it
+ *       begun     seconds of its time that a hand has worked already: a ring that begins on it goes on from
+ *                 there (the film's own two things, which one may let go of: src/campaign/film.js); 0 without
  *       done()    its time is up: do it. Called once for every full ring
  *     A companion (kind 'mate', src/campaign/squadlife.js) also has `who`, its id, which the
  *     prompt names, and `inert`, read in every step: true while it is on its feet and only named
@@ -199,23 +205,42 @@ export function createUse(ctx, host) {
   const offered = [];             // every thing that was offered, in the order of the offers
   const now = [];                 // the plain records of those that are on in this step
   const records = new Map();      // thing -> its plain record, kept so that a step allocates nothing
+  const owners = new Map();       // thing -> the chapter it belongs to, for those that belong to one
   const ring = createRing();
   const me = { x: 0, z: 0, speed: 0, use: false };
   const shown = { id: null, blocked: null, still: false, verb: null, who: null };      // what the last 'campaign:use' said
   const state = { id: null, kind: null, verb: null, time: 0, still: false, blocked: null, refused: null, by: null, progress: 0, speed: 0, who: null };
   const idle = [];                // the records of things that are on in this step and only named
-  /** The short name of a refusal: the last word of its key ('campaign.use.outside' is 'outside'), or null. */
-  const refusal = (key) => (typeof key === 'string' && key ? key.slice(key.lastIndexOf('.') + 1) : null);
+  /** The short name of a refusal: its key without the part they share ('campaign.use.outside' is 'outside', 'campaign.use.c2.noTin' is 'c2.noTin'), or null. */
+  const refusal = (key) => (typeof key === 'string' && key ? key.slice(key.startsWith('campaign.use.') ? 'campaign.use.'.length : key.lastIndexOf('.') + 1) : null);
   let working = null;             // the thing whose ring is filling
   let lastX = 0;
   let lastZ = 0;
 
-  function offer(thing) {
+  function offer(thing, chapter = null) {
     if (!thing || !thing.id || typeof thing.done !== 'function') throw new Error('use: a thing needs an id and done()');
     if (!USE_ORDER.includes(thing.kind)) throw new Error(`use: "${thing.id}" has the kind "${thing.kind}"; it must be one of ${USE_ORDER.join(', ')}`);
     offered.push(thing);
-    records.set(thing, { id: thing.id, kind: thing.kind, x: thing.x, z: thing.z, time: thing.time, still: !!thing.still, blocked: null, inert: false, who: null, thing });
+    records.set(thing, { id: thing.id, kind: thing.kind, x: thing.x, z: thing.z, time: thing.time, still: !!thing.still, blocked: null, inert: false, who: null, begun: 0, thing });
+    if (chapter) owners.set(thing, chapter);
     return thing;
+  }
+
+  /** A chapter goes for good, and with it every thing that was offered for it. */
+  function drop(chapter) {
+    for (let i = offered.length - 1; i >= 0; i--) {
+      const thing = offered[i];
+      if (owners.get(thing) !== chapter) continue;
+      offered.splice(i, 1);
+      records.delete(thing);
+      owners.delete(thing);
+    }
+    // The lists of the last step hold records of them, and so does what stepRing() answered last.
+    now.length = 0;
+    idle.length = 0;
+    working = null;
+    out.thing = null;
+    out.done = null;
   }
 
   /** The ring on `working` is empty again: tell the thing and whoever draws or sounds it. */
@@ -313,6 +338,7 @@ export function createUse(ctx, host) {
         record.still = !!thing.still;
         record.blocked = null;
         record.inert = !!thing.inert;
+        record.begun = thing.begun || 0;
         (record.inert ? idle : now).push(record);
       }
       // What is only named is in reach when nothing that can be worked is.
@@ -359,5 +385,5 @@ export function createUse(ctx, host) {
     return { ...state };
   }
 
-  return { name: 'use', enter, leave, step, snapshot, offer, ring };
+  return { name: 'use', enter, leave, drop, step, snapshot, offer, ring };
 }

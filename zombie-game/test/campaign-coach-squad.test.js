@@ -14,7 +14,7 @@ import { CONFIG } from '../src/config.js';
 import { stage, withSquad, alone, noLead, STEP, NORTH } from '../tools/lib/squad-stage.js';
 
 const {
-  COACH_LINES, SQUAD_LINES, GROUND_LINES, mateToLift, downWithHelp, mateToRejoin, createCoachTurns,
+  COACH_LINES, FILM_COACH, SQUAD_LINES, GROUND_LINES, mateToLift, downWithHelp, mateToRejoin, createCoachTurns,
 } = await import('../src/campaign/coach.js');
 const { SAVE_VERSION } = await import('../src/campaign/save.js');
 
@@ -22,7 +22,7 @@ const C = CONFIG.campaign.coach;
 const S = CONFIG.campaign.squad;
 const R = CONFIG.campaign.rules;
 const KEY = 'zombie-night:campaign';
-const SEVEN = COACH_LINES.filter((id) => !SQUAD_LINES.includes(id) && id !== 'bus');     // (the bus's line came with the yard, after them)
+const SEVEN = COACH_LINES.filter((id) => !SQUAD_LINES.includes(id) && !FILM_COACH.includes(id) && id !== 'bus');     // (the bus's line came with the yard, after them)
 const STILL = { hpMul: 50, speedMul: 0.001 };     // an infected that stays where it is put and outlasts a scene
 
 /** Storage that keeps what it is given, as a page's does, and can be read by the test. */
@@ -79,10 +79,11 @@ const quietly = (scene) => noLead(() => noLifts(() => handsOff(scene)));
 const body = (id, more = {}) => ({ id, alive: true, downed: false, pos: { x: 0, z: 0 }, ...more });
 const straight = (px, pz) => (x, z) => Math.hypot(x - px, z - pz);
 
-test('the lines: those of a run with companions, the special infected after the four of the squad, before the seven and the bus\'s; one of them is read on the ground', () => {
+test('the lines: those of a run with companions, the special infected after the four of the squad, before the seven and the bus\'s, those of a chapter with a film last; one of them is read on the ground', () => {
   assert.deepEqual(SQUAD_LINES, ['lift', 'down', 'rejoin', 'board', 'mole', 'gong', 'lamps']);
   assert.deepEqual(GROUND_LINES, ['down']);
-  assert.deepEqual(COACH_LINES, ['lift', 'down', 'rejoin', 'board', 'mole', 'gong', 'lamps', 'take', 'box', 'cap', 'sleeper', 'saved', 'gate', 'speaker', 'bus']);
+  assert.deepEqual(COACH_LINES, ['lift', 'down', 'rejoin', 'board', 'mole', 'gong', 'lamps', 'take', 'box', 'cap', 'sleeper', 'saved', 'gate', 'speaker', 'bus', ...FILM_COACH]);
+  assert.deepEqual(FILM_COACH, ['gen', 'reel', 'backs', 'tell', 'film']);
   assert.deepEqual(SEVEN, ['take', 'box', 'cap', 'sleeper', 'saved', 'gate', 'speaker']);
   for (const id of COACH_LINES) assert.ok(id.length <= 40, `${id}: the save keeps ids of 40 characters at the most`);
 });

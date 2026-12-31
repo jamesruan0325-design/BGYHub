@@ -73,6 +73,7 @@ import { createLie, createLift } from './bot/mates.js';
 import { createMole } from './bot/mole.js';
 import { createGong } from './bot/gong.js';
 import { createFuse } from './bot/fuse.js';
+import { createFilmHabit, createWayRound } from './bot/film.js';
 import { createThumbs, LIMITS as THUMBS } from './bot/thumbs.js';
 import { CONFIG } from '../config.js';
 import { isShy, isUnder } from '../minds.js';
@@ -100,6 +101,9 @@ export const HABITS = [
   // A thing that lies near comes before a chain or the gate: the table is emptied before the
   // shutter goes up, and the errand is over in a few seconds either way.
   { make: createTake, bots: ['shooter', 'thumbs'] },
+  // What the film of a chapter that plays before a sheet wants done (src/campaign/bot/film.js): before a
+  // chain, since its shutters do not move while the generator stands still.
+  { make: createFilmHabit, bots: ['shooter', 'idle', 'thumbs'] },
   { make: createChain, bots: ['shooter', 'idle', 'thumbs'] },
   { make: createGate, bots: ['shooter', 'idle', 'thumbs'] },
   { make: createBusHabit, bots: ['shooter', 'idle', 'thumbs'] },
@@ -272,8 +276,15 @@ export function createBot(ctx, chapter, kind = () => 'shooter') {
      */
     turn(yaw, pitch, dt, mark = null) { return body.turn(yaw, pitch, dt, mark); },
 
-    /** Walk in a direction of the world (a unit vector), whichever way the view points. */
-    walk(wx, wz, sprint = false) { body.walk(wx, wz, sprint); },
+    /**
+     * Walk in a direction of the world (a unit vector), whichever way the view points. Before a sheet
+     * the step bends round whoever stands in it (src/campaign/bot/film.js).
+     */
+    walk(wx, wz, sprint = false) {
+      const to = round.wayRound(wx, wz, stepped);
+      const k = to.slow ? round.share : 1;
+      body.walk(to.x * k, to.z * k, sprint && !to.slow);
+    },
 
     /** Stand: whatever the legs were asked for in this step is taken back. */
     stop() { body.stop(); },
@@ -345,6 +356,8 @@ export function createBot(ctx, chapter, kind = () => 'shooter') {
     /** The medicine control is held in this step. */
     heal() { body.heal(); },
   };
+  const round = createWayRound(ctx);
+  let stepped = 0;             // s of the step under way
   const thumbs = createThumbs(ctx, me);
   // A try the phone player played has failed: its thumb presses the failed screen's first button.
   // The other bots have no hand for a screen: whoever drives them starts the next try.
@@ -373,6 +386,7 @@ export function createBot(ctx, chapter, kind = () => 'shooter') {
     seeded = false;
     keys.reset();
     thumbs.reset();
+    round.reset();
     errands = null;
     for (const habit of made.values()) if (habit.reset) habit.reset();
   }
@@ -419,6 +433,7 @@ export function createBot(ctx, chapter, kind = () => 'shooter') {
   function step(dt) {
     const player = ctx.player;
     const c = chapter();
+    stepped = dt;
     me.chapter = c;
     me.kind = lists[kind()] ? kind() : 'shooter';
     const now = me.kind === 'thumbs' ? thumbs : keys;

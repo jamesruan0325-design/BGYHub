@@ -15,7 +15,10 @@
 //       use control does, held, so that the shutter is not raised by somebody who reads the screen.
 //   the shutter of the shelter at the end of the way  stands open. It closes only from inside:
 //       every living survivor must stand inside the shelter, or the chain refuses and says why.
-//       Closing it finishes the chapter.
+//       Closing it finishes the chapter. The one that opens by itself at the end of a film
+//       (`lateDoor`) keeps how far its chain was pulled: whoever lets go to shoot goes on where they
+//       were. What is seen of it slips back to head height while nobody pulls, for they still
+//       come in under it, and is down where it was as soon as a hand is on the chain again.
 //   the shutter a checkpoint names (`shut`: the waiting hall's, where the way goes on to the bus
 //       yard)   is worked by the same rule, and stays down. It ends nothing: the checkpoint part
 //       stores the place when it is down (src/campaign/checkpoint.js), the director rests
@@ -46,6 +49,11 @@ const WHY_OUTSIDE = 'campaign.use.outside';       // somebody else is still on t
 const WHY_DOORWAY = 'campaign.use.doorway';       // the one who pulls stands in the way of the shutter
 const WHY_GEAR = 'campaign.use.gear';             // the first room's gun still lies on its table
 const WHY_SOUTH = 'campaign.use.south';           // the room's other shutter still stands open
+/** How far down a shutter that keeps its share hangs while nobody pulls: its lower edge at 1.8 m. And shares of its way it is seen to run in a second. */
+const HANGS = 1 / 3;
+const SLIPS = 3;
+/** The door of a level's film (src/campaign/film.js): it is shut until the film is over, and opens by itself. */
+const lateDoor = (level, id) => !!level.film && level.film.door === id;
 
 /**
  * @param {object} ctx   the shared context (events, player)
@@ -100,6 +108,12 @@ export function createDoors(ctx, host) {
     return gear && gear.gun ? WHY_GEAR : null;
   }
 
+  /** Why a shutter's motor does not run: the generator of its yard stands still (src/campaign/film.js), or null. */
+  function noPower(id) {
+    const film = host.part('film');
+    return film ? film.refuses(id) : null;
+  }
+
   /** Does a thing of the first room still lie untaken (the items part's own list)? */
   function roomLeft() {
     const items = host.part('items');
@@ -135,11 +149,13 @@ export function createDoors(ctx, host) {
       const role = last || shuts.includes(id) ? 'close' : 'open';
       // The shutter that must be down before this one goes up: the one of the same room.
       const before = role === 'open' && zone ? shuts.map((k) => level.doors[k]).find((d) => d.chain.zone === zone.id) || null : null;
-      const chain = { id, role, last, door, zone, x: door.chain.x, z: door.chain.z, stand: door.chain.stand, start: !!zone && zone.id === level.start.zone && role === 'open' };
+      const chain = { id, role, last, door, zone, x: door.chain.x, z: door.chain.z, stand: door.chain.stand, start: !!zone && zone.id === level.start.zone && role === 'open', kept: 0, seen: 0 };
       const mine = () => host.chapter === chapter && host.playing;
+      const keeps = last && lateDoor(level, id);
       const show = (progress) => {
         working = progress > 0 ? id : working === id ? null : working;
-        chapter.world.setDoorTravel(id, progress);
+        if (!keeps) chapter.world.setDoorTravel(id, progress);
+        else if (progress > 0) chain.kept = progress;                // (it is drawn by hang(), each step)
       };
       chain.thing = role === 'open' ? {
         id, kind: 'chain', x: chain.x, z: chain.z, time: rules.chainTime, verb: VERB_OPEN,
@@ -152,7 +168,7 @@ export function createDoors(ctx, host) {
         on: () => mine() && door.step === 0,
         // The chain of the shelter the chapter starts in has a reason to refuse, and so has one
         // that hangs in a room whose way in still stands open.
-        blocked: chain.start ? whyNotYet : before ? () => (before.step > 0 ? WHY_SOUTH : null) : undefined,
+        blocked: chain.start ? whyNotYet : before ? () => noPower(id) || (before.step > 0 ? WHY_SOUTH : null) : undefined,
         work: show,
         done() {
           working = null;
@@ -162,8 +178,10 @@ export function createDoors(ctx, host) {
         },
       } : {
         id, kind: 'chain', x: chain.x, z: chain.z, time: rules.chainTime, still: true, verb: VERB_CLOSE,
-        on: () => mine() && door.step > 0 && !closed,
-        blocked: () => whyNot(zone),
+        get begun() { return chain.kept * rules.chainTime; },
+        // (The last one of a chapter with a room on the way is still to be pulled when that room's is down.)
+        on: () => mine() && door.step > 0 && (last || !closed),
+        blocked: () => noPower(id) || whyNot(zone),
         work: show,
         done() {
           working = null;
@@ -173,7 +191,7 @@ export function createDoors(ctx, host) {
           if (last) host.finish();
         },
       };
-      if (use) use.offer(chain.thing);
+      if (use) use.offer(chain.thing, chapter);
       chains.push(chain);
     }
     byChapter.set(chapter, chains);
@@ -184,6 +202,7 @@ export function createDoors(ctx, host) {
     current = byChapter.get(chapter) || [];
     first = current.find((c) => c.start) || null;
     working = null;
+    for (const chain of current) chain.kept = chain.seen = 0;
     const checkpoint = host.part('checkpoint');
     const kept = checkpoint && checkpoint.resume ? checkpoint.resume.doors : null;
     const stored = kept || (payload && payload.resume && typeof payload.resume === 'object' && payload.resume.doors);
@@ -191,13 +210,13 @@ export function createDoors(ctx, host) {
       const door = level.doors[id];
       const chain = current.find((c) => c.id === id);
       // From the start: the last shutter stands open for whoever arrives, everything else is shut.
-      let step = chain && chain.role === 'close' ? door.steps : 0;
+      let step = chain && chain.role === 'close' && !lateDoor(level, id) ? door.steps : 0;
       if (stored && Number.isInteger(stored[id])) step = Math.min(door.steps, Math.max(0, stored[id]));
       host.setDoor(id, step);
       chapter.world.setDoorTravel(id, 0);
     }
     // A run that begins at the checkpoint behind that shutter finds it down.
-    closed = current.some((c) => c.role === 'close' && c.door.step === 0);
+    closed = current.some((c) => c.role === 'close' && c.door.step === 0 && !lateDoor(level, c.id));
     // A chapter with no shutter to leave by is on the road from its first step.
     opened = false;
   }
@@ -209,7 +228,19 @@ export function createDoors(ctx, host) {
     first = null;
   }
 
-  function step() {
+  /** The shutter that keeps its share is drawn where the hand has it, or hanging where they still come in under it. */
+  function hang(dt) {
+    for (const chain of current) {
+      if (chain.kept === 0 || chain.door.step === 0) continue;
+      const to = working === chain.id ? chain.kept : Math.min(chain.kept, HANGS);
+      if (to === chain.seen) continue;
+      chain.seen = to > chain.seen ? Math.min(to, chain.seen + SLIPS * dt) : Math.max(to, chain.seen - SLIPS * dt);
+      host.chapter.world.setDoorTravel(chain.id, chain.seen);
+    }
+  }
+
+  function step(dt) {
+    hang(dt);
     if (opened) return;
     // The road is open without a hand on the chain: a run that begins beyond the shutter, or with
     // the shutter up, or in a chapter that has none.
@@ -230,5 +261,5 @@ export function createDoors(ctx, host) {
     return list.map((c) => ({ id: c.id, role: c.role, x: c.x, z: c.z, stand: c.stand, zone: c.zone ? c.zone.id : null }));
   }
 
-  return { name: 'doors', build, enter, leave, step, snapshot, chains };
+  return { name: 'doors', build, enter, leave, drop: (chapter) => byChapter.delete(chapter), step, snapshot, chains };
 }

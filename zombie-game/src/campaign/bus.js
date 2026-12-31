@@ -246,7 +246,7 @@ export function createBusDoor(ctx, host) {
         return needed() ? REFUSE_DRIVER : null;
       },
       done() { if (clock.state === 'open') getIn(); else start(); },
-    });
+    }, chapter);
   }
 
   function clear() {
@@ -346,7 +346,7 @@ export function createBusDoor(ctx, host) {
     clock.state = 'leaving';
     clock.in = 0;
     aboard.push('you');
-    player.yaw = (B.seatView.yaw * Math.PI) / 180;
+    player.yaw = (now.event.seat.yaw * Math.PI) / 180;
     player.pitch = 0;
     tell('board', 'you');
   }
@@ -360,7 +360,8 @@ export function createBusDoor(ctx, host) {
     player.pos.z = standZ();
     player.vel.set(0, 0, 0);
     if (!ctx.camera || !ctx.camera.position) return;
-    ctx.camera.position.set(B.seatView.x, B.seatView.y + CONFIG.player.eyeHeight, B.seatView.z);
+    const seat = now.event.seat;
+    ctx.camera.position.set(seat.x, seat.y + CONFIG.player.eyeHeight, seat.z);
   }
 
   /**
@@ -482,8 +483,10 @@ export function createBusDoor(ctx, host) {
   return {
     name: 'bus',
     build, enter, leave, step, end, snapshot, wanted, by,
+    drop(chapter) { byChapter.delete(chapter); out.forget(); },
     scene: out,
     get clock() { return now ? clock : null; },
+    get seat() { return now ? now.event.seat : null; },
     get hold() { return now && clock.state !== 'waiting' && clock.state !== 'left' ? busHold(B, clock, !!host.solo, hold) : null; },
     get posts() { return now && (clock.state === 'seat' || clock.state === 'trying' || clock.state === 'open') ? now.posts : null; },
     get driver() { return driver; },

@@ -222,9 +222,9 @@ test('parts: an end asked for from inside an event is carried out before anythin
   assert.deepEqual([s.campaign.snapshot().state, s.campaign.snapshot().failed, log.length], ['failed', true, 1], 'the part did not step in the step that ended the run');
 });
 
-test('parts: the list of a run is checkpoint, use, doors, gate, bus, squad, road, specials, items, survivor, touch, guide, omens, sound, coach, squadtalk, squadblip, tidy; leaving asks the HUD for a fresh play HUD, once', () => {
+test('parts: the list of a run is checkpoint, use, doors, gate, bus, squad, film, road, specials, items, survivor, touch, guide, omens, sound, coach, squadtalk, squadblip, tidy; leaving asks the HUD for a fresh play HUD, once', () => {
   const s = stage();
-  assert.deepEqual(s.campaign.parts.map((p) => p.name), ['checkpoint', 'use', 'doors', 'gate', 'bus', 'squad', 'road', 'specials', 'items', 'survivor', 'touch', 'guide', 'omens', 'sound', 'coach', 'squadtalk', 'squadblip', 'tidy']);
+  assert.deepEqual(s.campaign.parts.map((p) => p.name), ['checkpoint', 'use', 'doors', 'gate', 'bus', 'squad', 'film', 'road', 'specials', 'items', 'survivor', 'touch', 'guide', 'omens', 'sound', 'coach', 'squadtalk', 'squadblip', 'tidy']);
   assert.equal(s.campaign.botKind, 'shooter');
   let asked = 0;
   s.start();
@@ -1016,14 +1016,14 @@ test('bot: the kinds are shooter, idle and thumbs; every bot walks, only the idl
     const bot = createBot(s.ctx, () => null, () => kind);
     return HABITS.filter((h) => h.bots.includes(kind)).length + (bot ? 0 : 1);
   };
-  assert.equal(names('idle'), 5, 'lying still for a lift, the chains, the gate, the bus at the end of the yard, the way');
+  assert.equal(names('idle'), 6, 'lying still for a lift, what the film wants, the chains, the gate, the bus at the end of the yard, the way');
   assert.ok(names('shooter') >= 7);
-  assert.deepEqual(HABITS.filter((h) => h.bots.includes('idle')).map((h) => h.make({}, {}).name), ['lie', 'chain', 'gate', 'bus', 'walk']);
+  assert.deepEqual(HABITS.filter((h) => h.bots.includes('idle')).map((h) => h.make({}, {}).name), ['lie', 'film', 'chain', 'gate', 'bus', 'walk']);
   assert.deepEqual(HABITS.filter((h) => !h.bots.includes('idle')).map((h) => h.make({}, { rand: () => 0.5 }).name), ['reload', 'medicine', 'hands', 'mole', 'speaker', 'board', 'gong', 'fight', 'careful', 'lift', 'fuse', 'take']);
   // The order they are tried in: a companion on the ground comes after the fight and before
   // anything that lies near; a thing that lies near comes before a chain and the gate. Out of the
   // Gong-Beater's light comes before a fight that is not at arm's length.
-  assert.deepEqual(HABITS.map((h) => h.make({}, { rand: () => 0.5 }).name), ['reload', 'medicine', 'hands', 'mole', 'speaker', 'board', 'gong', 'fight', 'careful', 'lie', 'lift', 'fuse', 'take', 'chain', 'gate', 'bus', 'walk']);
+  assert.deepEqual(HABITS.map((h) => h.make({}, { rand: () => 0.5 }).name), ['reload', 'medicine', 'hands', 'mole', 'speaker', 'board', 'gong', 'fight', 'careful', 'lie', 'lift', 'fuse', 'take', 'film', 'chain', 'gate', 'bus', 'walk']);
 });
 
 test('bot: the idle bot walks past an awake zombie and never fires; the shooter stops and shoots it', () => {

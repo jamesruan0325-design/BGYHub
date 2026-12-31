@@ -61,6 +61,12 @@
 //      run's own snapshot with the companions put down, shown through debug.hudStage): every plate
 //      is up and lies under no control of the layer and in neither of the thumbs' areas, and every
 //      trouble arc is up and the circle its ink turns in reaches no control and neither area
+// and on the title at those five and at 640x360, in both languages:
+//  19  the switch between the two chapters: each half at least 44 px high and wide, inside the screen, over no
+//      other control and the two not over each other; a finger near the outer edge and one near the inner edge of
+//      each half chooses that half, and nothing starts
+//  20  with the second half chosen a finger on the button above it starts the second chapter; a finger on the half
+//      that is chosen already starts that chapter; the button carries the triangle of the wave game's
 //
 // Prints a line for every check and exits with 1 when one failed.
 import fs from 'node:fs';
@@ -73,6 +79,7 @@ import { stringTables } from '../src/i18n.js';
 
 const CHECKED = [[844, 390], [667, 375], [390, 844]];
 const MEASURED = [[844, 390], [667, 375], [800, 450], [390, 844], [340, 720]];
+const TITLE = [...MEASURED, [640, 360]];
 const AREA = { fromX: 0.72, fromY: 0.35 };   // the buttons' side: the right 28 % of the width, from 35 % of the height down
 const LEAST = 44;                            // px a button is across, at least
 const HZ = 60;
@@ -894,6 +901,69 @@ async function atTheFuseBox({ p, g, hand, lang, size, frames, places, takeRoom }
   await leave();
 }
 
+/**
+ * The title's switch under a finger (checks 19 and 20). A tap becomes a click only after the finger is gone, in the
+ * browser's own time: the page is asked until it has come, and at the most for two seconds.
+ */
+async function onTheTitle({ p, hand, lang, frames }) {
+  const look = () => p.evaluate(() => {
+    const box = (el) => { const b = el.getBoundingClientRect(); return { x: b.left, y: b.top, w: b.width, h: b.height }; };
+    return {
+      halves: [...document.querySelectorAll('#title-pick .pick-half')].map((el) => ({ id: el.dataset.chapter, on: el.getAttribute('aria-checked') === 'true', word: el.textContent.trim(), ...box(el) })),
+      others: [...document.querySelectorAll('#menu-actions button:not(.pick-half)')].filter((el) => el.offsetWidth > 0).map((el) => ({ id: el.id, ...box(el) })),
+      mode: window.__game.ctx.state.mode, w: window.innerWidth, h: window.innerHeight,
+    };
+  });
+  const over = (a, b) => Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x) > 0.5 && Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y) > 0.5;
+  const until = async (is) => { for (let i = 0; i < 40; i++) { if (is(await look())) return true; await p.waitForTimeout(50); } return false; };
+  for (const [width, height] of TITLE) {
+    const size = `${width}x${height} ${lang}`;
+    await p.setViewportSize({ width, height });
+    await frames(20);
+    const at = await look();
+    const crossed = at.halves.flatMap((half, i) => [...at.others, ...at.halves.slice(i + 1)].filter((el) => over(half, el)).map((el) => `${half.id} x ${el.id}`));
+    note(at.mode === 'menu' && at.halves.length === 2 && at.halves.every((half) => half.w >= LEAST && half.h >= LEAST && half.x >= 0 && half.y >= 0 && half.x + half.w <= at.w && half.y + half.h <= at.h) && crossed.length === 0, size,
+      `19 the title's switch: ${at.halves.map((half) => `"${half.word}" ${half.w.toFixed(0)} by ${half.h.toFixed(0)} px`).join(', ')}${crossed.length ? `; over each other: ${crossed.join(', ')}` : ''}`);
+    const took = [];
+    for (const edge of [6, -6]) for (const id of ['c2', 'c1']) {
+      const half = (await look()).halves.find((one) => one.id === id);
+      await hand.tap(1, edge > 0 ? half.x + edge : half.x + half.w + edge, half.y + half.h / 2, () => frames(2));
+      took.push(await until((now) => now.halves.every((one) => one.on === (one.id === id)) && now.mode === 'menu'));
+    }
+    note(took.length === 4 && took.every(Boolean), size, `19 a finger 6 px inside either end of each half chooses that half and starts nothing (${took.filter(Boolean).length} of ${took.length})`);
+  }
+  const size = `${TITLE.at(-1).join('x')} ${lang}`;
+  const half = (await look()).halves.find((one) => one.id === 'c2');
+  await hand.tap(1, half.x + half.w / 2, half.y + half.h / 2, () => frames(2));
+  await until((now) => now.halves.some((one) => one.id === 'c2' && one.on));
+  const road = (await look()).others.find((el) => el.id === 'btn-campaign');
+  await hand.tap(1, road.x + road.w / 2, road.y + road.h / 2, () => frames(2));
+  await until((now) => now.mode === 'playing');
+  await frames(3);
+  const began = await p.evaluate(() => ({ mode: window.__game.ctx.state.mode, game: window.__game.ctx.game, chapter: window.__game.campaign.snapshot().chapter }));
+  note(began.mode === 'playing' && began.game === 'campaign' && began.chapter === 'c2', size, `20 the second half chosen, a finger on the button above it starts ${began.chapter || 'nothing'} (mode ${began.mode})`);
+  // Whoever has chosen a half and saw nothing start presses it again: that starts it. The button above looks the part, too.
+  for (const id of ['c1', 'c2']) {
+    await p.evaluate(() => { window.__game.ctx.events.emit('ui:quit'); window.localStorage.removeItem('zombie-night:campaign'); });
+    await frames(20);
+    const place = async () => { const one = (await look()).halves.find((h) => h.id === id); return [one.x + one.w / 2, one.y + one.h / 2, one.on]; };
+    const taps = [];
+    for (let i = 0; i < 3 && (await look()).mode === 'menu'; i++) {
+      const [x, y, on] = await place();
+      taps.push(on ? 'on' : 'off');
+      await hand.tap(1, x, y, () => frames(2));
+      await until((now) => (on ? now.mode === 'playing' : now.halves.some((one) => one.id === id && one.on)));
+    }
+    await frames(3);
+    const got = await p.evaluate(() => ({ mode: window.__game.ctx.state.mode, game: window.__game.ctx.game, chapter: window.__game.campaign.snapshot().chapter }));
+    note(got.mode === 'playing' && got.game === 'campaign' && got.chapter === id && taps.at(-1) === 'on' && taps.length <= 2, size, `20 a finger on the half that is chosen already starts ${got.chapter || 'nothing'} (mode ${got.mode}, after ${taps.length} tap${taps.length === 1 ? '' : 's'})`);
+  }
+  await p.evaluate(() => { window.__game.ctx.events.emit('ui:quit'); window.localStorage.removeItem('zombie-night:campaign'); });
+  await frames(10);
+  const marks = await p.evaluate(() => ['#btn-start', '#btn-campaign'].map((id) => { const el = document.querySelector(`${id} .icon`); const b = el && el.getBoundingClientRect(); return { path: el ? el.innerHTML : '', w: b ? b.width : 0 }; }));
+  note(marks[0].path !== '' && marks[0].path === marks[1].path && marks[1].w >= 8, size, `20 the second game's button carries the first one's triangle, ${marks[1].w.toFixed(0)} px wide (the first one's ${marks[0].w.toFixed(0)})`);
+}
+
 async function onePage(lang, sizes, checked, squad) {
   const g = await openCampaignPage({ root, page: 'touch', preset: 'low', ratio: 1, lang });
   const p = g.page;
@@ -916,6 +986,7 @@ async function onePage(lang, sizes, checked, squad) {
     return { laid, left: await p.evaluate(() => window.__game.campaign.snapshot().items.gear.left.map((t) => t.id)) };
   };
   try {
+    await onTheTitle({ p, hand, lang, frames });
     for (const [width, height] of sizes) {
       const size = `${width}x${height} ${lang}`;
       await p.setViewportSize({ width, height });

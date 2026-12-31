@@ -59,7 +59,8 @@ function newCount() {
  *   the squad's part: its companions' records, the player's path field, the field that leads to
  *   survivor k, "put this one in its place now" (somebody who is back), and "this place is
  *   outside the shelter the player stands in" (nobody goes there for a lift or a box); and "this
- *   one has to run to the bus now" (they set out for nobody)
+ *   one has to run to the bus now" (they set out for nobody); and "this one is posted where that
+ *   one lies" (they lift them, called or not and however far the player has gone)
  */
 export function createSquadLife(ctx, host, squad) {
   const S = CONFIG.campaign.squad;
@@ -88,6 +89,8 @@ export function createSquadLife(ctx, host, squad) {
   const able = (m) => m.body.alive !== false && !m.body.downed && !m.lost;
   /** Called to the bus (src/campaign/bus.js): they run there and do nothing else. */
   const called = (m) => !!squad.called && squad.called(m);
+  /** Posted where d lies (src/campaign/film.js): d is theirs to lift. */
+  const posted = (m, d) => !!squad.minds && squad.minds(m, d.body);
   /** Able, and free to go somewhere: the Mole does not have them by the legs. */
   const goes = (m) => able(m) && m.body.held !== true;
   /** The Mole that has somebody, and whom: {k, who, z, t}, or null (src/campaign/special/mole.js). */
@@ -441,7 +444,7 @@ export function createSquadLife(ctx, host, squad) {
     // kind to do yet and may lift (no awake infected within squad.liftClear of them: the mind's
     // rule); the one chosen keeps it while they may, and gives it to the nearest who may when
     // an infected comes that near them. While nobody may, whoever had it keeps it and waits.
-    // Nobody sets out for one the squad has left far behind.
+    // Nobody sets out for one the squad has left far behind, but whoever is posted there.
     for (const m of mates) {
       m.care.mate = null;
       m.care.threat = able(m) ? threatTo(m.body) : Infinity;
@@ -451,15 +454,16 @@ export function createSquadLife(ctx, host, squad) {
     for (const d of mates) {
       const c = d.care;
       if (!c.rec.down) { c.lifter = null; continue; }
-      if (c.lifter && (!goes(c.lifter) || c.lifter === toYou || c.lifter.care.mate || (called(c.lifter) && !lifting(c.lifter)))) c.lifter = null;
-      const behind = nav.distanceTo(d.body.pos.x, d.body.pos.z);
-      if (!(behind < S.placeBeyond - LEFT_BEHIND) || left(d.body.pos.x, d.body.pos.z)) { c.lifter = null; continue; }
+      if (left(d.body.pos.x, d.body.pos.z)) { c.lifter = null; continue; }
+      const near = nav.distanceTo(d.body.pos.x, d.body.pos.z) < S.placeBeyond - LEFT_BEHIND;
+      const setsOut = (m) => posted(m, d) || (near && !called(m));
+      if (c.lifter && (!goes(c.lifter) || c.lifter === toYou || c.lifter.care.mate || !(setsOut(c.lifter) || (near && lifting(c.lifter))))) c.lifter = null;
       if (!c.lifter || !may(c.lifter)) {
         const k = host.squad.indexOf(d.body);
         let free = null;
         let least = Infinity;
         for (const m of mates) {
-          if (m === d || m === toYou || m.care.mate || !goes(m) || !may(m) || called(m)) continue;
+          if (m === d || m === toYou || m.care.mate || !goes(m) || !may(m) || !setsOut(m)) continue;
           const metres = wayTo(k, m.body);
           if (metres < least) { least = metres; free = m; }
         }

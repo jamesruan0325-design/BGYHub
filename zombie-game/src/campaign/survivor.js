@@ -198,6 +198,10 @@ export function createSurvivor(ctx, host) {
       player.health = me.health;
       if (ctx.weapons && typeof ctx.weapons.restore === 'function') ctx.weapons.restore(checkpoint.armed || resume.weapons);
       downs = resume.tally ? resume.tally.downs : 0;
+    } else if (checkpoint && checkpoint.kit) {
+      // The beginning of a chapter that is not begun with the pistol alone.
+      me.boxes = Math.min(me.carry, checkpoint.kit.boxes);
+      if (ctx.weapons && typeof ctx.weapons.restore === 'function') ctx.weapons.restore(checkpoint.armed);
     }
     player.regenCap = R.regenCap;
     player.floor = floor;

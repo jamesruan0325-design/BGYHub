@@ -575,7 +575,7 @@ export function createBarrels(ctx, world = ctx.world, parent = ctx.scene) {
     }
   }
 
-  events.on('wave:clear', (e) => {
+  const unhear = events.on('wave:clear', (e) => {
     if (!active) return;
     const every = cfg.respawnEveryWaves;
     const scheduled = !!e && every > 0 && e.wave % every === 0;
@@ -589,5 +589,21 @@ export function createBarrels(ctx, world = ctx.world, parent = ctx.scene) {
 
   reset();
 
-  return { list, reset, update, raycast, damage, damageRadius, overlaps, setActive };
+  /**
+   * The set goes for good, with the chapter it stands in (src/campaign/index.js, drop()): what it
+   * holds of the graphics card is given back, and it hears of no wave any more. Its meshes hang
+   * under the chapter's group, which leaves the scene with the world. The arena's set stays.
+   */
+  function dispose() {
+    unhear();
+    drums.geometry.dispose();
+    drums.material.dispose();
+    drumTexture.dispose();
+    drums.dispose();
+    flameGeometry.dispose();
+    flameMaterial.map.dispose();
+    flameMaterial.dispose();
+  }
+
+  return { list, reset, update, raycast, damage, damageRadius, overlaps, setActive, dispose };
 }

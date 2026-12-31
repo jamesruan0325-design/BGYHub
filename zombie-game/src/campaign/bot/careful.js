@@ -54,6 +54,9 @@ export function createCareful(ctx, me) {
   function step(dt) {
     if (waitFor > 0) waitFor -= dt;
     if (me.asleep.length === 0) { target = null; return false; }
+    // Before a sheet they all stand, and a shot turns three (src/campaign/film.js): it lets them be.
+    const film = ctx.campaign && ctx.campaign.part ? ctx.campaign.part('film') : null;
+    if (film && film.on) return false;
     const slot = ctx.weapons.current;
     if (!slot || slot.mag <= 0 || slot.reloading) return false;
     const fields = me.chapter.fields;

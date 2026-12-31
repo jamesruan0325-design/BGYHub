@@ -28,6 +28,8 @@
 //   the gong      each stroke of the Gong-Beater that is near enough to be heard, from where it
 //                 stands (src/campaign/special/gong.js). The next stroke damps the one before it,
 //                 its death and a pause do so too
+//   the film      a chapter that plays before a sheet has a sound of its own (src/campaign/filmsound.js):
+//                 this part lends it its cues, its held slots and its beds, and leaves the bed to it
 //   places        an event of the mode names a door, a chain or an event, not a place
 //                 (b-interface, point 12): the places are read from the level when a run begins
 //
@@ -40,6 +42,7 @@
 // own, so that a run draws the same numbers from the page's stream with sound and without.
 import { CONFIG } from '../config.js';
 import { lerp, mulberry32 } from '../mathutil.js';
+import { createFilmSound } from './filmsound.js';
 
 /** The catalogue's sound of each of the companions' guns (CONFIG.campaign.squad.guns). */
 export const GUN_SOUNDS = { smg: 'squadSmg', rifle: 'squadRifle', shotgun: 'squadShotgun' };
@@ -47,7 +50,8 @@ export const GUN_SOUNDS = { smg: 'squadSmg', rifle: 'squadRifle', shotgun: 'squa
 /**
  * @param {object} ctx   the shared context (events, player, audio once main.js has made it)
  * @param {object} host  the frame of the run; the parts 'road' and 'survivor' are read
- * @returns the part {name: 'sound', enter, leave, step, end, snapshot}. snapshot(): {open, bed,
+ * @returns the part {name: 'sound', enter, leave, step, during, tell, mood, end, snapshot}. during(), tell(id, params,
+ *   pos) and mood(bed, seconds): while the scene the run ends with is on. snapshot(): {open, bed,
  *   cues, peak, played, dropped, heart, held}: the sound system has the mode's sound open; the
  *   bed asked for; cues sounding now and the most at once in this run; cues played and left
  *   out; the part beats the heart; which held cues run ('work', 'motor', 'notice', 'hands',
@@ -55,7 +59,8 @@ export const GUN_SOUNDS = { smg: 'squadSmg', rifle: 'squadRifle', shotgun: 'squa
  *   'engine'); guns {now, peak, played, dropped, own, live}: the voices the companions' guns hold
  *   now and the most they held in this run, their rounds played and left out, the most voices
  *   companions and cues held together, and the most one-shot voices of the whole pool that
- *   sounded at once in this run
+ *   sounded at once in this run. In a chapter with a film also long, how many long voices sound and the most there
+ *   were, and film, what is heard of it (src/campaign/filmsound.js)
  */
 export function createSound(ctx, host) {
   const S = CONFIG.campaign.sound;
@@ -76,7 +81,7 @@ export function createSound(ctx, host) {
   let bed = '';
   let ended = false;
   // The cues that are held until something ends, by what they are: null, or {handle, id, pos, total, left, voice}.
-  const held = { work: null, motor: null, notice: null, hands: null, warning: null, dig: null, crack: null, hold: null, hook: null, engine: null };
+  const held = { work: null, motor: null, notice: null, hands: null, warning: null, dig: null, crack: null, hold: null, hook: null, engine: null, helps: null };
   const SLOTS = Object.keys(held);
   const heap = { x: 0, y: 0.1, z: 0 };       // where the Mole's heap is now: what is heard of it follows it
   let rings = null;               // the handle of the gong's last stroke
@@ -103,13 +108,17 @@ export function createSound(ctx, host) {
 
   /**
    * Start a cue that lasts `seconds` and hold it in a slot, in place of what the slot held.
-   * lead: seconds of it that come before the part that `seconds` measures (a notice's chime).
+   * lead: seconds of it that come before the part that `seconds` measures (a notice's chime). from: the share of
+   * it that is done already.
    */
-  function hold(slot, id, seconds, pos, lead = 0) {
+  function hold(slot, id, seconds, pos, lead = 0, from = 0) {
     drop(slot, 0.03);
-    const handle = cue(id, { seconds, lead, from: 0, chime: true }, pos);
-    held[slot] = { handle, id, pos: pos || null, total: seconds, left: seconds + lead };
+    const left = seconds * (1 - from) + lead;
+    const handle = cue(id, { seconds: from > 0 ? left : seconds, lead, from, chime: true }, pos);
+    held[slot] = { handle, id, pos: pos || null, total: seconds, left };
   }
+
+  const film = createFilmSound(ctx, host, { road: () => road, cue, hold, drop, random, bed: (name, seconds) => setBed(name, seconds) });
 
   /** A hand on the gong: what its last stroke left ringing dies away. */
   function damp(fade) {
@@ -120,6 +129,7 @@ export function createSound(ctx, host) {
   /** A pause: the held cues stop where they are. What is left of each waits for the game to go on. */
   function onPause() {
     damp(0.05);
+    film.stop(0.05);
     for (const slot of SLOTS) {
       const h = held[slot];
       if (!h) continue;
@@ -209,11 +219,19 @@ export function createSound(ctx, host) {
     run('busIdle', S.bus.piece, 0, S.bus.join);
   }
 
-  /** One step of the scene the run ends with (src/campaign/busout.js): the run stands, and the bus goes. */
+  /** One step of the scene the run ends with (src/campaign/busout.js, storeout.js): the run stands, and the bus goes. */
   function during() {
-    if (!on || !bus) return;
-    watchBus();
+    if (!on) return;
+    if (bus) watchBus();
     if (road) road.follow();
+  }
+
+  /** A sound of that scene. */
+  function tell(id, params, pos) {
+    if (on && ended) cue(id, params, pos);
+  }
+  function mood(name, seconds) {
+    if (on && ended) setBed(name, seconds);
   }
 
   // ---- what the run's events sound like ------------------------------------------------------------
@@ -238,7 +256,7 @@ export function createSound(ctx, host) {
       if (p.state === 'done') cue('fuseOn', null, places.fuses[p.id]);
       return;
     }
-    if (p.kind !== 'chain') return;
+    if (p.kind !== 'chain') { film.ring(p); return; }
     if (p.state === 'begin') hold('work', 'shutterWork', CONFIG.campaign.rules.chainTime, places.chains[p.id]);
     else drop('work', 0.03);                  // broken off, or done: the door says the rest
   }
@@ -382,6 +400,7 @@ export function createSound(ctx, host) {
     runs = false;
     bus = null;
     bed = '';
+    film.end();
     if (road) road.close();
     road = null;
   }
@@ -406,6 +425,7 @@ export function createSound(ctx, host) {
       road.stats.peakGuns = 0;
       road.stats.peakOwn = 0;
       road.stats.peakLive = 0;
+      road.stats.peakLongs = 0;
     }
     hear('campaign:tide', onTide);
     hear('campaign:ring', onRing);
@@ -429,9 +449,14 @@ export function createSound(ctx, host) {
     hear('campaign:end', () => drop('engine', S.bus.fade));
     hear('weapon:trace', onRound);
     hear('campaign:squad:reload', onReload);
+    film.begin(chapter);
+    if (film.on) {
+      hear('campaign:film', film.hear);
+      hear('campaign:squad:say', (e) => film.say(e.who));
+    }
     hear('game:pause', onPause);
     hear('game:resume', onResume);
-    setBed(director && !director.resting ? director.state : 'room', S.roomIn);
+    setBed(film.on ? 'field' : director && !director.resting ? director.state : 'room', S.roomIn);
   }
 
   function leave() {
@@ -452,7 +477,8 @@ export function createSound(ctx, host) {
       watchBus();
       if (runs && road) keepRunning();
     }
-    if (director) {
+    if (film.on) film.step(dt);
+    else if (director) {
       const want = director.resting ? 'room' : director.state;
       if (want !== bed) setBed(want, want === 'lull' ? S.lullFade : S.cross);
     }
@@ -485,6 +511,7 @@ export function createSound(ctx, host) {
     ended = true;
     const leaves = !!(result && result.done && result.view === 'bus' && bus);
     letGo();
+    film.end();
     damp(0.3);
     if (leaves) run('busLeave', CONFIG.campaign.bus.leave.time + S.bus.fade * 5, 0, 0);
     heartOff();
@@ -503,8 +530,9 @@ export function createSound(ctx, host) {
         played: stats ? (stats.gunsPlayed || 0) - base.guns : 0, dropped: stats ? (stats.gunsDropped || 0) - base.gunsDropped : 0,
         own: stats ? stats.peakOwn || 0 : 0, live: stats ? stats.peakLive || 0 : 0,
       },
+      ...(film.on ? { long: { now: road && road.longs ? road.longs() : 0, peak: stats ? stats.peakLongs || 0 : 0 }, film: film.snapshot() } : null),
     };
   }
 
-  return { name: 'sound', enter, leave, step, during, end, snapshot };
+  return { name: 'sound', enter, leave, step, during, tell, mood, end, snapshot };
 }

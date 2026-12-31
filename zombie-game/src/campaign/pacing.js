@@ -17,8 +17,9 @@
 // turn into a tide now and then passes instead (dread.pass): it ends in a Quiet with no warning,
 // so that the tides do not come round like a clock. Never twice without a tide between.
 //
-// Every number is read from the `director` key of the config passed in (CONFIG.campaign), and
-// every random draw from the generator passed in, so a run can be repeated from its seed.
+// Every number is read from the `director` key of the config passed in (CONFIG.campaign), with the
+// chapter's own laid over it where its level has some (directorOf below), and every random draw
+// from the generator passed in, so a run can be repeated from its seed.
 import { clamp, clamp01, lerp } from '../mathutil.js';
 import { drawStanders } from './spawns.js';
 
@@ -26,6 +27,25 @@ export const STATES = ['quiet', 'dread', 'tide', 'lull', 'hold'];
 
 /** What a luck spot holds when the level names no kind for it: a hand grenade, the one thing no other spot gives. */
 const LUCK_KIND = 'grenade';
+
+/**
+ * The director's numbers for a level: the shared table with the level's own (`director`,
+ * src/campaign/level.js) laid over it, name by name and as deep as they go; a list is replaced
+ * whole. The shared table is not written to, and what of it the level does not name is the very
+ * same object in both. A level without numbers of its own has the shared table itself.
+ */
+export function directorOf(level, shared) {
+  return level && level.director ? laidOver(shared, level.director) : shared;
+}
+
+function laidOver(table, own) {
+  const out = { ...table };
+  for (const key of Object.keys(own)) {
+    const value = own[key];
+    out[key] = value !== null && typeof value === 'object' && !Array.isArray(value) ? laidOver(table[key], value) : value;
+  }
+  return out;
+}
 
 /**
  * The share of strain a zombie of this type puts on a survivor it stands near (walker 1, brute 4).
@@ -125,6 +145,8 @@ export function gateHold(cfg, event) {
  *
  *   reset(info) -> draws
  *     info.level     the compiled level (its length and its item, weapon and dormant spots are read)
+ *     info.director  the numbers this run goes by, where the caller has laid the level's over the
+ *                    shared table already (directorOf); left out, it is done here
  *     info.solo      true (the default): one survivor, the solo sizes; false: the squad's
  *     info.touch     true on the touch page: tide totals are multiplied by cfg.touch.tideMul
  *     info.metres    where the leader stands, in metres of the way (a checkpoint's `metres`); default 0
@@ -161,6 +183,12 @@ export function gateHold(cfg, event) {
  *                       a Dread or a Lull becomes a tide at once. A tide that runs and an event's hold
  *                       go on as they are, and before the player's first steps (tide.firstAfter) there
  *                       is none either
+ *     inputs.tide       null, or in the one update in which somebody orders a tide of a size of its own
+ *                       (the film's: src/campaign/film.js) {n, runners, most, warn}: so many in all, that
+ *                       share of them runners, given up `most` seconds after its warning at the latest, and
+ *                       warned `warn` seconds before the first of them. It begins where an alarm's would
+ *     inputs.calm       true in the one update in which whoever ordered it calls it off: a tide that runs is
+ *                       over at once, and whoever of it still waits for a place does not come
  *     Returns the orders of this step. The list is reused: read it before the next update.
  *       {kind: 'spawn', type, side: 'ahead' | 'behind' | 'entry', why: 'dread' | 'tide' | 'hold' | 'notice' | 'big'}
  *       {kind: 'warn', side, seconds}       a tide's first pulse comes from `side` in `seconds`
@@ -168,7 +196,8 @@ export function gateHold(cfg, event) {
  *       {kind: 'item', spot, item}          put a 'box' or 'ammo' on item spot number `spot`
  *       {kind: 'state', state, from, why}   the state changed; why 'pass': a Dread ended in a
  *                                           Quiet where its tide would have begun (dread.pass);
- *                                           'alarm': an alarm called the tide (inputs.alarm)
+ *                                           'alarm': an alarm called the tide (inputs.alarm);
+ *                                           'film': it was ordered (inputs.tide); 'calm': called off
  *
  *   snapshot() carries, beside the states' own numbers: `passes` (Dreads that passed in this
  *   run), `firstTide` ({clock, metres} of the first tide's warning, or null while there has been
@@ -177,8 +206,8 @@ export function gateHold(cfg, event) {
  *   `held` (this run began in the first shelter, so its first tide is one that waits).
  */
 export function createPacing(cfg, rng) {
-  const D = cfg.director;
-  const S = D.strain;
+  let D = cfg.director;       // the numbers of this run: a level's own are laid over the table at reset()
+  let S = D.strain;
   const orders = [];
   const strains = [];
   const lastHealth = [];
@@ -214,6 +243,7 @@ export function createPacing(cfg, rng) {
   let tide = null;
   let tideTypes = [];
   let pulseTimer = 0;
+  let longest = 0;            // s after which it is given up
   let lastSide = null;
   let sameSide = 0;
   let mercyTime = 0;
@@ -268,15 +298,16 @@ export function createPacing(cfg, rng) {
     return side;
   }
 
-  function toTide(why) {
+  function toTide(why, order = null) {
     setState('tide', why);
     downInFight = false;
     const size = solo ? D.tide.solo : D.tide.squad;
-    const total = Math.max(0, Math.round((size.base + size.perProgress * progress) * tideMul));
+    const total = order ? order.n : Math.max(0, Math.round((size.base + size.perProgress * progress) * tideMul));
+    const warn = order ? order.warn : D.tide.warn;
     // Who is in it: runners among the walkers, and from set points of the way one who lobs
     // (two for a squad) and one who bursts. They take places in the total; they are not added to it.
     tideTypes = [];
-    const runners = ofTide('runners');
+    const runners = order ? order.runners : ofTide('runners');
     for (let i = 0; i < total; i++) tideTypes.push(rng() < runners ? 'runner' : 'walker');
     const specials = [];
     if (progress >= D.tide.spitterFrom) for (let i = 0; i < (solo ? 1 : 2); i++) specials.push('spitter');
@@ -291,7 +322,8 @@ export function createPacing(cfg, rng) {
     lastSide = null;
     sameSide = 0;
     const side = nextSide();
-    pulseTimer = D.tide.warn;
+    pulseTimer = warn;
+    longest = order ? order.most : D.tide.maxTime;
     passedLast = false;
     if (tides.length === 0) {
       firstTide = { clock, metres };
@@ -302,7 +334,7 @@ export function createPacing(cfg, rng) {
       strainBefore: team, strainPeak: team, end: null, seconds: null,
     };
     tides.push(tide);
-    orders.push({ kind: 'warn', side, seconds: D.tide.warn });
+    orders.push({ kind: 'warn', side, seconds: warn });
   }
 
   /** A first tide that began now would begin before the player's first steps (tide.firstAfter). */
@@ -430,7 +462,7 @@ export function createPacing(cfg, rng) {
     }
     const waiting = inputs.pending + (orders.length ? countSpawns() : 0);
     if (mercyTime >= T.mercyFor) ebb('mercy', 'tide');
-    else if (stateTime >= T.maxTime) ebb('time', 'tide');
+    else if (stateTime >= longest) ebb('time', 'tide');
     else if (tide.out >= tide.total && inputs.awake + waiting <= T.endAwake) ebb('spent', null);
   }
 
@@ -546,6 +578,16 @@ export function createPacing(cfg, rng) {
       if (state === 'dread') orders.push({ kind: 'drop', why: 'dread' });
       toTide('alarm');
     }
+    if (inputs.tide && (state === 'quiet' || state === 'dread' || state === 'lull')) {
+      if (state === 'dread') orders.push({ kind: 'drop', why: 'dread' });
+      toTide('film', inputs.tide);
+    }
+    if (inputs.calm && state === 'tide') {
+      orders.push({ kind: 'drop', why: 'tide' });
+      if (tide && tide.end === null) { tide.end = 'calm'; tide.seconds = time - tide.at; }
+      tide = null;
+      toQuiet('calm', D.quiet.length);
+    }
 
     stateTime += dt;
     const room = cfg.aliveCap - inputs.alive - inputs.pending;
@@ -593,6 +635,8 @@ export function createPacing(cfg, rng) {
 
   function reset(info = {}) {
     const level = info.level;
+    D = info.director || directorOf(level, cfg.director);
+    S = D.strain;
     solo = info.solo !== false;
     tideMul = info.touch ? cfg.touch.tideMul : 1;
     // How far along a run is, 0 to 1, is measured against the way the numbers were set on
@@ -659,6 +703,13 @@ export function createPacing(cfg, rng) {
     return draws;
   }
 
+  /** The level of the last reset goes for good (src/campaign/index.js, drop()): its spots are not kept. */
+  function forget() {
+    itemSpots = [];
+    itemState = [];
+    draws = null;
+  }
+
   /** The director's numbers for tools, the HUD's debug line and the harness: a new plain object. */
   function snapshot() {
     return {
@@ -672,7 +723,7 @@ export function createPacing(cfg, rng) {
   }
 
   return {
-    reset, update, snapshot,
+    reset, update, snapshot, forget,
     get state() { return state; },
     /** Team strain, 0 to 100. */
     get strain() { return team; },

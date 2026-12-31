@@ -14,7 +14,7 @@
 //
 //   dig     its heap travels to the survivor who stands farthest from any other (of several alike
 //           the rearmost), along the ground they walk on: round houses, walls and stalls, not under
-//           them, and never under a zone of `notUnder`. It takes nobody who is down, held, in such a
+//           them, and never under a zone the level's `dig.never` names. It takes nobody who is down, held, in such a
 //           zone, or busy with a lift or a medicine box, nor the player with a hand on anything (a fuse
 //           box, a chain). With nobody to take, or no way to them, it waits `patience` seconds and goes;
 //           whom it cannot catch in `chase` seconds it leaves, and an alarm sends it away
@@ -80,7 +80,7 @@ export function createMole(ctx, host, desk) {
   let offered = false;           // the kick was made known to the use part
   let has = null;                // {k, who, z, t}: whom it has by the legs (the survivor's index and name), the Mole that has them, and for how long
 
-  const mayDig = (x, z) => !M.notUnder.includes(desk.zoneAt(x, z));
+  const mayDig = (x, z) => !desk.level.dig.never.includes(desk.zoneAt(x, z));
   const mole = () => desk.alive('mole');
   const own = () => { const z = mole(); return z ? z.mind.own : null; };
   const stateNow = () => { const road = host.part('road'); return road && road.director ? road.director : null; };
@@ -341,8 +341,8 @@ export function createMole(ctx, host, desk) {
     event: 'mole',
 
     plan(rand, level) {
-      const zone = level.zones.find((one) => one.id === M.from);
-      const inZone = level.route.filter((p) => !p.optional && p.metres !== null && p.z <= zone.r[3]);
+      const zone = level.zones.find((one) => one.id === level.dig.from) || null;
+      const inZone = level.route.filter((p) => !p.optional && p.metres !== null && (!zone || p.z <= zone.r[3]));
       const from = inZone.length ? inZone[0].metres : 0;
       // (To where the road ends: beyond it none may dig, and the third of three would never come.)
       const step = (level.paceLength - from) / M.count;
@@ -383,7 +383,7 @@ export function createMole(ctx, host, desk) {
 
     due(facts) {
       if (plan.at.length === 0 || facts.metres < plan.at[0] || facts.time < next) return null;
-      if (facts.resting || M.notIn.includes(facts.state) || M.notUnder.includes(facts.zone)) return null;
+      if (facts.resting || M.notIn.includes(facts.state) || desk.level.dig.never.includes(facts.zone)) return null;
       if (gongNear() || alarm()) return null;
       if (!nobodyDown() || chosen() < 0) return null;
       const at = desk.hidden('mole', desk.random('mole') < 0.5 ? 'ahead' : 'behind', M.band);

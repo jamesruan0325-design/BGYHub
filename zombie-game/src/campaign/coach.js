@@ -41,7 +41,20 @@
 //   board     its door is open and a companion lies     "When you board, the bus leaves. Whoever is still
 //             on the ground                             down stays behind"
 //
-// And `box` reads otherwise there (src/hud.js chooses the words by the run: the line's id and its
+// In a chapter that plays before a sheet (src/campaign/film.js) there are five more, for a run of one as well:
+//
+//   film      the film has come back after its first     "While it plays, they watch. When it stops, they
+//             dark, and plays                            come"
+//   backs     one who watches stands in the middle of   "Don't touch, don't shoot. One shot turns three"
+//             the view within `backs` metres
+//   tell      the glow browns, the second time and on    "When the glow turns brown, it's about to stop"
+//   gen       the generator has died                    "No power, no film. Fuel it and it plays on"
+//   reel      the new reel is carried while the old     "The moment you start, the film stops"
+//             one is in its last minute
+//
+// and `sleeper` has no occasion there: what stands watches, it is not asleep, and no lamp has anything to do with it.
+//
+// And `box` reads otherwise with companions (src/hud.js chooses the words by the run: the line's id and its
 // fact are the same): a box can be given, and it is not what gets the player up.
 //
 // ('gate' was 'box-at-gate' in the preview: a save that holds the old id as taught has the new one.)
@@ -84,6 +97,8 @@
 //     been told by now is one who met it in a tide (28 of the 66 players it found in 108 runs of a
 //     newcomer). It stays as long as the Gong-Beater lives (at most `show` seconds), also when it has
 //     rung: it says why the street is awake, and what still helps.
+//   - `backs` is about the first of those who watch, who stands on the way before the first-run hint has been
+//     up its time: the hint gives way to it once it has been read (CONFIG.campaign.hud.hintLeast).
 //   - `rejoin` promises a return: it is said only while a checkpoint lies ahead, where the dead
 //     come back (src/campaign/squadlife.js). After the last one nothing is promised.
 //   - At the bus's open door `board` comes before `lift`, which gives way to it: USE there boards the
@@ -103,10 +118,16 @@ import { createBodySight } from './sight.js';
 import { isShy } from '../minds.js';
 
 /**
+ * The lines of a chapter that plays before a sheet. At the generator the film stops in the way it always does, and
+ * what is new there is said first; then what stands before the player.
+ */
+export const FILM_COACH = ['gen', 'reel', 'backs', 'tell', 'film'];
+
+/**
  * The lines, in the order they are tried when several wait: what has just happened to somebody
  * first (a companion's bar is running), then what lies about on the road.
  */
-export const COACH_LINES = ['lift', 'down', 'rejoin', 'board', 'mole', 'gong', 'lamps', 'take', 'box', 'cap', 'sleeper', 'saved', 'gate', 'speaker', 'bus'];
+export const COACH_LINES = ['lift', 'down', 'rejoin', 'board', 'mole', 'gong', 'lamps', 'take', 'box', 'cap', 'sleeper', 'saved', 'gate', 'speaker', 'bus', ...FILM_COACH];
 
 /** The lines of a run with companions: a run of one has no occasion for them. */
 export const SQUAD_LINES = ['lift', 'down', 'rejoin', 'board', 'mole', 'gong', 'lamps'];
@@ -407,6 +428,7 @@ export function createCoach(ctx, host) {
   let lit = false;                // the line about the Gong-Beater came up because its light had found the player
   let cracked = false;            // the ground has cracked under somebody since the last step ('campaign:special:mole')
   let hooked = false;             // the Lamp-Snuffer has begun at a lamp, or put one out, near the player since the last step
+  let darkFilms = 0;              // how often the film has stopped in this run
   let gone = '';                  // the companion the line about a death names (the one it was said of, once it is up)
   const eye = { x: 0, y: 0, z: 0, yaw: 0, pitch: 0 };
   const view = { tanX: 0, tanY: 0 };
@@ -492,7 +514,15 @@ export function createCoach(ctx, host) {
     gone = '';
     hooked = false;
     lit = false;
+    darkFilms = 0;
   }
+
+  events.on('campaign:film', (e) => { if (host.playing && e && e.phase === 'dark') darkFilms += 1; });
+  /** The clock of a chapter that plays before a sheet; null in any other. */
+  const filmNow = () => {
+    const part = host.part('film');
+    return part && part.on ? part.core.snapshot() : null;
+  };
 
   events.on('campaign:special:lamp', (e) => {
     if (!host.playing || !e || (e.phase !== 'strike' && e.phase !== 'out')) return;
@@ -538,7 +568,7 @@ export function createCoach(ctx, host) {
     const items = host.part('items');
     return items && items.lying ? items.lying : NOTHING;
   };
-  /** The screen is telling something else: a toast, the new-weapon plate or the first-run hint is up ('plate': that plate alone). */
+  /** The screen is telling something else: a toast, the new-weapon plate or the first-run hint is up ('plate': that plate alone; 'sight': of the hint its first seconds). */
   const telling = (what) => !!ctx.hud && typeof ctx.hud.telling === 'function' && ctx.hud.telling(what) === true;
   /** The line that is up is the one the Gong-Beater's light brought up. */
   const urgent = () => lit && turns.up === 'gong';
@@ -613,6 +643,7 @@ export function createCoach(ctx, host) {
     if (id === 'mole') return !moleOnYou();
     if (id === 'gong') return there.gong === true;
     if (id === 'lamps') return lampsAsk();
+    if (FILM_COACH.includes(id)) return there[id] === true;
     return false;
   }
 
@@ -625,6 +656,9 @@ export function createCoach(ctx, host) {
     if (id === 'board') return !someoneOut();
     if (id === 'bus') return !busStill();
     if (id === 'gong') return lit ? gongAlive() === null : gongWalks() === null;
+    // What the line on the machine warns of has been done; the film is there again.
+    if (id === 'reel') return there.state !== 'tail';
+    if (id === 'gen') return there.gen !== true;
     return false;
   }
 
@@ -649,9 +683,21 @@ export function createCoach(ctx, host) {
     // A sleeper the screen shows, with nothing awake near enough to be taken for it (E-8), and
     // not in a tide or the gate's hold: a walk met the line with a tide three seconds away.
     const road = host.part('road');
-    sleeperAt = turns.open('sleeper') && roadCalm(road && road.director ? road.director.state : null) && !fightNear(eye.x, eye.z, zombies, C.sleeperCalm)
+    const film = filmNow();
+    sleeperAt = film === null && turns.open('sleeper') && roadCalm(road && road.director ? road.director.state : null) && !fightNear(eye.x, eye.z, zombies, C.sleeperCalm)
       ? sleeperShown(eye, zombies, C.sleeper, C.sleeperShare, readView(), sees) : -1;
     there.sleeper = sleeperAt >= 0;
+    there.state = film ? film.state : '';
+    if (film) {
+      const plays = film.film === 'play';
+      const way = film.state === 'road';
+      there.film = plays && way && darkFilms > 0;
+      there.backs = plays && turns.open('backs') && !fightNear(eye.x, eye.z, zombies, C.sleeperCalm) && sleeperShown(eye, zombies, C.backs, C.sleeperShare, readView(), sees) >= 0;
+      there.tell = way && film.film === 'tell' && darkFilms > 0;
+      there.gen = way && (film.gen === 'dead' || film.gen === 'dies');
+      const { carries } = host.part('film');
+      there.reel = film.state === 'tail' && carries !== null && carries.what === 'reel';
+    } else for (const id of FILM_COACH) there[id] = false;
     there.saved = saved;
     there.gate = turns.open('gate') && !!gate && gateBoxInView(eye, gateState(), gate.at, C.gateBox, halfView(), sees);
     there.speaker = noticeHeard(noticed, speakerAlive());
@@ -677,13 +723,16 @@ export function createCoach(ctx, host) {
     lifted = false;
     cracked = false;
     const busy = telling() || moleOnYou();
-    const onFeet = player.alive && !down && !fightNear(eye.x, eye.z, zombies, C.fight) && !busy;
+    const calm = player.alive && !down && !fightNear(eye.x, eye.z, zombies, C.fight);
+    const onFeet = calm && !busy;
+    // The first back stands on the way before the hint of the first screen has been up its time: the hint gives way.
+    const before = calm && !telling('sight') && !moleOnYou();
     const onGround = player.alive && down && !busy;
     // On the ground the down view is what is read: a line that is up stands covered, as under a toast.
     // The line that is read there stands in the notice lane, and nothing covers it.
     const read = turns.up !== null && GROUND_LINES.includes(turns.up);
     // (What the light brought up is read beside a toast; only the new-weapon plate stands in its place.)
-    turns.step(dt, there, (id) => (GROUND_LINES.includes(id) ? onGround : onFeet), still, read ? false : (urgent() ? telling('plate') || moleOnYou() : busy) || down, over);
+    turns.step(dt, there, (id) => (GROUND_LINES.includes(id) ? onGround : id === 'backs' ? before : onFeet), still, read ? false : (urgent() ? telling('plate') || moleOnYou() : busy) || down, over);
   }
 
   function snapshot() {
@@ -699,5 +748,13 @@ export function createCoach(ctx, host) {
     };
   }
 
-  return { name: 'coach', build, enter, step, snapshot };
+  /** The chapter goes for good: nothing of its level is kept. */
+  function drop(chapter) {
+    delete sights[chapter.id];
+    sees = null;
+    gate = null;
+    busAt = null;
+  }
+
+  return { name: 'coach', build, enter, drop, step, snapshot };
 }

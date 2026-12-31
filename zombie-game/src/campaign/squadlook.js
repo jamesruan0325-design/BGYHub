@@ -44,7 +44,7 @@ const HALF_PI = Math.PI / 2;
 /** The companions in the order the game knows them by, after the human (brief, section 4). */
 export const SQUAD_IDS = ['zhou', 'hui', 'shitou'];
 /** What set() can be told a companion does. `away` is not drawn. */
-export const SQUAD_POSES = ['stand', 'walk', 'sprint', 'aim', 'fire', 'reload', 'kneel', 'kick', 'down', 'dead', 'away'];
+export const SQUAD_POSES = ['stand', 'walk', 'sprint', 'aim', 'fire', 'reload', 'kneel', 'kick', 'ease', 'give', 'tend', 'down', 'dead', 'away'];
 
 const POSE_STAND = 0;
 const POSE_WALK = 1;
@@ -57,7 +57,10 @@ const POSE_DOWN = 7;
 const POSE_DEAD = 8;
 const POSE_AWAY = 9;
 const POSE_KICK = 10;
-const POSE_INDEX = { stand: 0, walk: 1, sprint: 2, aim: 3, fire: 4, reload: 5, kneel: 6, down: 7, dead: 8, away: 9, kick: 10 };
+const POSE_EASE = 11;
+const POSE_GIVE = 12;
+const POSE_TEND = 13;
+const POSE_INDEX = { stand: 0, walk: 1, sprint: 2, aim: 3, fire: 4, reload: 5, kneel: 6, down: 7, dead: 8, away: 9, kick: 10, ease: 11, give: 12, tend: 13 };
 
 // =============================================================================================
 // 1. Bones
@@ -312,9 +315,17 @@ const FIGURES = {
   },
 };
 
-/** Bake a figure: positions in bone space, colours, and the bone of every vertex. */
+/** Bake a companion: the figure, and the gun in its hands. */
 function bakeFigure(id, lampColour) {
   const spec = FIGURES[id];
+  return bakeParts((add, pair) => {
+    spec.build(add, pair, lampColour);
+    GUNS[spec.gun].build(add);
+  });
+}
+
+/** Bake a figure from what `build(add, pair)` puts on its bones: positions in bone space, colours, and the bone of every vertex. */
+function bakeParts(build) {
   const parts = [];
   const add = (shape, bone, colour, px, py, pz, sx, sy, sz, rx = 0, ry = 0, rz = 0, tag = '') => {
     parts.push({ shape, bone, colour, px, py, pz, sx, sy, sz, rx, ry, rz, tag });
@@ -323,8 +334,7 @@ function bakeFigure(id, lampColour) {
     add(shape, bone, colour, px, py, pz, sx, sy, sz, rx, ry, rz, tag);
     add(shape, MIRROR[bone] === undefined ? bone : MIRROR[bone], colour, -px, py, pz, sx, sy, sz, rx, -ry, -rz, tag);
   };
-  spec.build(add, pair, lampColour);
-  GUNS[spec.gun].build(add);
+  build(add, pair);
 
   let floats = 0;
   for (const p of parts) floats += SHAPES[p.shape].length;
@@ -543,6 +553,27 @@ function poseOf(f, kind) {
     T[P_LHX] = -0.62; T[P_LHY] = 0.05; T[P_LHZ] = face ? -0.5 : 0.36;
     T[P_RHX] = 0.56; T[P_RHY] = 0.05; T[P_RHZ] = face ? -0.9 : 0.2;
     T[P_POLE_L] = 1.2; T[P_POLE_R] = 1.2;
+  } else if (kind === POSE_EASE || kind === POSE_GIVE) {
+    // Among people, where nobody has to be ready for anything: the gun hangs from the right hand along the leg, muzzle
+    // down. The left arm hangs too, or it holds something out (`give`: the scene that asks for it puts it there).
+    T[P_LEG_L] = 0.06; T[P_LEG_R] = -0.05; T[P_KNEE_L] = 0.1; T[P_KNEE_R] = 0.05;
+    T[P_LEG_L_OUT] = 0.06; T[P_LEG_R_OUT] = 0.06;
+    T[P_LEAN] = 0.02 + 0.012 * breath; T[P_NOD] = 0.12;
+    T[P_LOOK] = 0.08 * Math.sin(t * 0.37);
+    T[P_GX] = 0.27; T[P_GY] = -0.18; T[P_GZ] = -0.02; T[P_GPITCH] = -1.42; T[P_GYAW] = 0.1; T[P_GROLL] = 0.2;
+    T[P_LH_ON] = 0;
+    if (kind === POSE_GIVE) { T[P_LHX] = 0; T[P_LHY] = 0.98 + 0.006 * breath; T[P_LHZ] = -0.48; T[P_LEAN] = 0.12; } else { T[P_LHX] = -0.27; T[P_LHY] = 0.78; T[P_LHZ] = -0.05; }
+    T[P_POLE_L] = 0.3; T[P_POLE_R] = 0.35;
+  } else if (kind === POSE_TEND) {
+    // On one knee at somebody's foot with both hands free: the gun lies on the ground beside.
+    T[P_LEG_L] = 0.7; T[P_KNEE_L] = 1.5; T[P_LEG_R] = -0.9; T[P_KNEE_R] = 1.5;
+    T[P_LEG_L_OUT] = 0.12; T[P_LEG_R_OUT] = 0.1;
+    T[P_LEAN] = 0.36 + 0.015 * breath; T[P_NOD] = 0.34;
+    T[P_GGROUND] = 1; T[P_GX] = 0.5; T[P_GY] = 0.05; T[P_GZ] = 0.1; T[P_GYAW] = 0.3; T[P_GROLL] = 1.5;
+    T[P_LH_ON] = 0; T[P_RH_ON] = 0;
+    T[P_LHX] = -0.1; T[P_LHY] = 0.46 + 0.02 * Math.sin(t * 2.3); T[P_LHZ] = -0.56;
+    T[P_RHX] = 0.09; T[P_RHY] = 0.44 + 0.02 * Math.sin(t * 2.3 + 1.4); T[P_RHZ] = -0.6;
+    T[P_POLE_L] = 0.4; T[P_POLE_R] = 0.4;
   } else {
     // Standing, the gun at the low ready.
     T[P_LEG_L] = 0.05; T[P_LEG_R] = -0.05; T[P_KNEE_L] = 0.06; T[P_KNEE_R] = 0.06;
@@ -719,6 +750,50 @@ function solve(f) {
   through(B_GUN, 18);
   W[6] = V[18]; W[7] = V[19]; W[8] = V[20];
 }
+
+// What solve() asks of a figure that has no gun and no lamp.
+const NOTHING = new Float64Array(3);
+const CHANNELS = {
+  lean: P_LEAN, twist: P_TWIST, sway: P_SWAY, nod: P_NOD, look: P_LOOK, tilt: P_TILT,
+  legL: P_LEG_L, legLOut: P_LEG_L_OUT, kneeL: P_KNEE_L, legR: P_LEG_R, legROut: P_LEG_R_OUT, kneeR: P_KNEE_R,
+  lhx: P_LHX, lhy: P_LHY, lhz: P_LHZ, rhx: P_RHX, rhy: P_RHY, rhz: P_RHZ, poleL: P_POLE_L, poleR: P_POLE_R,
+  // What it holds stands where a gun would, off the chest: its place, how it is turned, and which hand is on it.
+  gx: P_GX, gy: P_GY, gz: P_GZ, gpitch: P_GPITCH, gyaw: P_GYAW, groll: P_GROLL, onL: P_LH_ON, onR: P_RH_ON,
+};
+
+/** How high the hips of a figure in this pose are over the ground under it, for a scale of 1 (as solve() has it). */
+function hipsOf(pose) {
+  const drop = (leg, knee) => { const hip = leg + knee * 0.5; return DIM.thigh * Math.cos(hip) + DIM.shin * Math.cos(hip - knee); };
+  return Math.max(drop(pose.legL || 0, pose.kneeL || 0), drop(pose.legR || 0, pose.kneeR || 0)) + DIM.foot;
+}
+
+/**
+ * The bones of a figure without a gun, in a pose given by the names of CHANNELS (what is left out is 0), into
+ * `bones` (three rows a bone, as the shader reads them). at: {x, y, z, yaw, scale}, the ground under it.
+ * fore: where the left hand is on what it holds (the right one has its origin).
+ */
+function poseBones(bones, at, pose, fore = NOTHING) {
+  POSE.fill(0);
+  for (const name in pose) POSE[CHANNELS[name]] = pose[name];
+  IN.fill(0);
+  IN[I_X] = at.x; IN[I_Y] = at.y; IN[I_Z] = at.z; IN[I_YAW] = at.yaw; IN[I_SCALE] = at.scale;
+  BARE.bones = bones;
+  BARE.fore = fore;
+  solve(BARE);
+}
+const BARE = { bones: null, places: new Float64Array(9), lamp: NOTHING, back: NOTHING, muzzle: NOTHING, fore: NOTHING };
+
+/**
+ * What another figure of this kind is made of (src/campaign/villagers.js): the shapes, the bones by name, the body
+ * every one has, and how its parts are baked, its bones bent and its vertices moved by them.
+ */
+export const FIGURE_KIT = {
+  SKIN, DIM, bones: SQUAD_BONES,
+  on: { pelvis: B_PELVIS, chest: B_CHEST, head: B_HEAD, armL: B_ARM_L, armR: B_ARM_R, foreL: B_FORE_L, foreR: B_FORE_R, legL: B_LEG_L, legR: B_LEG_R, shinL: B_SHIN_L, shinR: B_SHIN_R, held: B_GUN },
+  addBody, bake: bakeParts, pose: poseBones, hips: hipsOf,
+  /** Its material and the one that writes its shadow's depth both read `bones` (Float32Array of 12 a bone). */
+  withBones: (material, bones, key) => withBones(material, bones, key),
+};
 
 // =============================================================================================
 // 4. Materials

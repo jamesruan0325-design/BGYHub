@@ -28,7 +28,9 @@
 //   lights       No light is created. The arena's six point lights (its `shared.setLamp`) stand on
 //                the six burning lamps and tubes nearest the camera; the choice is made again a
 //                few times a second and a light fades out before it moves. The number of lights
-//                in the scene never changes, so no lit shader is compiled a second time.
+//                in the scene never changes, so no lit shader is compiled a second time. A builder
+//                may pin a light (env.pin): whoever is near enough has it before any lamp, wherever
+//                the camera is, and whoever made it moves, colours and dims it (`pin(id)`).
 //   doors        A door is one mesh that changes with its step: a shutter's sheet rolls up under
 //                its lintel, the retractable gate has a geometry for each of its steps, made
 //                the first time the gate stands at that step.
@@ -47,16 +49,39 @@ import {
   createKit, barrierLine, carWreck, pickupWreck, busWreck, tankerTruck, container, lampPost, SODIUM, TINT, toTexture,
 } from '../world.js';
 import { townSigns, TOWN_SIGN, arenaInEnglish, putBack } from './signs.js';
+import { villageSigns } from './villagesigns.js';
 import { getLanguage } from '../i18n.js';
 import { GROUND, RY, drawDress, drawSolid, pavingsOf } from './dress.js';
 import { createRouteBus } from './routebus.js';
+import { createEarth, createWater } from './land.js';
+import { slope } from './countryside.js';
 
 const WATER = { mat: 'matte', tint: 0x1d3b4a, depth: 1.3, beyond: 220 }; // the surface lies `depth` under the ground and runs on past the map's edge into the fog
 const BANK = { mat: 'concrete', tint: 0x7d7a70, bottom: 0x3f4440, thick: 0.3, lip: 0.02 };
 const SHUTTER = { stub: 0.3, thick: 0.06, tint: 0xd6dcdf };              // an open shutter is a stub of its sheet this high under the lintel
 const GATE = { posts: 9, post: 0.05, depth: 0.34, steel: 0xb4babd, head: 0x2f5488, parked: 0.28 };   // the retractable gate: posts a leaf, their size, the look
 const SPEAKER_BOX = { side: 1.2, below: 0.34, above: 0.36, back: 0.1, front: 0.7 };     // a loudspeaker as a target: metres from the pole at the horns' height
+const UNSEEN_UNDER = 2.1;                 // m: a camera above it looks over the walls of a village (`unseen`)
 const SIGNS_AT_START = ['shutter', 'banner', 'tools', 'cross', 'roster'];       // what a shelter shows from inside: painted with the build
+const VILLAGE_FLOOR = 0.1;                                               // how much of its own colour the village's sheet gives back in the dark: most of it is ground and maize, not signs
+/**
+ * What the village's sheet does with the plants on it, wherever a point of it is one (the lower left of the
+ * sheet: src/campaign/villagesigns.js). far: seen from afar a leaf is thinner than a point of the picture, and
+ * would be cut out whole: the farther, the more of its edge is kept. A stand is also in its own shade up to the
+ * height of a head, so that whoever stands before it is lighter than what is behind him. glow: the light over the
+ * threshing ground stands behind them, and shines through whatever of them is above the rest (`uFilm`,
+ * src/campaign/filmlook.js).
+ */
+const PLANTS = {
+  far: `
+\tif ( vMapUv.x < 0.5 && vMapUv.y > 0.25 && vMapUv.y < 0.594 ) {
+\t\tvec2 step1 = fwidth( vMapUv ) * 1024.0;
+\t\tdiffuseColor.a *= 1.0 + 0.32 * max( 0.0, log2( max( step1.x, step1.y ) ) );
+\t\tdiffuseColor.rgb *= mix( 0.5, 1.0, smoothstep( 0.44, 0.54, vMapUv.y ) );
+\t}`,
+  glow: `
+\tif ( vMapUv.x < 0.5 && vMapUv.y > 0.25 && vMapUv.y < 0.594 ) totalEmissiveRadiance += diffuseColor.rgb * uFilm * smoothstep( 0.42, 0.585, vMapUv.y );`,
+};
 const GLOW_OUT = 0x101214;                                               // the colour of a lamp's glass when it does not burn
 const HALO_FOV = 0.767;                                                  // tan of half the game's 75 degrees: a point's size is given for 90
 const CAR_BODIES = [0x7a2f2a, 0x2f4a6a, 0x6a6d70, 0x8a8468, 0x3c5a48, 0x1d1f22];
@@ -137,11 +162,15 @@ export function aside(build) {
  *   setLampFlicker(i, flicker)  the same, a second number of one lamp's own (a hook is on it),
  *                     multiplied with the level: a dip and a flicker leave each other alone
  *   setSignal(id, on) light or put out a named glow that is no lamp: 'gateButton', 'beacon'
+ *   pin(id)           the record of a pinned light {x, y, z, lit, level, color, reach, power, within}, to be
+ *                     written to by whoever works it, or null. Dark (level 0) until somebody does
  *   bus               the Route 13 bus of a level that has it, with the calls that work it
  *                     (src/campaign/routebus.js), or null. Its two lamps stand at the end of
  *                     lampHeads, of the kind 'bus' and out until it is told to light them
  *   dispose()         take the chapter out of the scene and free its geometry, its sign atlas
  *                     and the halos' material (never the arena's materials)
+ *   filmLight         THREE.Color: the light of a film, as it shines through plants and on water;
+ *                     black until whoever runs the film writes it (src/campaign/filmlook.js)
  *   level, lampHeads [{x, y, z, lit, level, flicker, kind: 'lamp' | 'tube' | 'bus', color, reach, power, glow}],
  *   glows [{id, x, y, z, color, gain, halo, lit}], sectorGroups, materials (the arena's and
  *   `town`), stats {buildMs, meshes, triangles, buckets, doorTriangles, glows, halos},
@@ -149,6 +178,11 @@ export function aside(build) {
  *   registered, for the test that holds them against the compiled level
  */
 export function createLevelWorld(ctx, level, options = {}) {
+  // A chapter with a film is dressed later than it was first played: its world is built aside, whole.
+  return level.film ? aside(() => buildWorld(ctx, level, options)) : buildWorld(ctx, level, options);
+}
+
+function buildWorld(ctx, level, options) {
   const now = options.now || (() => Date.now());
   const startedAt = now();
   const cfg = ctx.config.campaign.world;
@@ -181,18 +215,29 @@ export function createLevelWorld(ctx, level, options = {}) {
   // The signs are painted in the page's language as it is now (src/campaign/signs.js); a start
   // of a run on a page whose language has changed since paints them again (signsFor below).
   const yardSigns = { yard: level.props.some((p) => p.use === 'routeBus') };
-  let signs = townSigns(getLanguage(), null, yardSigns);
+  const village = level.dress.some((d) => d.use === 'signs' && d.of === 'village');      // a sheet of its own instead (src/campaign/villagesigns.js)
+  let signs = village ? villageSigns() : townSigns(getLanguage(), null, yardSigns);
   signs.paint(SIGNS_AT_START);
   const townTexture = toTexture(signs.canvas, { anisotropy: Math.min(cfg.signAnisotropy, maxAnisotropy) });
+  const filmLight = { value: new THREE.Color(0, 0, 0) };      // the light of a film that plays in the chapter, as far as it reaches plants and water: whoever runs it writes it (filmlook.js)
   const townMaterial = new THREE.MeshLambertMaterial({ map: townTexture, alphaTest: 0.5, vertexColors: true });
   townMaterial.name = 'level:town';
   townMaterial.onBeforeCompile = (shader) => {
-    shader.fragmentShader = shader.fragmentShader.replace(
-      '#include <emissivemap_fragment>',
-      `#include <emissivemap_fragment>\n\ttotalEmissiveRadiance += diffuseColor.rgb * ${cfg.signFloor.toFixed(3)};`,
-    );
+    const more = `#include <emissivemap_fragment>\n\ttotalEmissiveRadiance += diffuseColor.rgb * ${(village ? VILLAGE_FLOOR : cfg.signFloor).toFixed(3)};`;
+    shader.fragmentShader = shader.fragmentShader.replace('#include <emissivemap_fragment>', village ? more + PLANTS.glow : more);
+    if (!village) return;
+    shader.uniforms.uFilm = filmLight;
+    shader.fragmentShader = `uniform vec3 uFilm;\n${shader.fragmentShader}`.replace('#include <map_fragment>', `#include <map_fragment>${PLANTS.far}`);
   };
-  const materials = { ...shared.materials, town: townMaterial };
+  if (village) townMaterial.customProgramCacheKey = () => 'village';
+  // In the country the plain ground is bare earth (src/campaign/land.js), and it runs on past the map's sides into the fog.
+  const land = level.dress.find((d) => d.use === 'land') || null;
+  const earth = land ? createEarth(Math.min(cfg.signAnisotropy, maxAnisotropy)) : null;
+  const water = land ? createWater({
+    sky: shared.sky || null, film: filmLight, sheet: level.film ? level.film.sheet : null, fog: ctx.scene && ctx.scene.fog,
+    lamps: level.lamps.flatMap((l, i) => (!l.dead && land.mirrors && land.mirrors.includes(l.zone) ? [{ x: l.x + l.dirX * 1.4, y: 6.6, z: l.z + l.dirZ * 1.4, head: i }] : [])),
+  }) : null;
+  const materials = { ...shared.materials, town: townMaterial, ...(land ? { earth: earth.material, water: water.material } : null) };
 
   // ---- what the builders of the dressing are handed (src/campaign/dress.js) ----
   // A glow is one instance of the chapter's glowing boxes; a light is a glow that the pool of
@@ -200,6 +245,7 @@ export function createLevelWorld(ctx, level, options = {}) {
   // level's own order, so an index means the same thing on every visit.
   const glows = [];          // {id, x, y, z, sx, sy, sz, ry, color, gain, halo, lit}
   const heads = [];          // the lamps of the level, then its tubes: {x, y, z, lit, kind, color, reach, power, glow}
+  const pins = [];           // lights that go before any lamp: {id, x, y, z, lit, level, flicker, color, reach, power, within}
   const env = {
     level,
     rand,
@@ -221,11 +267,13 @@ export function createLevelWorld(ctx, level, options = {}) {
       const at = l.at || l;                      // where the light stands, when not in its own glass (a headlamp's stands ahead of it)
       heads.push({
         x: at.x, y: at.y, z: at.z, lit: true, level: 1, flicker: 1, kind: l.kind || 'tube', color: l.color,
-        reach: l.reach || cfg.tubeReach, power: l.power || cfg.tubePower, glow,
+        reach: l.reach || cfg.tubeReach, power: l.power || cfg.tubePower, glow, ...(l.fed ? { fed: true } : null),
       });
       return heads.length - 1;
     },
     glowOf: (head) => heads[head].glow,
+    /** A light of the pool that is kept for one thing, for as long as the camera is `within` so many metres of it. It has no glass of its own. */
+    pin(id, l) { pins.push({ id, lit: true, level: 0, flicker: 1, within: Infinity, ...l }); },
   };
 
   // ---- the ground and the river ----
@@ -256,16 +304,21 @@ export function createLevelWorld(ctx, level, options = {}) {
   // A paving (a road's tarmac, a street's flagstones, a hall's floor) is cut out of the plain
   // ground in the same way and laid in the hole.
   const pavings = pavingsOf(level);
+  const plain = land || GROUND;
+  const past = land ? land.beyond : 0;
+  /** A water's rectangle as it is cut out of the ground: in the country as far as the water itself runs. */
+  const cut = (w) => (land ? [w.r[0] <= B.minX ? w.r[0] - WATER.beyond : w.r[0], w.r[1], w.r[2] >= B.maxX ? w.r[2] + WATER.beyond : w.r[2], w.r[3]] : w.r);
   for (const sector of level.sectors) {
-    let rects = [[B.minX, sector.minZ, B.maxX, sector.maxZ]];
-    for (const w of waters) rects = rects.flatMap((r) => without(r, w.r));
+    let rects = [[B.minX - past, sector.minZ, B.maxX + past, sector.maxZ]];
+    for (const w of waters) rects = rects.flatMap((r) => without(r, cut(w)));
     for (const p of pavings) rects = rects.flatMap((r) => without(r, p.r));
-    for (const r of rects) flat(kits[sector.index], GROUND, r, 0);
+    for (const r of rects) flat(kits[sector.index], plain, r, 0);
   }
   pavings.forEach((p, i) => {
     let rects = [p.r];
     for (const w of waters) rects = rects.flatMap((r) => without(r, w.r));
     for (const q of pavings.slice(0, i)) rects = rects.flatMap((r) => without(r, q.r));      // an earlier paving lies on top
+    if (p.mat === null) return;                                   // only cut out: a builder lays something there
     const look = { mat: p.mat || 'concrete', tint: p.tint, tile: p.tile || GROUND.tile };
     for (const r of rects) {
       for (const sector of level.sectors) {                       // each sector lays its own part
@@ -275,6 +328,20 @@ export function createLevelWorld(ctx, level, options = {}) {
       }
     }
   });
+  /** Water in the country: a bank of earth that slopes down to it, or one of concrete (`look` 'lined'); the surface is the water's own material. */
+  function layWater(kit, w, x0, x1, west, east) {
+    const down = land.water;
+    const lean = w.look === 'lined' ? 0.25 : 0.55;
+    const [, z0, , z1] = w.r;
+    flat(kit, { mat: 'water', tint: 0xffffff }, [x0, z0, x1, z1], -down);
+    const bank = w.look === 'lined' ? { mat: BANK.mat, tint: BANK.tint, tile: 2.4 } : { mat: land.mat, tint: 0x8e8474, tile: land.tile };
+    const [xa, xb] = [west ? x0 : x0 + lean, east ? x1 : x1 - lean];
+    const foot = -down - 0.05;
+    slope(kit, bank, [[x1, 0, z1], [x0, 0, z1], [xa, foot, z1 - lean], [xb, foot, z1 - lean]]);
+    slope(kit, bank, [[x0, 0, z0], [x1, 0, z0], [xb, foot, z0 + lean], [xa, foot, z0 + lean]]);
+    if (!west) slope(kit, bank, [[x0, 0, z1], [x0, 0, z0], [xa, foot, z0 + lean], [xa, foot, z1 - lean]]);
+    if (!east) slope(kit, bank, [[x1, 0, z0], [x1, 0, z1], [xb, foot, z1 - lean], [xb, foot, z0 + lean]]);
+  }
   for (const w of waters) {
     // Where the water reaches the edge of the map it runs on into the fog: a river has no end in sight.
     const west = w.r[0] <= B.minX;
@@ -282,6 +349,7 @@ export function createLevelWorld(ctx, level, options = {}) {
     const x0 = west ? w.r[0] - WATER.beyond : w.r[0];
     const x1 = east ? w.r[2] + WATER.beyond : w.r[2];
     const kit = kits[w.sector];
+    if (land) { layWater(kit, w, x0, x1, west, east); continue; }
     flat(kit, WATER, [x0, w.r[1], x1, w.r[3]], -WATER.depth);
     // The banks, and the sides of whatever crosses the river (a bridge deck is ground between two
     // waters): faces from the ground down to the water, or the ground would hang over nothing.
@@ -408,9 +476,32 @@ export function createLevelWorld(ctx, level, options = {}) {
     group.add(g);
     return g;
   }) : null;
-  function meshOf(key, list, to, name) {
+  // What walls hide from everybody who stands in one part of the level is left out while the camera is there (`unseen` of the level's `land`):
+  // each mesh begins with what is not seen from beyond `north`, and ends with what is not seen from before `south`.
+  const unseen = land && land.unseen;
+  const parts = [];                 // {mesh, from, to, all}: its triangles' corners: the first that is seen from beyond, the last that is seen from before
+  const box = new THREE.Box3();
+  const inside = (g, rects) => {
+    g.computeBoundingBox();
+    box.copy(g.boundingBox);
+    return rects.some(([x0, z0, x1, z1, h]) => box.max.y <= h && box.min.x >= x0 && box.max.x <= x1 && box.min.z >= z0 && box.max.z <= z1);
+  };
+  const cornersOf = (list) => list.reduce((n, g) => n + trianglesOf(g) * 3, 0);
+  function meshOf(key, given, to, name) {
+    let list = given;
+    let cut = null;
+    if (unseen && !name.endsWith(':south')) {
+      const first = given.filter((g) => inside(g, unseen.north.what));
+      const last = given.filter((g) => !first.includes(g) && inside(g, unseen.south.what));
+      if (first.length || last.length) {
+        const rest = given.filter((g) => !first.includes(g) && !last.includes(g));
+        list = [...first, ...rest, ...last];
+        cut = [cornersOf(first), cornersOf(first) + cornersOf(rest)];
+      }
+    }
     const geometry = mergeGeometries(list, false);
     const mesh = new THREE.Mesh(geometry, materials[key]);
+    if (cut) parts.push({ mesh, from: cut[0], to: cut[1], all: geometry.index ? geometry.index.count : geometry.attributes.position.count });
     mesh.name = name;
     mesh.castShadow = true;
     mesh.receiveShadow = true;
@@ -659,7 +750,7 @@ export function createLevelWorld(ctx, level, options = {}) {
     const g = glows[i];
     const on = g.lit ? strength : 0;
     if (on > 0) color.set(g.color).multiplyScalar(g.gain * on);
-    else color.set(GLOW_OUT);
+    else color.set(g.out === undefined ? GLOW_OUT : g.out);
     glowMesh.setColorAt(i, color);
     glowMesh.instanceColor.needsUpdate = true;
     const point = haloOf[i];
@@ -674,15 +765,18 @@ export function createLevelWorld(ctx, level, options = {}) {
   /**
    * Light or put out a glow that has a name (the gate's button 'gateButton', the loudspeaker's
    * beacon 'beacon'): true or false, or a strength (1 is its full colour) for one that pulses.
-   * False for a name the chapter does not have.
+   * Several may have one name: a row of bulbs on one wire. False for a name the chapter does not have.
    */
   function setSignal(id, on) {
-    const i = glows.findIndex((g) => g.id === id);
-    if (i < 0) return false;
     const strength = on === true ? 1 : Math.max(0, Number(on) || 0);
-    glows[i].lit = strength > 0;
-    paintGlow(i, strength);
-    return true;
+    let found = false;
+    glows.forEach((g, i) => {
+      if (g.id !== id) return;
+      g.lit = strength > 0;
+      paintGlow(i, strength);
+      found = true;
+    });
+    return found;
   }
 
   // ---- lamps: the arena's six point lights on the nearest burning lamps ----
@@ -690,14 +784,21 @@ export function createLevelWorld(ctx, level, options = {}) {
   const pool = [];
   for (let i = 0; i < poolSize; i++) pool.push({ lamp: -1, want: -1, level: 0 });
   const nearest = new Int32Array(poolSize);
-  const taken = new Uint8Array(Math.max(1, lampHeads.length));
+  const taken = new Uint8Array(Math.max(1, lampHeads.length + pins.length));       // the pins are counted on behind the lamps
+  const lightOf = (i) => (i < lampHeads.length ? lampHeads[i] : pins[i - lampHeads.length]);
   let relightIn = 0;
 
   /** Which lamp each light of the pool should stand on: the nearest burning ones, moving as few lights as possible. */
   function choose() {
     let count = 0;
     taken.fill(0);
-    for (let k = 0; k < poolSize; k++) {
+    for (let i = 0; i < pins.length && count < poolSize; i++) {
+      const L = pins[i];
+      if (!L.lit || Math.hypot(L.x - camera.position.x, L.z - camera.position.z) > L.within) continue;
+      taken[lampHeads.length + i] = 1;
+      nearest[count++] = lampHeads.length + i;
+    }
+    while (count < poolSize) {
       let best = -1;
       let bestD = Infinity;
       for (let i = 0; i < lampHeads.length; i++) {
@@ -730,7 +831,7 @@ export function createLevelWorld(ctx, level, options = {}) {
   function writeLights() {
     for (let k = 0; k < poolSize; k++) {
       const slot = pool[k];
-      const L = slot.lamp >= 0 ? lampHeads[slot.lamp] : null;
+      const L = slot.lamp >= 0 ? lightOf(slot.lamp) : null;
       if (L) shared.setLamp(k, L.x, L.y, L.z, L.color, L.reach, L.power * slot.level * L.level * L.flicker);
       else shared.setLamp(k, 0, LAMP_OUT_Y, 0, SODIUM, cfg.lampReach, 0);
     }
@@ -839,8 +940,22 @@ export function createLevelWorld(ctx, level, options = {}) {
     }
   }
 
+  /** Which part of each mesh is drawn from where the camera is; from higher up than a head everything is. */
+  function showParts(z) {
+    const low = camera.position.y < UNSEEN_UNDER;
+    const beyond = low && z < unseen.north.z;
+    const before = low && z > unseen.south.z;
+    for (const p of parts) {
+      const from = beyond ? p.from : 0;
+      const to = before ? p.to : p.all;
+      p.mesh.geometry.setDrawRange(from, to - from);
+      p.mesh.visible = to > from;
+    }
+  }
+
   function showSectors() {
     const z = camera.position.z;
+    if (parts.length) showParts(z);
     for (let i = 0; i < sectorGroups.length; i++) {
       const s = level.sectors[i];
       const away = z > s.maxZ ? z - s.maxZ : z < s.minZ ? s.minZ - z : 0;
@@ -858,6 +973,7 @@ export function createLevelWorld(ctx, level, options = {}) {
 
   /** The town's signs in the page's language: painted over when it has changed since they were painted. */
   function townIn(lang) {
+    if (village) return;                        // what is on the village's walls is in Chinese on both pages
     const want = lang === 'en' ? 'en' : 'zh';
     if (signs.lang === want) return;
     // The first room's at once, the rest a few regions a frame (update).
@@ -909,6 +1025,7 @@ export function createLevelWorld(ctx, level, options = {}) {
     followMoon();
     stepLights(dt > 0 ? dt : 0);
     if (bus) bus.update(dt);
+    if (water) water.step(dt, lampHeads);
   }
 
   // ---- ray casting: the ground and every collider that stops a bullet, as in the arena ----
@@ -953,10 +1070,12 @@ export function createLevelWorld(ctx, level, options = {}) {
     for (const id of Object.keys(gateSteps)) for (const geometry of gateSteps[id]) if (geometry) geometries.add(geometry);
     for (const id of Object.keys(gateSlides)) geometries.add(gateSlides[id]);
     for (const geometry of geometries) geometry.dispose();
+    glowMesh.dispose();             // the places and colours of its lights are buffers of the mesh and not of its geometry
     // The sign atlas and the halos' material are the chapter's own; every other material is the arena's.
     townTexture.dispose();
     townMaterial.dispose();
     haloMaterial.dispose();
+    if (land) { earth.dispose(); water.dispose(); }
     if (group.parent) group.parent.remove(group);
   }
 
@@ -972,6 +1091,7 @@ export function createLevelWorld(ctx, level, options = {}) {
     targetBoxes[e.id] = { minX: sx - SPEAKER_BOX.side, maxX: sx + SPEAKER_BOX.side, minY: h - SPEAKER_BOX.below, maxY: h + SPEAKER_BOX.above, minZ: sz - SPEAKER_BOX.back, maxZ: sz + SPEAKER_BOX.front };
   }
 
+  if (bus && busProp.ditch) bus.reset();         // it stands as it was left: nobody drives it here
   stats.buildMs = now() - startedAt;
 
   return {
@@ -996,10 +1116,12 @@ export function createLevelWorld(ctx, level, options = {}) {
     dispose,
     level,
     lampHeads,
+    pin: (id) => pins.find((p) => p.id === id) || null,
     glows,
     sectorGroups,
     stats,
     builderColliders,
     materials,
+    filmLight: filmLight.value,
   };
 }

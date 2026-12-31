@@ -583,7 +583,11 @@ test('bus door: the use control held for a second starts the bus and ends nothin
   const end = s.ended[0];
   assert.deepEqual([end.done, end.view, end.chapter, end.checkpoint], [true, 'bus', 'c1', 'hall']);
   assert.deepEqual([...end.arrived].sort(), ['hui', 'shitou', 'you', 'zhou']);
-  assert.ok(C.screens.endView.bus && C.screens.endView.c1);
+  const views = s.campaign.chapter.level.endView;
+  assert.equal(s.campaign.endView(end), views.bus, 'the screen looks after the bus');
+  assert.equal(s.campaign.endView({ ...end, view: undefined }), views.done, 'and at the hall for a run that was ended without it');
+  assert.equal(s.campaign.endView({ ...end, chapter: 'c9' }), null, 'a chapter that is not loaded has none');
+  assert.ok(views.bus.eye[2] < s.campaign.chapter.level.bounds.minZ && views.done.eye[2] > s.campaign.chapter.level.bounds.minZ);
   // A new try finds it as it stood.
   s.start({ resume: true });
   assert.deepEqual([bus.state.door, bus.state.cabin, s.campaign.snapshot().bus.state], [0, false, 'waiting']);

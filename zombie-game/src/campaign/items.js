@@ -478,9 +478,11 @@ export function createItems(ctx, host) {
     gearNow.left.length = 0;
     laid = chapter.level.spots.item.map((spot, k) => draws.items[k] || null);
     if (resume) for (const k of resume.taken) if (!taken.includes(k)) taken.push(k);
-    // The guns of a start at a checkpoint are in the hand already: a gun that is carried lies nowhere.
+    // The guns of a start at a checkpoint, or of a chapter that is begun with some, are in the hand
+    // already: a gun that is carried lies nowhere.
     const carried = new Set();
-    if (resume && resume.weapons) for (const g of resume.weapons.guns) carried.add(g.id);
+    const armed = resume ? resume.weapons : checkpoint && checkpoint.kit ? checkpoint.kit.weapons : null;
+    if (armed) for (const g of armed.guns) carried.add(g.id);
     chapter.level.spots.item.forEach((spot, k) => {
       if (laid[k] && !taken.includes(k)) lay(thingOf(laid[k], k), 'start');
     });
@@ -498,6 +500,15 @@ export function createItems(ctx, host) {
     own = null;
     lying.length = 0;
     gear = null;
+  }
+
+  /** The chapter goes for good: its two meshes give back what they hold. (The world takes them out of the scene, and frees their geometry too.) */
+  function drop(chapter) {
+    const gone = byChapter.get(chapter.id);
+    if (!gone) return;
+    byChapter.delete(chapter.id);
+    gearNow.left.length = 0;
+    for (const mesh of [gone.lit, gone.glow]) { mesh.geometry.dispose(); mesh.material.dispose(); }
   }
 
   // The director orders a medicine box or ammunition onto a `need` spot (design 3.6).
@@ -602,12 +613,12 @@ export function createItems(ctx, host) {
 
   return {
     name: 'items',
-    build, enter, leave, step, snapshot,
+    build, enter, leave, drop, step, snapshot,
     lying, taken, stats, roomFor, fetched,
     get laid() { return laid; },
     get gear() { return gear; },
     get boxWaiting() {
-      const behind = host.run.metres - CONFIG.campaign.director.items.needWithin;
+      const behind = host.run.metres - host.part('road').table.items.needWithin;
       return lying.some((t) => t.kind === 'box' && t.tier === 'need' && t.metres !== null && t.metres > behind);
     },
     ammoShare: () => ammoShare(ctx.weapons),

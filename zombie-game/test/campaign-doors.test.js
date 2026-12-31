@@ -691,9 +691,9 @@ function atTheGate(options) {
   return s;
 }
 
-test('parts: the list of a run is checkpoint, use, doors, gate, bus, squad, road, specials, items, survivor, touch, guide, omens, sound, coach, squadtalk, squadblip, tidy', () => {
+test('parts: the list of a run is checkpoint, use, doors, gate, bus, squad, film, road, specials, items, survivor, touch, guide, omens, sound, coach, squadtalk, squadblip, tidy', () => {
   const s = stage();
-  assert.deepEqual(s.campaign.parts.map((p) => p.name), ['checkpoint', 'use', 'doors', 'gate', 'bus', 'squad', 'road', 'specials', 'items', 'survivor', 'touch', 'guide', 'omens', 'sound', 'coach', 'squadtalk', 'squadblip', 'tidy']);
+  assert.deepEqual(s.campaign.parts.map((p) => p.name), ['checkpoint', 'use', 'doors', 'gate', 'bus', 'squad', 'film', 'road', 'specials', 'items', 'survivor', 'touch', 'guide', 'omens', 'sound', 'coach', 'squadtalk', 'squadblip', 'tidy']);
   assert.deepEqual(s.snap().gate, { id: null, state: 'none' }, 'no chapter yet');
 });
 

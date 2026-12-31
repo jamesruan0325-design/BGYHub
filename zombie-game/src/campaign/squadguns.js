@@ -22,7 +22,8 @@
 //                 Never: one that sleeps (a Stander that has not woken: so nobody fires while
 //                 everything in sight sleeps); one within `leaveAim` degrees of the player's aim
 //                 (that one is the player's), unless it is within `close` metres of the player
-//                 or the player changes a magazine or is down, or it is at a companion: its
+//                 or the player changes a magazine or is down, or stands in the storehouse with
+//                 its shutter to pull (src/campaign/film.js, `indoors`), or it is at a companion: its
 //                 prey is one and it is within `onMate` metres of them, which makes it
 //                 nobody's own (the owner's decision I-3); one beyond the gun's reach (the
 //                 last distance of `hit`; the shotgun's range[1]); one whose line passes within
@@ -114,11 +115,12 @@ export function withinAngle(degrees, hx, hz, yaw, x, z) {
 
 /**
  * Is an infected at (x, z) the player's own: within `leaveAim` degrees of their aim, and not
- * within `close` metres of them, while they neither change a magazine nor are down (or dead).
- * @param {{x: number, z: number, yaw: number, alive: boolean, down: boolean, reloading: boolean}} human
+ * within `close` metres of them, while they neither change a magazine nor are down (or dead), nor
+ * have the storehouse's shutter to pull (`shuts`: whoever comes in there is everybody's).
+ * @param {{x: number, z: number, yaw: number, alive: boolean, down: boolean, reloading: boolean, shuts?: boolean}} human
  */
 export function leftToHuman(S, human, x, z) {
-  if (!human.alive || human.down || human.reloading) return false;
+  if (!human.alive || human.down || human.reloading || human.shuts) return false;
   if (Math.hypot(x - human.x, z - human.z) <= S.close) return false;
   return withinAngle(S.leaveAim, human.x, human.z, human.yaw, x, z);
 }
@@ -165,7 +167,7 @@ export function lineClear(clear, ax, az, bx, bz, others, skip) {
  * never shoots (asleep, the player's own, out of the gun's reach).
  * @param {object} S      CONFIG.campaign.squad
  * @param {{x: number, z: number, reach: number}} me
- * @param {{x: number, z: number, yaw: number, alive: boolean, down: boolean, reloading: boolean}} human
+ * @param {{x: number, z: number, yaw: number, alive: boolean, down: boolean, reloading: boolean, shuts?: boolean}} human
  * @param {{x: number, z: number, asleep: boolean, hunts: boolean, strikes: boolean, onDowned: boolean, spits: boolean, snuffs?: boolean, onMate?: boolean, grips?: boolean, rang?: boolean}} it
  *   hunts: its prey is the player; strikes: it is in a blow or a special attack; onMate: it is at
  *   a companion (atMate), and so is not the player's own wherever they aim; grips: it has a survivor
@@ -216,7 +218,7 @@ export function createSquadGuns(ctx, host) {
   const F = S.fight;
   const events = ctx.events;
   const guns = [];
-  const human = { x: 0, z: 0, yaw: 0, alive: true, down: false, reloading: false };
+  const human = { x: 0, z: 0, yaw: 0, alive: true, down: false, reloading: false, shuts: false };
   const me = { x: 0, z: 0, reach: 0 };
   const it = { x: 0, z: 0, asleep: false, hunts: false, strikes: false, onDowned: false, spits: false, onMate: false, grips: false, rang: false };
   const seen = [];                 // one look's candidates: {z, rule, key, tried}, the records kept from look to look
@@ -274,6 +276,8 @@ export function createSquadGuns(ctx, host) {
     human.down = !!p.downed;
     const w = ctx.weapons;
     human.reloading = !!(w && w.current && w.current.reloading);
+    const film = host.part('film');
+    human.shuts = !!film && film.indoors;
     return human;
   }
 

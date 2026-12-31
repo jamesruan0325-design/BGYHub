@@ -29,14 +29,37 @@
 //            among them is 'sure' and names its kind, so that the thing always lies; at most one
 //            weapon spot is among them, and the room's shutter does not go up while its gun lies
 //            there (src/campaign/doors.js)
-//   checkpoints [{id, at, yaw?, door?, shut?, zh?, en?, spawn [[x, z] x 4]}]   yaw: where a run that starts there
+//   checkpoints [{id, at, yaw?, door?, shut?, zh?, en?, spawn [[x, z] x 4]}]   one of them is called 'start': the
+//            chapter's beginning, where a run from the beginning is stored. yaw: where a run that starts there
 //            looks; without one it is the start's own view. door: the door an event opens, behind
 //            which the place lies. shut: a shelter's shutter, pulled down from inside behind the
 //            whole squad: the place counts when it is down, and the way goes on by another door
-//   events  [{id, kind, at, door?, seconds, posts?}]   kind: 'gate' | 'bus'; posts {left, right}: the
-//            places [x, z] the companions of those slots keep while the event's hold runs
+//   events  [{id, kind, at, door?, seconds, posts?}]   kind: one of EVENT_KINDS below; posts {left, right}: the
+//            places [x, z] the companions of those slots keep while the event's hold runs.
+//            A 'bus' (the chapter ends when it leaves) has two places more: seat {x, y, z, yaw}, where
+//            the eyes of a player who is in stand and which way they look first, in degrees; and
+//            eye [x, y, z], where the yard is seen from as it drives away (src/campaign/busout.js)
 //   rounds  [{id, zone, path: [[x, z], ...]}]     loops the Gong-Beater walks, from each corner straight to
 //            the next and from the last to the first; it walks one of them, either way about
+//   specials [id, ...]                            which of the journey's own three may come in this chapter
+//            ('mole', 'gong', 'snuffer'); [] none of them, left out: all three
+//   dig     {from?, never?}                       where a Mole may dig: `from` the zone from which the first
+//            may come (left out: from where the way begins), `never` the zones it never digs under: a
+//            bridge is stone (left out: the zones whose mood is 'safe', for a shelter has a floor)
+//   director {...}                                the chapter's own numbers for the director, under the names
+//            of CONFIG.campaign.director and only those that differ: they are laid over that table
+//            for a run of this chapter (directorOf() in src/campaign/pacing.js), which itself is
+//            never written to. A name the table does not have is an error of the level
+//   reach   metres of path to which the survivors' fields are built in this chapter; whoever hunts from
+//            farther walks straight at them. Left out: CONFIG.campaign.fields.reach
+//   mind    [x, z]                                the place at a machine where somebody stays and works
+//   film    {...}                                 a chapter that plays before a sheet: as whoever reads it
+//            (src/campaign/film.js) says; it is carried through as it is written
+//   endView {done?, [view]?}                      where the screen of a finished run looks from, by the
+//            result's `view`, or `done` for a result that names none: {eye [x, y, z], look [x, y, z],
+//            tall? [x, y, z], sway, period, fov}. The view sways `sway` metres to either side once in
+//            `period` seconds, with a field of view of `fov` degrees; tall: what a page taller than
+//            wide looks at instead. Left out: the view goes round the player, as after a try that failed
 //   variants [{id, solids, props}]                added to the level; each must pass the lint too
 //   paceTo  a route point's id: how far along a run is, for the director, is measured against the
 //            way to that point (against the whole way when absent)
@@ -61,7 +84,16 @@ const SOLID_KINDS = ['out', 'wall', 'building', 'stall', 'rail', 'water'];
 const DOOR_KINDS = ['shutter', 'gate'];
 const MOODS = ['safe', 'open', 'tight', 'hold'];
 const POSTS = ['left', 'right'];    // the companions' slots an event may give a place of its own
+/**
+ * What an event of a level may be: the gate of a checkpoint (src/campaign/events.js), the bus a
+ * chapter ends with (src/campaign/bus.js), a generator that lights a stretch of the way, a show
+ * before a sheet. Each is the business of the part that looks for its kind; a chapter without one
+ * leaves that part asleep.
+ */
+export const EVENT_KINDS = ['gate', 'bus', 'gen', 'show'];
+const START_POINT = 'start';        // the checkpoint every chapter has: its beginning (src/campaign/checkpoint.js)
 const ITEM_TIERS = ['sure', 'need', 'luck'];
+const SPECIALS = ['mole', 'gong', 'snuffer'];
 const ARMS = { n: [0, -1], e: [1, 0], s: [0, 1], w: [-1, 0] };
 
 /**
@@ -143,6 +175,29 @@ function checkPoint(data, p, what) {
   if (!Array.isArray(p) || p.length !== 2 || !p.every(Number.isFinite)) fail(data, `${what} needs a point [x, z]`);
 }
 
+/** A place in the air, as a view stands in one. */
+function checkPlace(data, p, what) {
+  if (!Array.isArray(p) || p.length !== 3 || !p.every(Number.isFinite)) fail(data, `${what} needs a place [x, y, z]`);
+}
+
+/**
+ * A chapter's own numbers for the director against the table they are laid over: every name is one
+ * the table has, a number stands where it has a number, a pair [a, b] where it has a pair.
+ */
+function checkDirector(data, own, table, path) {
+  if (!own || typeof own !== 'object' || Array.isArray(own)) fail(data, `${path} must be {name: value, ...}`);
+  for (const key of Object.keys(own)) {
+    const what = `${path}.${key}`;
+    if (!Object.hasOwn(table, key)) fail(data, `${what} is not a number of the director; there ${Object.keys(table).length === 1 ? 'is' : 'are'} ${Object.keys(table).join(', ')}`);
+    const base = table[key];
+    const value = own[key];
+    if (Array.isArray(base)) {
+      if (!Array.isArray(value) || value.length !== base.length || !value.every((v, i) => typeof v === typeof base[i] && (typeof v !== 'number' || Number.isFinite(v)))) fail(data, `${what} must be a list of ${base.length} as in the shared table`);
+    } else if (base !== null && typeof base === 'object') checkDirector(data, value, base, what);
+    else if (typeof value !== typeof base || (typeof value === 'number' && !Number.isFinite(value))) fail(data, `${what} must be a ${typeof base}`);
+  }
+}
+
 /** One collider in the form every system of the game reads (the kit's `collide`, src/world.js). */
 function collider(minX, maxX, minZ, maxZ, maxY, flags = {}) {
   return {
@@ -215,6 +270,11 @@ function withVariant(data, variantId) {
  *      round; metres: how far along the way it begins and ends
  *   checkpoints [{id, x, z, yaw (a number or null), door, shut, zh, en, zone, metres, spawn [{x, z}]}]
  *   events     [{...own fields, x, z, zone, metres, posts: {slot: {x, z}}}]
+ *   specials   the ids of the three that may come, or null: all of them
+ *   dig        {from: zone id or null, never: [zone id]}
+ *   director   as given and checked, or null: the shared table alone
+ *   reach      metres, or null: the shared number
+ *   mind       {x, z, zone, metres} or null;  film: as given, or null;  endView: as given, or null
  *   sectors    [{index, minZ, maxZ}], counted from the start;  sectorAt(z): the index
  *
  * @param {object} data  a chapter (the format is at the top of this file)
@@ -461,6 +521,11 @@ export function compileLevel(data, options = {}) {
     if (!e.id) fail(src, `event ${i} has no id`);
     checkPoint(src, e.at, `event "${e.id}"`);
     if (e.door && !doors[e.door]) fail(src, `event "${e.id}" names the door "${e.door}", which does not exist`);
+    if (!EVENT_KINDS.includes(e.kind)) fail(src, `event "${e.id}" has the kind "${e.kind}"; it must be one of ${EVENT_KINDS.join(', ')}`);
+    if (e.kind === 'bus') {
+      if (!e.seat || !['x', 'y', 'z', 'yaw'].every((k) => Number.isFinite(e.seat[k]))) fail(src, `event "${e.id}" needs seat: {x, y, z, yaw}, the place of whoever sits in the bus`);
+      checkPlace(src, e.eye, `event "${e.id}" eye`);
+    }
     const posts = {};
     for (const slot of Object.keys(e.posts || {})) {
       if (!POSTS.includes(slot)) fail(src, `event "${e.id}" has a post "${slot}"; it must be one of ${POSTS.join(', ')}`);
@@ -518,6 +583,27 @@ export function compileLevel(data, options = {}) {
     passage = { south: south.id, north: north.id, sector };
   }
 
+  // ---- the chapter's own rules: who may come, where, and by which numbers ----
+  if (src.specials !== undefined) {
+    if (!Array.isArray(src.specials)) fail(src, 'specials must be a list');
+    for (const id of src.specials) if (!SPECIALS.includes(id)) fail(src, `specials names "${id}"; there are ${SPECIALS.join(', ')}`);
+  }
+  const digs = src.dig || {};
+  const dig = {
+    from: digs.from ? needZone(digs.from, 'dig.from') : null,
+    never: digs.never ? digs.never.map((id) => needZone(id, 'dig.never')) : zones.filter((zone) => zone.mood === 'safe').map((zone) => zone.id),
+  };
+  if (src.director !== undefined) checkDirector(src, src.director, CONFIG.campaign.director, 'director');
+  if (src.reach !== undefined && !(Number.isFinite(src.reach) && src.reach > 0)) fail(src, 'reach must be a number of metres');
+  if (src.mind !== undefined) checkPoint(src, src.mind, 'mind');
+  for (const view of Object.keys(src.endView || {})) {
+    const v = src.endView[view];
+    checkPlace(src, v && v.eye, `endView.${view}.eye`);
+    checkPlace(src, v.look, `endView.${view}.look`);
+    if (v.tall !== undefined) checkPlace(src, v.tall, `endView.${view}.tall`);
+    for (const key of ['sway', 'period', 'fov']) if (!Number.isFinite(v[key])) fail(src, `endView.${view} needs ${key}`);
+  }
+
   // ---- what the lint lets this chapter keep ----
   const given = src.lint || {};
   const sightMax = given.sightMax === undefined ? SIGHT_MAX_DEFAULT : given.sightMax;
@@ -549,6 +635,12 @@ export function compileLevel(data, options = {}) {
     dress: (src.dress || []).map((d) => ({ ...d })),
     fuses, snuff, rounds,
     checkpoints, events,
+    specials: src.specials ? src.specials.slice() : null, dig,
+    director: src.director || null,
+    reach: src.reach || null,
+    mind: src.mind ? placed(src.mind[0], src.mind[1]) : null,
+    film: src.film || null,
+    endView: src.endView || null,
     sectors, sectorAt,
   };
 }
@@ -685,7 +777,7 @@ export function longestSight(level, nav, limit = Infinity, waivers = []) {
 // ---- lintLevel -------------------------------------------------------------------------------
 
 /**
- * Checks a chapter against the eight rules a level must keep, on the game's own path grid with
+ * Checks a chapter against the nine rules a level must keep, on the game's own path grid with
  * every door open (rule 6 alone shuts them). A rule that fails adds one message to `errors`;
  * each message starts with its rule and names the place.
  *
@@ -721,6 +813,9 @@ export function longestSight(level, nav, limit = Infinity, waivers = []) {
  *      open ground in its zone, and a squad gets past it: whenever they come, walking and waiting,
  *      four survivors find a way from the route point before the round to the one after it on which
  *      its walker never has a free line to them within what it sees and 2 m more, whichever way it looks.
+ *   9. The beginning. One checkpoint is called 'start' and lies in the zone the chapter starts in: a run from
+ *      the beginning is stored there. Without it the first checkpoint on the way would be taken for the
+ *      beginning, and a try lost before it would begin again behind what nobody had walked.
  *
  * Every variant of the chapter is checked as a level of its own; its messages start with its id.
  *
@@ -876,7 +971,9 @@ function lintOne(data, variant, errors) {
     stand(`checkpoint "${cp.id}"`, cp);
     for (const p of cp.spawn) stand(`a spawn of checkpoint "${cp.id}"`, p);
   }
+  if (level.mind) stand('the place at the machine (mind)', level.mind);
   for (const e of level.events) for (const slot of Object.keys(e.posts)) stand(`the ${slot} post of event "${e.id}"`, e.posts[slot]);
+  if (level.film) for (const [slot, [x, z]] of Object.entries(level.film.posts || {})) stand(`the ${slot} post of the film`, { x, z });
 
   // ---- rule 2: doors ----
   for (const door of Object.values(level.doors)) {
@@ -1014,6 +1111,11 @@ function lintOne(data, variant, errors) {
     }
     gear = { spots: gearSpots.length, door: shutter ? shutter.id : null, farthest };
   }
+
+  // ---- rule 9: the beginning ----
+  const beginning = level.checkpoints.find((cp) => cp.id === START_POINT) || null;
+  if (!beginning) errors.push(`rule 9: no checkpoint is called "${START_POINT}"${level.checkpoints.length ? `: "${level.checkpoints[0].id}" at ${where(level.checkpoints[0].x, level.checkpoints[0].z)} would be taken for the chapter's beginning` : ''}`);
+  else if (beginning.zone !== level.start.zone) errors.push(`rule 9: the checkpoint "${START_POINT}" at ${where(beginning.x, beginning.z)} lies in another zone than the chapter's start at ${where(level.start.x, level.start.z)}`);
 
   const snuff = lintLamps(level, nav, errors, where);
   const rounds = lintRounds(level, nav, errors, where);

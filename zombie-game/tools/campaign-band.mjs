@@ -6,8 +6,11 @@
 //
 //   node tools/campaign-band.mjs --seeds 1-6 [--pages desktop,touch] [--bot shooter|idle|thumbs|newcomer]
 //        [--jobs 2] [--out DIR] [--preset low] [--ratio 1.5] [--max 900] [--render 6] [--json FILE] [--reuse]
-//        [--set campaign.director.tide.runners=0.5,...] [--retries 3] [--cpu 1] [--pixels]
+//        [--set campaign.director.tide.runners=0.5,...] [--retries 3] [--cpu 1] [--pixels] [--chapter c1]
 //
+//   --chapter which chapter is played (c1). The runs of another than the first keep their files beside the
+//             first's, with the chapter in the name (thumbs-touch-c2-s1.json), and are read against that
+//             chapter's own limits where it has some (CHAPTER_LIMITS below); a table is of one chapter
 //   --seeds   1-6, or 1,2,5; one run for each on every page
 //   --cpu, --pixels  handed on to every run (tools/campaign-sim.mjs)
 //   --bot     thumbs plays through the touch controls: with it, --pages must be touch alone.
@@ -20,7 +23,8 @@
 //   --json    the table as data
 //   --render  handed on to every run: draw every Nth frame; 0 draws nothing (several times faster,
 //             and the draw calls and triangles are then not counted)
-//   --set     an experiment, handed on to every run: numbers of CONFIG changed for these runs only.
+//   --set     an experiment, handed on to every run: numbers of CONFIG changed for these runs only, or of the
+//             chapter's own level (level.director.tide.squad.pulse=6: tools/campaign-sim.mjs).
 //             The table says so in its first line; it measures the experiment, not the game
 //
 //   --retries a player who retries, handed on to every run: after a failure the run starts again
@@ -101,6 +105,38 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 // frame drew is held frame by frame against its own limit (BUDGET of tools/campaign-sim.mjs:
 // 54 and 87 000 in a run of four, whoever is in the picture).
 export const LIMITS = { drawCalls: 48, triangles: 78000, fieldMeanMs: 0.40, alive: 24, firstAfter: { metres: 45, clock: 40 }, unmet: 20, hunted: [15, 40], company: 60, pose: 0.3, friendsKills: [35, 60], rescue: { median: 6, p90: 12, minDowns: 15 }, humanDown: [30, 60], mateDown: 20, stood: 80, voices: { all: 24, free: 8 } };
+
+/**
+ * What another chapter than the first is read against where that is not LIMITS (limitsOf below lays it over them).
+ * c2 (design of the chapter, section 13): nobody comes there by the director's clock. What looks like a tide in its
+ * run files is ordered by the chapter itself, so no first tide is waited for (the level's own tide.firstAfter)
+ * and a tide of which nobody comes near the player is told, not judged (unmet null).
+ *   first    per cent of the runs that arrive at the first try, at least, by the bot (row 36); a run of one has
+ *            its own (alone; row 40), and so has a bot that retries (retries: the runs that arrive within them)
+ *   clock    seconds: the band the median clock of the phone player's finished first tries lies in (row 37)
+ */
+export const CHAPTER_LIMITS = {
+  c2: {
+    firstAfter: { metres: 0, clock: 0 }, unmet: null,
+    first: { thumbs: 85, shooter: 85, newcomer: 65 }, retries: { newcomer: 95 }, alone: { first: { thumbs: 85 }, retries: { newcomer: 95 } },
+    clock: [300, 440],
+  },
+};
+
+/** The limits a chapter's runs are read against. */
+export const limitsOf = (chapter) => ({ ...LIMITS, ...CHAPTER_LIMITS[chapter] });
+
+/** The chapter a list of runs is of. A table of two chapters would say nothing of either. */
+export function chapterOf(rows) {
+  const ids = [...new Set(rows.map((r) => r.chapter || 'c1'))];
+  if (ids.length > 1) throw new Error(`runs of more than one chapter in one table: ${ids.join(', ')}`);
+  return ids[0] || 'c1';
+}
+
+/** The name of a run's file. The first chapter's runs have the names they always had; one with retries is another run than one without. */
+export function runFile({ bot, page, seed, chapter = 'c1', retries = 0 }) {
+  return `${bot}-${page}-${chapter === 'c1' ? '' : `${chapter}-`}s${seed}${retries > 0 ? `-r${retries}` : ''}.json`;
+}
 
 /** "1-3,7" -> [1, 2, 3, 7] */
 export function seedList(text) {
@@ -218,7 +254,7 @@ export function rowOf(res) {
   const gaps = [];
   for (let i = 1; i < d.tides.length; i++) gaps.push(d.tides[i].at - d.tides[i - 1].at);
   return {
-    page: res.page, seed: res.seed, bot: isNewcomer(res) ? 'newcomer' : res.bot,
+    page: res.page, seed: res.seed, bot: isNewcomer(res) ? 'newcomer' : res.bot, chapter: res.chapter || 'c1',
     how, done: e.state === 'done', died: e.state === 'failed',
     // The run's time is the chapter's clock (B-18), not the seconds since the run was entered.
     metres: e.metres, zone: e.zone, time: e.clock,
@@ -422,13 +458,13 @@ export function tideBands(rows) {
  *   free      tries that were not held (from a checkpoint beyond the start)
  *   unknown   tries of a page that does not tell (from before the rule)
  *   against   the wait the tries were judged by: `against` when given, else each run's own
- *             numbers (start.rules of its JSON), else the game's (LIMITS.firstAfter); `mixed`
+ *             numbers (start.rules of its JSON), else the chapter's (limitsOf(...).firstAfter); `mixed`
  *             says the runs did not all have the same
  */
 export function firstTides(rows, against = null) {
   const out = { tries: 0, n: 0, early: 0, breaks: 0, free: 0, unknown: 0, clocks: [], metres: [], against: null, mixed: false, list: [] };
   for (const r of rows) {
-    const F = against || (r.rules && r.rules.firstAfter) || LIMITS.firstAfter;
+    const F = against || (r.rules && r.rules.firstAfter) || limitsOf(r.chapter).firstAfter;
     if (out.against && (out.against.metres !== F.metres || out.against.clock !== F.clock)) out.mixed = true;
     out.against = out.against || { metres: F.metres, clock: F.clock };
     for (const t of [...(r.attempts || []), r]) {
@@ -855,8 +891,26 @@ export function atDoors(rows) {
   return out;
 }
 
+/**
+ * Whether a chapter with limits of its own for it is kept: how many arrive at the first try or within the retries,
+ * and the clock of those who do. Each is null where the chapter, the bot or the size of the squad has no number.
+ */
+function arrivals(rows, out, L) {
+  const bot = rows.length && rows.every((r) => r.bot === rows[0].bot) ? rows[0].bot : null;
+  const alone = rows.length > 0 && rows.every((r) => r.tuning && r.tuning.size === 1);
+  const of = alone ? L.alone || {} : L;
+  const least = (share, limit) => (limit === undefined || share === null ? null : { limit, ok: share >= limit });
+  return {
+    alone,
+    first: least(out.completes.all.share, (of.first || {})[bot]),
+    within: out.retries > 0 ? least(out.withRetries.share, (of.retries || {})[bot]) : null,
+    clock: L.clock && !alone && bot === 'thumbs' && out.medianFirst !== null ? { limit: L.clock, ok: out.medianFirst >= L.clock[0] && out.medianFirst <= L.clock[1] } : null,
+  };
+}
+
 export function bands(rows) {
-  const out = {};
+  const out = { chapter: chapterOf(rows) };
+  const L = limitsOf(out.chapter);
   const pages = [...new Set(rows.map((r) => r.page))];
   out.completes = {};
   // Without a retry: arrived at the first try. A table made with --retries has the second rate too.
@@ -882,6 +936,8 @@ export function bands(rows) {
   const times = rows.filter((r) => r.done).map((r) => r.time);
   out.medianTime = median(times);
   out.times = mean(times);
+  out.medianFirst = median(rows.filter(first).map((r) => r.time));
+  out.arrive = arrivals(rows, out, L);
   // Not a clock (B-9): the gaps between tide starts, pooled over all runs.
   out.gaps = gapsVariation(rows);
   const three = rows.filter((r) => r.tides >= 3);
@@ -941,7 +997,7 @@ export function bands(rows) {
   // The director's two rules beside the states. The first tide is judged against the wait the
   // runs were held to, and counted against the game's own beside it (the same, but in an experiment).
   out.firstTide = firstTides(rows);
-  out.firstTideGame = firstTides(rows, LIMITS.firstAfter);
+  out.firstTideGame = firstTides(rows, L.firstAfter);
   out.passed = passed(rows);
   out.tidesPerRun = mean(rows.map((r) => r.tides));
   return out;
@@ -954,7 +1010,9 @@ const over = (v, limit) => (v !== null && v > limit ? '!' : ' ');
 export function table(rows, bot) {
   const lines = [];
   const set = settingsOf(rows);
-  lines.push(`bot ${bot}: ${rows.length} runs${set ? `; ${set} (a seed gives this run with these settings only)` : ''}`);
+  const chapter = chapterOf(rows);
+  const L = limitsOf(chapter);
+  lines.push(`bot ${bot}: ${rows.length} runs${chapter === 'c1' ? '' : ` of chapter ${chapter}`}${set ? `; ${set} (a seed gives this run with these settings only)` : ''}`);
   lines.push(`the game's numbers in these runs: ${tuningOf(rows).text}`);
   lines.push('page    seed  ended            at m  zone       clock s  tides  most  made  seen  edge  calls   tris    field ms  stuck s  errors  down  heals  took g/b/a/n  tries  own count');
   for (const r of rows) {
@@ -965,6 +1023,10 @@ export function table(rows, bot) {
   lines.push('');
   lines.push(`the bands (design 8.4; a death is a failed run), bot ${bot}:`);
   for (const page of Object.keys(b.completes)) lines.push(`  completes without a retry, ${page.padEnd(7)}  ${b.completes[page].text}`);
+  const arrive = b.arrive;
+  if (arrive.first) lines.push(`  arrive at the first try${arrive.alone ? ', alone' : ''}`.padEnd(38) + `${b.completes.all.text}${arrive.first.ok ? '' : ' !'} (at least ${arrive.first.limit} %)`);
+  if (arrive.within) lines.push(`  arrive within the retries${arrive.alone ? ', alone' : ''}`.padEnd(38) + `${b.withRetries.text}${arrive.within.ok ? '' : ' !'} (at least ${arrive.within.limit} %)`);
+  if (arrive.clock) lines.push(`  clock of finished first tries       median ${b.medianFirst.toFixed(1)} s${arrive.clock.ok ? '' : ' !'} (${arrive.clock.limit[0]} to ${arrive.clock.limit[1]} s)`);
   const byGun = Object.keys(b.completesByGun).sort();
   if (byGun.length > 0) lines.push(`  the same, by the gun at the start   ${byGun.map((id) => `${id} ${b.completesByGun[id].text}`).join('; ')}`);
   if (b.retries > 0) {
@@ -1099,7 +1161,7 @@ export function table(rows, bot) {
     lines.push(`  what a tide is like (${t.n} tides; ${t.own} of them not cut off by a hold or a shutter):`);
     lines.push(`  ordered, and created                ${t.size.text} ordered a tide, ${t.made.text} created`);
     lines.push(`  of a tide within 3 m of the player  ${t.near3.text} a tide (${t.near3Share.text} of all created); within 10 m ${t.near10.text}`);
-    lines.push(`  tides of which nobody came so near  ${t.unmet.text}${t.unmet.share !== null && t.unmet.share > LIMITS.unmet ? ' !' : ''} (at most ${LIMITS.unmet} %, the phone player); without those cut off ${t.unmetOwn.text}`);
+    lines.push(`  tides of which nobody came so near  ${t.unmet.text}${L.unmet !== null && t.unmet.share !== null && t.unmet.share > L.unmet ? ' !' : ''} (${L.unmet === null ? 'told' : `at most ${L.unmet} %, the phone player`}); without those cut off ${t.unmetOwn.text}`);
     lines.push(`  lift of strain                      ${t.lift.text}; by 20 or more ${t.lifts.text}; without those cut off ${t.liftsOwn.text}`);
     lines.push(`  warning to the first within 10 m    median ${s(t.first10.median)} s (n ${t.first10.n}); never: ${t.first10.never.text}; to the first within 3 m: median ${s(t.first3.median)} s (n ${t.first3.n})`);
     lines.push(`  warning to the director's end       median ${s(t.seconds.median)} s, longest ${s(t.seconds.max)} s (n ${t.seconds.n}); how they ended: ${Object.keys(t.ends).sort().map((k) => `${k} ${t.ends[k]}`).join(', ')}`);
@@ -1123,13 +1185,13 @@ export function table(rows, bot) {
 
 function runOne(job, options) {
   return new Promise((resolve) => {
-    // A run with retries is another run than the one without: it has a file of its own.
-    const file = path.join(options.out, `${options.bot}-${job.page}-s${job.seed}${options.retries > 0 ? `-r${options.retries}` : ''}.json`);
+    const file = path.join(options.out, runFile({ bot: options.bot, chapter: options.chapter, retries: options.retries, ...job }));
     if (options.reuse && fs.existsSync(file)) { resolve({ ...job, file, code: 0, reused: true }); return; }
     const newcomer = options.bot === 'newcomer';
     const set = [options.set, newcomer ? NEWCOMER : ''].filter(Boolean).join(',');
     const args = [path.join(here, 'campaign-sim.mjs'), '--seed', String(job.seed), '--page', job.page, '--bot', newcomer ? 'shooter' : options.bot,
       '--preset', options.preset, '--ratio', String(options.ratio), '--max', String(options.max), '--out', file];
+    if (options.chapter !== 'c1') args.push('--chapter', options.chapter);
     if (options.root) args.push('--root', options.root);
     if (options.render !== undefined) args.push('--render', String(options.render));
     if (set) args.push('--set', set);
@@ -1156,6 +1218,7 @@ if (invoked) {
     out: arg('out', fs.mkdtempSync(path.join(os.tmpdir(), 'campaign-band-'))), root: arg('root', undefined), reuse: process.argv.includes('--reuse'),
     set: arg('set', ''), render: arg('render', undefined), retries: Math.max(0, Math.floor(Number(arg('retries', 0)) || 0)),
     cpu: Number(arg('cpu', 1)) || 1, pixels: process.argv.includes('--pixels'),
+    chapter: arg('chapter', 'c1'),
   };
   if (options.bot === 'thumbs' && options.pages.some((page) => page !== 'touch')) {
     console.error(`${THUMBS_NEED_TOUCH} Ask for --pages touch.`);

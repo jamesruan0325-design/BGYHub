@@ -41,8 +41,8 @@ const STEP = 1 / 60;
 const S = CONFIG.campaign.squad;
 const T = CONFIG.campaign.squadHud.talk;
 const RULES = { every: S.lines.every, repeat: S.lines.repeat, keep: T.keep };
-// (The lines at the bus are in test/campaign-busline.test.js.)
-const NAMES = Object.keys(LINES).filter((name) => !BUS_LINES.includes(name));
+// (The lines at the bus are in test/campaign-busline.test.js, those before the sheet in test/campaign-filmtalk.test.js.)
+const NAMES = Object.keys(LINES).filter((name) => !BUS_LINES.includes(name) && !name.startsWith('c2.'));
 const everyone = () => true;
 /** Those of the three who can speak when the ones named cannot. */
 const without = (...out) => (id) => !out.includes(id);
@@ -84,7 +84,7 @@ test('lines: both languages have every line, with the speaker\'s name before it'
   const was = getLanguage();
   try {
     for (const lang of ['zh', 'en']) {
-      const keys = Object.keys(tables[lang]).filter((key) => key.startsWith(LINE_KEY) && !key.startsWith(`${LINE_KEY}bus`));
+      const keys = Object.keys(tables[lang]).filter((key) => key.startsWith(LINE_KEY) && !key.startsWith(`${LINE_KEY}bus`) && !key.startsWith(`${LINE_KEY}c2.`));
       assert.deepEqual(keys.map((key) => key.slice(LINE_KEY.length)).sort(), [...NAMES].sort(), `${lang}: the table's lines are the code's`);
       setLanguage(lang);
       for (const name of NAMES) {

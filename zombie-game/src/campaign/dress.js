@@ -15,10 +15,14 @@
 //                                 out of the face and local +x to the right of somebody looking at it
 //   glow({x, y, z, sx, sy, sz, ry, color, gain, id, halo})   a glowing box of the chapter's one
 //                                 instanced mesh (and a halo point); returns its index
-//   light({...glow, reach, power, kind})   a glow that the pool of six lights may stand on
+//   light({...glow, reach, power, kind, fed})   a glow that the pool of six lights may stand on; fed: it hangs on
+//                                 the chapter's generator (src/campaign/filmlook.js)
+//   pin(id, {x, y, z, color, reach, power, within})   a light of the pool kept for one thing, without a glass
 import * as THREE from 'three';
 import { SODIUM, TUBE_WHITE, TINT, SIGN, carWreck, tyreStack, trafficCone, container, crate } from '../world.js';
 import { TOWN_SIGN, YARD_SIGN, SHOP_SIGNS } from './signs.js';
+import { VILLAGE_DRESS, VILLAGE_LOOKS } from './village.js';
+import { FIELD_DRESS, FIELD_LOOKS } from './countryside.js';
 
 const T = TOWN_SIGN;
 const RY = { s: 0, e: Math.PI / 2, n: Math.PI, w: -Math.PI / 2 };
@@ -332,6 +336,9 @@ const SOLID_LOOKS = {
     f.box('wood', 0.5, 0.36, 0.5, -0.7, 0.54, 0.1, TINT.wood);
   },
 };
+
+// The village's own (src/campaign/village.js) and those of the fields before it (src/campaign/countryside.js).
+Object.assign(SOLID_LOOKS, VILLAGE_LOOKS, FIELD_LOOKS);
 
 /** The looks a solid of a level may name. */
 export const SOLID_LOOK_NAMES = Object.keys(SOLID_LOOKS);
@@ -927,6 +934,8 @@ const DRESS = {
     }
   },
 };
+
+Object.assign(DRESS, VILLAGE_DRESS, FIELD_DRESS);
 
 /** The uses a level's dress list may name. */
 export const DRESS_USES = Object.keys(DRESS);

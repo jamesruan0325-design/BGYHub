@@ -177,7 +177,7 @@ test('main.js: a start asks the switch first, and a refusal returns before anyth
     "events.emit('game:start', {});",
   ]);
   assert.match(MAIN, /events\.on\('ui:start', startRun\);/);
-  assert.match(MAIN, /events\.on\('ui:restart', \(\) => startRun\(\{ game: ctx\.game \}\)\);/);
+  assert.match(MAIN, /events\.on\('ui:restart', \(\) => startRun\(ctx\.game === 'campaign' \? \{ game: 'campaign', chapter: ctx\.campaign\.chapter\.id \} : \{ game: ctx\.game \}\)\);/);
   assert.match(MAIN, /start: startRun,/, 'window.__game.start takes the payload');
   assert.match(MAIN, /game: ctx\.game,\n\s+mode: state\.mode,/, 'snapshot() names the game');
 });

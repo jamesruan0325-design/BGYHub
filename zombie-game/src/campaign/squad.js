@@ -36,7 +36,10 @@
 //                `posts`), as long as the player is near enough to theirs (CONFIG.campaign.squad.hold).
 //                When the player goes through, everybody falls in behind. While the bus is held
 //                (src/campaign/bus.js) they keep the level's places at its door for as long as its
-//                clock runs, wherever in the yard the player stands.
+//                clock runs, wherever in the yard the player stands. And when the storehouse at the end
+//                of the film stands open (src/campaign/film.js) they go and hold its door until the
+//                player is in: whoever stood still in the east of the ground with all three round them
+//                saw them shoot the whole crowd, and was never touched.
 //   the lane     a goal inside the player's line of fire (lane.angle degrees to either side of
 //                the aim, out to lane.length metres, with a free line) is moved out of it
 //                sideways, to the side the body is on. A goal across the line of fire from the
@@ -400,7 +403,7 @@ export function createSquad(ctx, host) {
   let shelter = null;             // the shelter the player stands in now, or null
   let gong = null;                // the Gong-Beater's brain while no goal may lie in its light (walk), or null
   let hold = null;                // the gate whose hold runs with the player on this side of it (holdHere), or null
-  let yard = null;                // the places round the bus that will not start, while it is held (yardHere), or null
+  let yard = null;                // the places round the bus that will not start, or at the storehouse that stands open (yardHere), or null
   let stood = false;              // everybody was stood somewhere and nobody has taken a step since
   let look = null;                // the companions' figures, while a run with companions is on
   let guns = null;                // their guns (src/campaign/squadguns.js): made at the first run with companions
@@ -422,11 +425,15 @@ export function createSquad(ctx, host) {
     // The owner's decision H-5: with the player in a shelter up the road, whoever or whatever
     // lies outside it is left there. Nobody goes out again past the door the player waits to shut.
     left: (x, z) => !!shelter && !!chapter && shelter.id !== chapter.level.start.zone && !whollyIn(shelter, x, z),
-    // Whoever has to run to the bus (to drive, or to get in) sets out for nobody else.
-    called: (m) => toBus(m) !== null,
+    // Whoever has to run to the bus (to drive, or to get in), or has something to do for the film, sets out for nobody else.
+    called: (m) => sent(m) !== null,
+    minds: (m, body) => { const film = host.part('film'); return !!film && !!film.minds && film.minds(m.body.id, body); },
   });
   // The bus at the end of a chapter with the yard (src/campaign/bus.js): where it wants a companion now, or null.
   const toBus = (m) => { const bus = host.part('bus'); return bus && bus.wanted ? bus.wanted(m.body.id) : null; };
+  // The same of a chapter that plays before a sheet (src/campaign/film.js): the can, the tin, the machine that is minded.
+  const toFilm = (m) => { const film = host.part('film'); return film && film.wanted ? film.wanted(m.body.id) : null; };
+  const sent = (m) => toBus(m) || toFilm(m);
 
   function build(c) {
     const level = c.level;
@@ -752,6 +759,14 @@ export function createSquad(ctx, host) {
     if (look) { look.dispose(); look = null; }
   }
 
+  /** The chapter goes for good: nothing of its level is kept. */
+  function drop(c) {
+    byChapter.delete(c.id);
+    shelter = null;
+    hold = null;
+    yard = null;
+  }
+
   // ---- where each wants to be --------------------------------------------------------------------
 
   /**
@@ -796,11 +811,16 @@ export function createSquad(ctx, host) {
     return G;
   }
 
-  /** The bus's places, while it is held and the player is by it (src/campaign/bus.js, posts): in the hall nobody keeps one. */
+  /**
+   * The bus's places, while it is held and the player is by it (src/campaign/bus.js, posts): in the hall nobody keeps
+   * one. Or the storehouse's, once its door is up and until the player is through it (src/campaign/film.js, posts).
+   */
   function yardHere() {
     const bus = host.part('bus');
     const posts = bus ? bus.posts : null;
-    return posts && bus.by(px, pz) ? posts : null;
+    if (posts) return bus.by(px, pz) ? posts : null;
+    const film = host.part('film');
+    return film ? film.posts : null;
   }
   /** The place of the level's a companion keeps in the hold that runs now, or null. */
   const postOf = (m) => (hold ? hold.posts[m.who.slot] : yard ? yard[m.who.slot] : null) || null;
@@ -816,7 +836,7 @@ export function createSquad(ctx, host) {
    * enough to and that is free. Settled before anybody's slot is laid out, so that no slot is
    * laid on such a place. At the bus every place on which its clock runs is near enough: with the
    * two at their side whoever stood by the hall's wall, far from every way in, was never
-   * touched in the whole hold.
+   * touched in the whole hold. At the storehouse it is the same with every place of the ground.
    */
   function settlePosts() {
     for (const m of mates) {
@@ -1138,8 +1158,8 @@ export function createSquad(ctx, host) {
     const metres = nav.distanceTo(bx, bz);
     const way = Number.isFinite(metres);
     if (way) { m.noPath = 0; if (metres > t.farthest) t.farthest = metres; } else m.noPath += dt;
-    // (Whoever keeps the bus is where they should be, however far the player has gone from it.)
-    m.lost = way && metres > S.placeBeyond && !(yard && m.posted) ? 'far' : m.noPath >= S.placeAfter ? 'lost' : null;
+    // (Whoever keeps the bus or the storehouse's door is where they should be, however far the player has gone from it; and so is who minds the machine.)
+    m.lost = toFilm(m) ? null : way && metres > S.placeBeyond && !(yard && m.posted) ? 'far' : m.noPath >= S.placeAfter ? 'lost' : null;
     if (m.lost) {
       m.beat -= dt;
       if (m.beat <= 0) {
@@ -1152,7 +1172,7 @@ export function createSquad(ctx, host) {
     // speed is the player's own and what closes the metres left; it runs when the player does,
     // when it has fallen behind its goal, and when the way to the player is long.
     const pace = Math.hypot(hvx, hvz);
-    const E = (m.care ? m.care.errand : null) || toBus(m);
+    const E = (m.care ? m.care.errand : null) || sent(m);
     let vx = 0;
     let vz = 0;
     let e = 0;
@@ -1166,7 +1186,7 @@ export function createSquad(ctx, host) {
       m.settled = false;
       if (far > ERRAND_AT) {
         const most = E.run ? P.sprintSpeed : P.walkSpeed + S.brisk;
-        const lead = E.door ? chapter.fields.route : E.k >= 0 ? life.fieldTo(E.k) : nav;      // (the way ends at the bus's door)
+        const lead = E.nav ? E.nav : E.door ? chapter.fields.route : E.k >= 0 ? life.fieldTo(E.k) : nav;      // (the way ends at the bus's door)
         if (nav.hasLineOfSight(bx, bz, E.x, E.z)) {
           const fast = Math.min(most, far * GAIN + (E.k === 0 ? pace : 0));
           vx = (ex / far) * fast;
@@ -1208,7 +1228,7 @@ export function createSquad(ctx, host) {
     } else if (e > 1e-6 && (m.posted && (hold ? shortOf(hold, bx, bz) > ROUTE_UNTIL : yard) ? chapter.fields.route : nav).sampleDir(bx, bz, dir)) {
       // (To a place beside the gate by the way that leads to the gate, not by the way to the
       // player; but by that one from the gateway and beyond, where the way leads on up the road.
-      // To a place at the bus by the chapter's way too: it ends at the bus's door.)
+      // To a place at the bus or the storehouse by the chapter's way too: it ends at the door.)
       m.settled = false;
       vx = dir.x * P.sprintSpeed;
       vz = dir.z * P.sprintSpeed;
@@ -1442,7 +1462,7 @@ export function createSquad(ctx, host) {
     facts.reloading = g.reloading > 0;
     m.what = decide(life.facts(m, facts));
     // On the run to the bus nobody stops for a box, their own or another's.
-    if ((m.what === 'give' || m.what === 'heal' || m.what === 'fetch') && toBus(m)) m.what = facts.target ? 'fight' : 'slot';
+    if ((m.what === 'give' || m.what === 'heal' || m.what === 'fetch') && sent(m)) m.what = facts.target ? 'fight' : 'slot';
     m.fight = m.what === 'fight';
     m.busy = life.act(m, m.what, dt);
   }
@@ -1505,7 +1525,8 @@ export function createSquad(ctx, host) {
     for (const m of mates) {
       const b = m.body;
       let ok = null;
-      if (b.alive !== false && !b.downed) {
+      // (Nor is somebody called in who is at work for the film: a shutter waits for its generator.)
+      if (b.alive !== false && !b.downed && !toFilm(m)) {
         if (room && !whollyIn(room, b.pos.x, b.pos.z)) ok = inside;
         else if (through && !across(b.pos.x, b.pos.z)) ok = across;
       }
@@ -1549,7 +1570,7 @@ export function createSquad(ctx, host) {
     const m = mateOf(id);
     if (!m || m.body.aboard || m.body.alive === false || m.body.downed) return false;
     const b = m.body;
-    const V = CONFIG.campaign.bus.seatView;
+    const V = host.part('bus').seat;
     life.rest(m);
     b.aboard = true;
     b.alive = false;
@@ -1700,7 +1721,7 @@ export function createSquad(ctx, host) {
         if (threat) want = Math.atan2(b.pos.x - threat.pos.x, b.pos.z - threat.pos.z);
         else if (wait) want = Math.atan2(b.pos.x - player.pos.x, b.pos.z - player.pos.z);
         else if (hold) want = Math.atan2(hold.x, hold.z);        // back over the ground the town comes by
-        else if (yard) want = Math.atan2(yard.x - b.pos.x, yard.z - b.pos.z);        // away from the bus's door, over the yard
+        else if (yard) want = Math.atan2(yard.x - b.pos.x, yard.z - b.pos.z);        // away from the bus's door over the yard, or out of the storehouse
         else want = Math.atan2(-frame.x, -frame.z);
       }
       const turn = angleDelta(m.face, want);
@@ -1806,7 +1827,7 @@ export function createSquad(ctx, host) {
   }
 
   return {
-    name: 'squad', build, muster, fallIn, enter, leave, step, end, snapshot, frame, goals, tally, figures, arrived,
+    name: 'squad', build, muster, fallIn, enter, leave, drop, step, end, snapshot, frame, goals, tally, figures, arrived,
     /** The companions' records for the rules the player's wiring works with (none while unarmed), and what was done among the survivors. */
     records: () => life.records(),
     /** The companions as a checkpoint keeps them, or null in a run without any (src/campaign/squadlife.js). */

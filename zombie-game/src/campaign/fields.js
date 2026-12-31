@@ -5,7 +5,8 @@
 //                  It never changes, so it is the chapter's ruler: how far along the way a place
 //                  is, what lies ahead of the squad and what behind, where the test bot walks.
 //   bySurvivor[i]  one field for each survivor, whose goal is that survivor and which is built
-//                  only CONFIG.campaign.fields.reach metres of path out (src/nav.js). It knows the
+//                  only so many metres of path out (src/nav.js): the level's `reach`, or else
+//                  CONFIG.campaign.fields.reach. It knows the
 //                  doors as they stand: what hunts a survivor cannot path through a shut door.
 //                  The list is as long as the list of survivors last handed to place(): a run of
 //                  one keeps one field, a squad of four keeps four, and the list object is the
@@ -54,6 +55,7 @@ import { createLevelNav } from './level.js';
  */
 export function createFields(level, options = {}) {
   const cfg = options.cfg || CONFIG.campaign.fields;
+  const reach = level.reach || cfg.reach;
   let count = Math.max(1, options.survivors || 1);
   const required = level.route.filter((p) => !p.optional);
   const end = { x: required[required.length - 1].x, z: required[required.length - 1].z };
@@ -86,7 +88,7 @@ export function createFields(level, options = {}) {
 
   function makeGrids() {
     for (let i = 0; i < count; i++) {
-      const nav = createLevelNav(level, { reach: cfg.reach });
+      const nav = createLevelNav(level, { reach });
       nav.updateTarget(goals[i].x, goals[i].z);
       api.bySurvivor[i] = nav;
     }
@@ -124,7 +126,7 @@ export function createFields(level, options = {}) {
     const want = Math.max(1, Math.floor(n) || 1);
     for (let i = count; i < want; i++) {
       goals[i] = { x: level.start.x, z: level.start.z };
-      const nav = createLevelNav(level, { reach: cfg.reach });
+      const nav = createLevelNav(level, { reach });
       nav.updateTarget(goals[i].x, goals[i].z);
       api.bySurvivor[i] = nav;
     }

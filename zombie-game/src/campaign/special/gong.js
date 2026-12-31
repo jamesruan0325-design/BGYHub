@@ -328,8 +328,7 @@ export function createGong(ctx, host, desk) {
     event: 'gong',
 
     plan(rand, level) {
-      const rounds = level.rounds.filter((r) => r.zone === G.zone);
-      const r = rounds[Math.floor(rand() * rounds.length)];
+      const r = level.rounds[Math.floor(rand() * level.rounds.length)];
       return { round: r ? r.id : null, from: Math.floor(rand() * (r ? r.length : 1)), way: rand() < 0.5 ? 1 : -1, dead: false };
     },
     fits: (p, level) => level.rounds.some((r) => r.id === p.round && p.from < r.length),
@@ -350,6 +349,8 @@ export function createGong(ctx, host, desk) {
       if (light) light.remove();
       light = null;
     },
+    /** The chapter goes for good, with its rounds and its walls. */
+    drop() { round = null; reach = null; },
     store: () => ({ ...plan }),
     row() {
       const z = desk.alive('gong');

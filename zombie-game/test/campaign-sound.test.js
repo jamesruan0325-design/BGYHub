@@ -28,7 +28,7 @@ import { compileLevel } from '../src/campaign/level.js';
 import { LEVEL } from '../src/campaign/levels/c1-oldstreet.js';
 import { createSound } from '../src/campaign/sound.js';
 import { createOmens, dipLevel } from '../src/campaign/omens.js';
-import { createMinuteStage, FINALE_SECONDS, MINUTE_COMPANY, MINUTE_SECONDS, MINUTE_STEP } from '../tools/lib/sound-minute.js';
+import { createMinuteStage, FILM_SECONDS, FINALE_SECONDS, MINUTE_COMPANY, MINUTE_SECONDS, MINUTE_STEP } from '../tools/lib/sound-minute.js';
 
 // ---- a stand-in for Web Audio that keeps count ------------------------------------------------
 
@@ -46,7 +46,7 @@ function makeParam(value = 0) {
 
 const PARAMS = {
   gain: ['gain'], oscillator: ['frequency', 'detune'], filter: ['frequency', 'Q', 'gain', 'detune'], source: ['playbackRate', 'detune'],
-  panner: ['pan'], compressor: ['threshold', 'knee', 'ratio', 'attack', 'release'], shaper: [], convolver: [], destination: [],
+  panner: ['pan'], delay: ['delayTime'], compressor: ['threshold', 'knee', 'ratio', 'attack', 'release'], shaper: [], convolver: [], destination: [],
 };
 const START = { gain: 1, frequency: 440, Q: 1, playbackRate: 1 };
 
@@ -82,6 +82,7 @@ class CountingContext {
   createBiquadFilter() { return this.node('filter'); }
   createBufferSource() { return this.node('source'); }
   createStereoPanner() { return this.node('panner'); }
+  createDelay() { return this.node('delay'); }
   createDynamicsCompressor() { return this.node('compressor'); }
   createWaveShaper() { return this.node('shaper'); }
   createConvolver() { return this.node('convolver'); }
@@ -471,7 +472,7 @@ test('campaign sound: the bed is two voices of its own, takes none of the pool\'
     assert.equal(hum.gain.target, ROAD_BEDS[name][level.hum], `${name}: the hum`);
     assert.equal(drone.gain.target, ROAD_BEDS[name][level.drone], `${name}: the drone`);
   }
-  assert.equal(fake.made.length, made, 'eight beds, and not a node more');
+  assert.equal(fake.made.length, made, 'as many beds as there are, and not a node more');
   assert.equal(road.bed('no such bed', 2), false);
   // The states the design names, as it names them.
   assert.ok(ROAD_BEDS.room.hum > 0 && ROAD_BEDS.room.drone === 0 && ROAD_BEDS.room.wind === 0, 'the room: the tube\'s hum alone');
@@ -1259,4 +1260,185 @@ test('omens: every lamp is as it was when the run ends, when it is left and at t
   if (dead >= 0) assert.equal(world.setLampLevel(dead, 0.5), false);
   assert.equal(world.setLampLevel(999, 0.5), false);
   omens.leave();
+});
+
+// ---- the chapter that plays before a sheet (src/campaign/filmsound.js) ---------------------------------
+
+const LONG = ['filmTune', 'crickets', 'genRun', 'projector'];
+const FILM_CUES = [...LONG, 'filmShot', 'filmTone', 'genCough', 'genWork', 'genCatch', 'reelWork', 'crowdTurn', 'lastGroan', 'nearBreath', 'ownBreath', 'leaves', 'storeDoor', 'voice'];
+
+/** Note every call of the sound system's road: [seconds of the stage, id, params, place]. */
+function noteCues(stage) {
+  const list = [];
+  const road = stage.audio.road;
+  const cue = road.cue;
+  road.cue = (id, params, pos, after) => {
+    const handle = cue(id, params, pos, after);
+    list.push({ t: stage.fake.currentTime - 1, id, params: params || {}, pos, handle });
+    return handle;
+  };
+  return list;
+}
+
+test('film sound: in the scripted minute of the last reel never more than three long voices, four cues, sixteen of the mode and twenty-four in all, with the companions firing all the way; every shot of the gun is heard', (t) => {
+  const counts = {};
+  const restore = watch([...GUNS, ...FILM_CUES], counts);
+  try {
+    const stage = minuteStage({ squad: true, film: true });
+    const road = stage.audio.road;
+    const stats = stage.audio.stats;
+    const shots = { pistol: 0, rifle: 0, smg: 0 };
+    for (const [, what, payload] of stage.script) if (what === 'weapon:fire') shots[payload.weaponId] += 1;
+    let peakLive = 0;
+    let peakLong = 0;
+    stage.run(0, FILM_SECONDS, () => {
+      peakLive = Math.max(peakLive, stats.live[0] + stats.live[1]);
+      peakLong = Math.max(peakLong, road.longs());
+    });
+    const R = road.stats;
+    t.diagnostic(`the film's minute: one-shot voices at once ${R.peakLive} of 24 (frame by frame ${peakLive}); long ${R.peakLongs} of 3; cues ${R.peakCues} of 4, ${R.dropped} left out, ${R.stolen} given way; the companions ${R.peakGuns}; companions, cues and long together ${R.peakOwn} of 16; of the player's shots ${shots.pistol + shots.rifle + shots.smg}`);
+    assert.ok(R.peakLongs === 3 && peakLong === 3, `long voices at once: ${R.peakLongs}`);
+    assert.ok(R.peakCues <= 4, `cues at once: ${R.peakCues}`);
+    assert.ok(R.peakLive <= 24 && peakLive <= 24, `one-shot voices at once: ${R.peakLive}`);
+    assert.ok(R.peakOwn <= 16, `of the mode at once: ${R.peakOwn}, so ${24 - R.peakOwn} are never its`);
+    for (const id of GUNS) assert.equal(counts[id], shots[id], `${id}: every one of its ${shots[id]} shots was played`);
+    for (const id of FILM_CUES) assert.ok(counts[id] >= (id === 'leaves' ? 0 : 1), `${id} was played`);
+    assert.equal(counts.filmTone, 5, 'five numbers, five tones');
+    assert.equal(counts.filmShot, 2, 'one shot in the film, heard as the run begins and again on the last reel');
+    stage.end();
+    stage.fake.currentTime += 0.5;
+    stage.audio.update(1 / 60);
+    assert.equal(stage.fake.made.filter((n) => n.tag === 'road' && !n.gone).length, 0, 'and nothing of it is left when the run is');
+  } finally {
+    restore();
+  }
+});
+
+test('film sound: the tune is there while the film plays and at no other time: it sinks with the tell, ends with the dark, and stands where the picture stands', () => {
+  const stage = minuteStage({ film: true });
+  const road = stage.audio.road;
+  const cues = noteCues(stage);
+  const sounding = () => cues.some((c) => c.id === 'filmTune' && c.handle && road.sounds(c.handle));
+  const turns = [];
+  const turn = road.turn;
+  road.turn = (handle, rate, seconds) => { turns.push([stage.fake.currentTime - 1, rate, seconds]); turn(handle, rate, seconds); };
+  const wrong = [];
+  let frames = 0;
+  let since = 9;
+  let was = false;
+  stage.run(0, FILM_SECONDS, (time) => {
+    const s = stage.film.snap;
+    since = s.plays === was ? since + MINUTE_STEP : 0;
+    was = s.plays;
+    // (The hundredth parts of a second in which it ends or begins; and the chapter's first ones, in which its tape is laid.)
+    if (since < 0.15 || !cues.some((c) => c.id === 'filmTune')) return;
+    frames += 1;
+    // Where the strain has run out before its scene has, the script has skipped: it is not asked for there.
+    if (sounding() && !s.plays) wrong.push(`${time.toFixed(2)} heard`);
+    if (!sounding() && s.plays && stage.part.snapshot().film.strain && stage.part.snapshot().film.at < 7.5) wrong.push(`${time.toFixed(2)} not`);
+  });
+  assert.ok(frames > 3000 && wrong.length === 0, `${wrong.length} of ${frames} frames in which the tune was heard in the dark, or not in the light: ${wrong.slice(0, 9)}`);
+  // Three seconds before the generator stands still, down to seven tenths; and then all the way.
+  const told = turns.filter(([, rate]) => rate === S.film.sink);
+  assert.ok(told.length >= 3 && Math.abs(told[0][0] - 6) < 0.05 && told[0][2] === CONFIG.campaign.film.tell.road, `the first tell: ${told[0]}`);
+  // The strains are the scenes: two round the road, the last reel's own on the last reel, the wolves with their shot.
+  const strains = cues.filter((c) => c.id === 'filmTune').map((c) => c.params.strain);
+  assert.equal(strains[0], 'fire', 'the run begins in the middle of the film: with its wolves');
+  assert.ok(cues.find((c) => c.id === 'filmTune').t < 3, 'the first of them as soon as its tape is laid');
+  assert.ok(strains.includes('walk2') && strains.includes('last') && strains.includes('fire'), strains.join(' '));
+  assert.ok(strains.indexOf('last') > strains.lastIndexOf('walk2'));
+  const wolves = cues.find((c) => c.id === 'filmTune' && c.params.strain === 'fire');
+  const shot = cues.find((c) => c.id === 'filmShot');
+  const into = shot.t - wolves.t + (wolves.params.from || 0);
+  assert.ok(Math.abs(into - S.film.shotAt) < 0.05, `the film's shot ${into} s into its scene`);
+  assert.ok(cues.filter((c) => c.id === 'filmTune').every((c) => c.pos && c.pos.z === -380.6), 'and it comes from the sheet');
+  stage.end();
+});
+
+test('film sound: light is quieter than the dark, the crowd falls silent one after another, and between the end and the turn there is one breath', () => {
+  const stage = minuteStage({ film: true });
+  const cues = noteCues(stage);
+  const beds = [];
+  stage.run(0, FILM_SECONDS, (time) => {
+    const bed = stage.audio.road.stats.bed;
+    if (!beds.length || beds[beds.length - 1][1] !== bed) beds.push([time, bed]);
+  });
+  assert.deepEqual(beds.map((b) => b[1]), ['field', 'night', 'field', 'night', 'field', 'night', 'field', 'hush', 'night'], beds.map((b) => `${b[0].toFixed(1)} ${b[1]}`).join(', '));
+  assert.ok(ROAD_BEDS.hush.hum === 0 && ROAD_BEDS.hush.drone === 0 && ROAD_BEDS.hush.wind === 0, 'nothing at all');
+  // The nearest four of ten who hunted, from near to far, none on top of another.
+  const last = cues.filter((c) => c.id === 'lastGroan' && c.t < 26);
+  assert.equal(last.length, S.film.crowd.last);
+  for (let i = 1; i < last.length; i++) {
+    assert.ok(last[i].t - last[i - 1].t > 0.3, 'one after another');
+    const far = (c) => Math.hypot(c.pos.x - 6.6, c.pos.z + 178);
+    assert.ok(far(last[i]) >= far(last[i - 1]) - 1e-9, 'and each farther than the last');
+  }
+  // From the end to the turn: the breath, and nothing else of the mode begins.
+  const over = 63;
+  const quiet = cues.filter((c) => c.t > over - 0.01 && c.t < over + 1.15);
+  assert.deepEqual(quiet.map((c) => c.id), ['ownBreath']);
+  assert.ok(cues.some((c) => c.id === 'crowdTurn' && c.t > over + 1.15), 'and then they turn');
+  // Whoever is about to be touched breathes, and not twice in a moment.
+  const breaths = cues.filter((c) => c.id === 'nearBreath');
+  assert.ok(breaths.length >= 1);
+  stage.end();
+});
+
+test('film sound: a pause in the middle of a strain is silent, and the tune goes on where it stood, sunk as far as it had sunk', () => {
+  const stage = minuteStage({ film: true });
+  const road = stage.audio.road;
+  const cues = noteCues(stage);
+  stage.run(0, 7.2);                                    // 1.2 of the three seconds of the tell
+  assert.equal(road.longs(), 2, 'the loudspeaker and the crickets: the generator is coughing, which is no long voice');
+  const before = stage.part.snapshot().film;
+  stage.ctx.state.mode = 'paused';
+  stage.events.emit('game:pause', {});
+  stage.fake.currentTime += 0.3;
+  stage.audio.update(1 / 60);
+  assert.equal(road.longs(), 0, 'none of the three sounds');
+  stage.fake.currentTime += 20;
+  stage.ctx.state.mode = 'playing';
+  stage.events.emit('game:resume', {});
+  const mark = cues.length;
+  stage.idle(0.05);
+  const again = cues.slice(mark).find((c) => c.id === 'filmTune');
+  assert.ok(again && again.handle, 'and it sounds again');
+  assert.ok(Math.abs(again.params.from - before.at) < 0.1, `it stood at ${before.at} s and goes on at ${again.params.from}`);
+  assert.ok(again.params.rate < 0.92 && again.params.rate > 0.8, `at ${again.params.rate} of its speed`);
+  stage.end();
+});
+
+test('film sound: the ring at the generator and at the machine is heard, taken up again where it was let go, and a companion\'s hand likewise', () => {
+  const stage = minuteStage({ film: true });
+  const cues = noteCues(stage);
+  stage.run(0, FILM_SECONDS);
+  const work = cues.filter((c) => c.id === 'genWork');
+  assert.equal(work.length, 2);
+  assert.equal(work[0].params.from, 0);
+  assert.ok(Math.abs(work[1].params.from - 0.4) < 1e-9 && Math.abs(work[1].params.seconds - 0.6 * CONFIG.campaign.film.gen.time) < 1e-9, JSON.stringify(work[1].params));
+  assert.equal(cues.filter((c) => c.id === 'genCatch').length, 1);
+  const reel = cues.filter((c) => c.id === 'reelWork');
+  assert.equal(reel.length, 1, 'the companion\'s');
+  const door = cues.filter((c) => c.id === 'storeDoor').map((c) => [c.params.share, c.t]);
+  assert.deepEqual(door.map((d) => d[0]), ['line', 'hand', 'open']);
+  const [, hand, open] = CONFIG.campaign.film.over.door;
+  assert.ok(Math.abs(door[2][1] - door[1][1] - (open - hand - S.film.roll)) < 0.05, 'the door is heard to go up as it is seen to');
+  stage.end();
+});
+
+test('film sound: in chapter 1 nothing of it is made: no tape, no long voice, no word of it in the part\'s answer', () => {
+  const counts = {};
+  const restore = watch(FILM_CUES, counts);
+  try {
+    const stage = minuteStage({ squad: true });
+    const buffers = stage.fake.buffers;
+    stage.run(0, MINUTE_SECONDS);
+    assert.deepEqual(counts, Object.fromEntries(FILM_CUES.map((id) => [id, 0])));
+    assert.equal(stage.fake.buffers, buffers, 'no buffer was laid');
+    assert.equal(stage.audio.road.stats.peakLongs, 0);
+    assert.equal('film' in stage.part.snapshot(), false);
+    stage.end();
+  } finally {
+    restore();
+  }
 });

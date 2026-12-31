@@ -34,6 +34,8 @@
 //                               chapter was begun, the lost ones included
 //     },
 //     taught: [ids]             the coach lines that were shown, once per save
+//     carry, pick               two fields that may be missing: what the last finished run of a chapter
+//                               hands to the one after it, and the chapter the title has chosen (its id)
 //   }
 //
 // The version stays 1: a preview of the game is in players' hands, and a save it wrote must load.
@@ -118,14 +120,32 @@ function cleanSpecials(block) {
   return Object.keys(plans).length ? plans : null;
 }
 
-function cleanWeapons(w) {
-  if (!isObject(w) || !isId(w.current) || !isCount(w.grenades) || !Array.isArray(w.guns) || w.guns.length > 32) return null;
+function cleanGuns(list) {
+  if (!Array.isArray(list) || list.length > 32) return null;
   const guns = [];
-  for (const g of w.guns) {
+  for (const g of list) {
     if (!isObject(g) || !isId(g.id) || !isCount(g.mag) || !(g.reserve === null || isCount(g.reserve))) return null;
     guns.push({ id: g.id, mag: g.mag, reserve: g.reserve });
   }
-  return { current: w.current, grenades: w.grenades, guns };
+  return guns;
+}
+
+function cleanWeapons(w) {
+  if (!isObject(w) || !isId(w.current) || !isCount(w.grenades)) return null;
+  const guns = cleanGuns(w.guns);
+  return guns ? { current: w.current, grenades: w.grenades, guns } : null;
+}
+
+/**
+ * What a finished chapter hands to the one after it, or null when it is not that. It is believed
+ * whole or not at all, and a save without one is a whole save: the next chapter begins without it.
+ */
+function cleanCarry(c) {
+  if (!isObject(c) || !isId(c.from) || !isCount(c.grenades) || !isCount(c.boxes)) return null;
+  const guns = cleanGuns(c.guns);
+  if (!guns || !Array.isArray(c.left) || c.left.length > COMPANION_IDS.length) return null;
+  for (let i = 0; i < c.left.length; i++) if (!COMPANION_IDS.includes(c.left[i]) || c.left.indexOf(c.left[i]) !== i) return null;
+  return { from: c.from, guns, grenades: c.grenades, boxes: c.boxes, left: c.left.slice() };
 }
 
 function cleanDraws(d) {
@@ -196,6 +216,9 @@ export function validateSave(value) {
     }
   }
   save.checkpoint = validateCheckpoint(value.checkpoint);
+  const carry = cleanCarry(value.carry);
+  if (carry) save.carry = carry;
+  if (isId(value.pick)) save.pick = value.pick;
   if (Array.isArray(value.taught)) {
     for (const id of value.taught) if (isId(id) && !save.taught.includes(id) && save.taught.length < 64) save.taught.push(id);
   }
@@ -250,6 +273,23 @@ export function countRetry(chapter, downsAll) {
   return saveJSON(SAVE_NAME, save) ? save : null;
 }
 
+/** What the last finished run of a chapter handed on, or null: the save has none, or it is another chapter's. */
+export function readCarry(from) {
+  const save = readSave();
+  return save && save.carry && save.carry.from === from ? save.carry : null;
+}
+
+/** The chapter the title chose last, by its id, or null where the save does not say (a save from before there were two). */
+export function readPick() {
+  const save = readSave();
+  return (save && save.pick) || null;
+}
+
+/** Keeps the chapter the title has chosen. False where storage would not take it. */
+export function writePick(chapter) {
+  return isId(chapter) && !!amend((save) => { save.pick = chapter; });
+}
+
 /** Forgets the checkpoint (the chapter was finished, or begun again) and keeps the rest. */
 export function clearCheckpoint() {
   const save = readSave();
@@ -262,9 +302,14 @@ export function clearCheckpoint() {
  * A chapter was finished: its best result is kept (more lamps; with as many lamps, the shorter
  * time), and beside it `best`, the least clock of any finished run, whatever its lamps. `end`: where it
  * ended (null: in the waiting hall); a result from another end gives way to the first from this one.
+ * `carry`: what this run hands to the chapter after it ({from, guns, grenades, boxes, left}); the last
+ * finished run's is kept, whatever was better before it. Null: the save keeps what it has. `pick`: the
+ * chapter the title chooses from now on; null: the save keeps what it has.
  */
-export function finishChapter(chapter, result, end = null) {
+export function finishChapter(chapter, result, end = null, carry = null, pick = null) {
   return amend((save) => {
+    if (carry) save.carry = carry;
+    if (pick) save.pick = pick;
     const old = save.chapters[chapter];
     const was = old && old.done && (old.end || null) === end ? old : null;
     const lamps = isCount(result && result.lamps) ? Math.min(4, result.lamps) : 0;

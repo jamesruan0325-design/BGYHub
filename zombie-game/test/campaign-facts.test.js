@@ -53,7 +53,7 @@ const READERS = {
   'src/campaign/squadtalk.js': { reload: ['pressed', 'who'], down: ['who'], dead: [], coming: ['metres', 'who', 'whom'], lift: ['by', 'phase', 'whom'], give: ['by', 'whom'] },
   'src/campaign/squadblip.js': { say: ['who'] },
   'src/campaign/coach.js': { down: ['who'], dead: ['who'], lift: ['by', 'phase'] },
-  'src/campaign/sound.js': { reload: ['index'] },
+  'src/campaign/sound.js': { reload: ['index'], say: ['who'] },
   'src/campaign/road.js': { fire: ['x', 'z'] },
   'tools/campaign-sim.mjs': {
     hurt: ['amount', 'who'], fire: ['target', 'who'], down: ['who', 'x', 'z'], dead: ['who'], back: ['who'], heal: ['who'], take: ['who'], give: ['by', 'whom'],

@@ -141,6 +141,7 @@ const options = {
   format: 'iife',
   target: ['es2020'],
   minify: !dev,
+  charset: 'utf8',              // Chinese as it is written, three bytes a sign and not six: the page says it is UTF-8 (index.html)
   sourcemap: dev ? 'inline' : false,
   legalComments: 'none',
   logLevel: 'info',

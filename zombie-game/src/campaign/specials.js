@@ -4,8 +4,8 @@
 //
 // What the three have in common:
 //
-//   The switch. CONFIG.campaign.specials.on: at 0, and for whoever walks alone, there is none of
-//     them: nothing is made, drawn, drawn for at random, stored, shown or said, and the run is, step
+//   The switch. CONFIG.campaign.specials.on: at 0, for whoever walks alone, and in a chapter whose
+//     level lets none of them come (its `specials`), there is none of them: nothing is made, drawn, drawn for at random, stored, shown or said, and the run is, step
 //     for step, the run it was before there were any (owner's decision K-2).
 //   Chance. Each has a random stream of its own, begun from what the director drew for the run and
 //     the creature's name: so one run has one Gong-Beater's round, and none of the three moves a
@@ -47,6 +47,7 @@
 //                            outlives it (the lamps that come on again, the runners of an alarm)
 //     end?()                 the run is over, and its last picture stays: step() is not called any more
 //     leave?()               the run was left: give back what it put on a shared system
+//     drop?(chapter)         a chapter goes for good (src/campaign/index.js): nothing of it is kept
 //     row()                  -> what its row of the snapshot has besides what this part writes
 //     store()                -> its plan as a checkpoint is to keep it now
 //     shut?()                the squad has shut itself in (above): what outlives it ends too, a lamp that
@@ -139,7 +140,7 @@ export function streamSeed(...values) {
 export function createSpecials(ctx, host) {
   const cfg = CONFIG.campaign;
   const S = cfg.specials;
-  const D = cfg.director;
+  let D = cfg.director;          // the director's numbers of this run (src/campaign/road.js, table)
   const events = ctx.events;
   const zombies = ctx.zombies;
   const player = ctx.player;
@@ -157,7 +158,7 @@ export function createSpecials(ctx, host) {
   const tally = {};              // id -> {made, met, dead, left, behind}
   const log = [];
   const facts = { metres: 0, zone: null, clock: 0, time: 0, state: null, resting: true };
-  const cull = createCull(D.behind);
+  let cull = createCull(D.behind);
 
   /** The living one of a kind. (One that has just taken its leave is none, though this part hears of it in its next step.) */
   const alive = (id) => { const one = live.get(id); return one && one.z.mind === one.mind ? one.z : null; };
@@ -184,7 +185,9 @@ export function createSpecials(ctx, host) {
     other: (id) => (ctx.zombieBrains && ctx.zombieBrains[id]) || null,
   };
   const kinds = KINDS.map((make) => make(ctx, host, desk));
-  const playing = () => kinds.filter((k) => S[k.id].count > 0);
+  /** Which of them this run has: those the numbers give any of, and the chapter lets come (the level's `specials`). */
+  const has = (id) => S[id].count > 0 && (!chapter.level.specials || chapter.level.specials.includes(id));
+  const playing = () => kinds.filter((k) => has(k.id));
 
   /** The path field of a kind: made at its first walk, and again when a door has moved since. */
   function way(id) {
@@ -225,7 +228,9 @@ export function createSpecials(ctx, host) {
   function enter(c) {
     chapter = c;
     road = host.part('road');
-    on = S.on > 0 && host.squad.length > 1 && !!road && !!road.draws;
+    on = S.on > 0 && host.squad.length > 1 && !!road && !!road.draws && playing().length > 0;
+    D = road && road.table ? road.table : cfg.director;
+    cull = createCull(D.behind);
     forget();
     letGo();
     if (!on) { ctx.zombieBrains = undefined; return; }
@@ -261,6 +266,12 @@ export function createSpecials(ctx, host) {
     chapter = null;
   }
 
+  /** A chapter goes for good: where hidden places are looked for is over its level, and what a file keeps of it is the file's to forget. */
+  function drop(c) {
+    for (const id of Object.keys(places)) delete places[id];
+    for (const k of kinds) if (k.drop) k.drop(c);
+  }
+
   // ---- one comes, one goes ------------------------------------------------------------------------
 
   function create(k, at, asked) {
@@ -292,7 +303,7 @@ export function createSpecials(ctx, host) {
   function make(id, x, z) {
     const k = kinds.find((one) => one.id === id);
     if (!k) throw new Error(`campaign: no special infected "${id}"`);
-    if (!on || !(S[id].count > 0) || live.has(id)) return null;
+    if (!on || !has(id) || live.has(id)) return null;
     return create(k, { x, z }, true);
   }
 
@@ -392,7 +403,7 @@ export function createSpecials(ctx, host) {
   function snapshot() {
     const rows = { on };
     for (const k of kinds) {
-      if (!on || !(S[k.id].count > 0)) { rows[k.id] = null; continue; }
+      if (!on || !has(k.id)) { rows[k.id] = null; continue; }
       const z = alive(k.id);
       rows[k.id] = { ...tally[k.id], alive: !!z, x: z ? z.pos.x : null, z: z ? z.pos.z : null, ...k.row() };
     }
@@ -420,7 +431,7 @@ export function createSpecials(ctx, host) {
 
   return {
     name: 'specials',
-    enter, leave, step, end, snapshot, store, make, alive, log, call, callOff, dark,
+    enter, leave, drop, step, end, snapshot, store, make, alive, log, call, callOff, dark,
     get on() { return on; },
   };
 }

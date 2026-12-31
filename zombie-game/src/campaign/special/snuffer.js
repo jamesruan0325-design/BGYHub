@@ -169,7 +169,7 @@ export function createSnuffer(ctx, host, desk) {
         on: () => plan !== null && desk.level === level && outIn(f.zone) > 0 && !relighting(f.zone),
         work: (progress) => { worked = progress > 0 ? f.id : null; },
         done: () => { worked = null; relight(f); },
-      });
+      }, host.chapter);
     }
   }
 
@@ -338,6 +338,8 @@ export function createSnuffer(ctx, host, desk) {
       shown.clear();
       plan = null;
     },
+    /** The chapter goes for good, with its lamps and its fuse boxes (which the part `use` forgets with it). */
+    drop() { world = null; },
     store: () => ({ zone: plan.zone, lamps: plan.lamps.slice(), out: plan.out.slice(), done: plan.done }),
     row() {
       const z = desk.alive('snuffer');

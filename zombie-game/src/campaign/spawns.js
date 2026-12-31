@@ -25,8 +25,8 @@ import { CONFIG } from '../config.js';
 
 /**
  * Which Stander spots hold a Stander in this run, and of which kind: each spot with the
- * probability `share`, and one in ten of those a runner. Two draws for a spot that is taken,
- * one for a spot that is not.
+ * probability `share`, the first `sure` of a level that has such in every run, and one in ten of
+ * those a runner. Two draws for a spot that is taken, one for a spot that is not.
  *
  * @param {number} count  the level's dormant spots
  * @param {object} cfg    CONFIG.campaign.director.standers
@@ -35,7 +35,7 @@ import { CONFIG } from '../config.js';
 export function drawStanders(count, cfg, rng) {
   const drawn = [];
   for (let i = 0; i < count; i++) {
-    if (rng() < cfg.share) drawn.push(rng() < cfg.runners ? 'runner' : 'walker');
+    if (rng() < cfg.share || i < cfg.sure) drawn.push(rng() < cfg.runners ? 'runner' : 'walker');
     else drawn.push(null);
   }
   return drawn;
@@ -325,7 +325,9 @@ export function createEyeSight(level) {
  *     nearest one on the ordered side, else the nearest of all; with `any`, one drawn at random.
  *   seen(x, z, survivors) -> boolean;   nearest(x, z, survivors) -> metres of path to the nearest survivor
  *   take(orders)      takes the director's orders: 'spawn' orders join the queue, a 'drop' order
- *                     removes those of its kind that still wait
+ *                     removes those of its kind that still wait. Orders with `apart` come one
+ *                     after the other: once one has a place, no other of them looks for one for
+ *                     so many seconds
  *   update(dt, survivors, band?) -> [{type, x, z, side, why, via: 'cell' | 'entry'}]
  *                     tries to place what waits. An order makes one pick per update; after
  *                     `picks` failed picks it waits `wait` seconds and then takes an entry that
@@ -340,6 +342,7 @@ export function createSpawns(level, fields, cfg, rng, options = {}) {
   const size = level.grid.cellSize;
   const queue = [];
   const placed = [];
+  let apart = 0;                          // s until the next of those who come one after the other
   const stats = { placed: 0, byCell: 0, byEntry: 0, failedPicks: 0, dropped: 0 };
   // The grid of the first survivor is the grid of all of them: the doors as they stand now.
   const grid = () => fields.bySurvivor[0];
@@ -456,7 +459,7 @@ export function createSpawns(level, fields, cfg, rng, options = {}) {
 
   function take(orders) {
     for (const o of orders) {
-      if (o.kind === 'spawn') queue.push({ type: o.type, side: o.side, why: o.why, picks: 0, wait: 0 });
+      if (o.kind === 'spawn') queue.push({ type: o.type, side: o.side, why: o.why, picks: 0, wait: 0, apart: o.apart || 0 });
       else if (o.kind === 'drop') {
         for (let i = queue.length - 1; i >= 0; i--) if (queue[i].why === o.why) { queue.splice(i, 1); stats.dropped++; }
       }
@@ -465,8 +468,10 @@ export function createSpawns(level, fields, cfg, rng, options = {}) {
 
   function update(dt, survivors, band = P.band) {
     placed.length = 0;
+    if (apart > 0) apart -= dt;
     for (let i = 0; i < queue.length; i++) {
       const q = queue[i];
+      if (q.apart > 0 && apart > 1e-6) continue;
       let spot = null;
       let via = 'cell';
       if (q.side === 'entry') {
@@ -489,6 +494,7 @@ export function createSpawns(level, fields, cfg, rng, options = {}) {
       placed.push({ type: q.type, x: spot.x, z: spot.z, side: q.side, why: q.why, via });
       stats.placed++;
       if (via === 'entry') stats.byEntry++; else stats.byCell++;
+      if (q.apart > 0) apart = q.apart;
       queue.splice(i--, 1);
     }
     return placed;
@@ -497,6 +503,7 @@ export function createSpawns(level, fields, cfg, rng, options = {}) {
   function clear() {
     queue.length = 0;
     placed.length = 0;
+    apart = 0;
     stats.placed = stats.byCell = stats.byEntry = stats.failedPicks = stats.dropped = 0;
   }
 

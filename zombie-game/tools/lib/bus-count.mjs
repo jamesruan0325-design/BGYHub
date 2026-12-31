@@ -42,6 +42,8 @@ export function collectBus(api) {
   const part = () => campaign.part('bus');
   const clock = () => { const b = part(); return b && b.clock ? b.clock : null; };
   const zoneAt = (x, z) => { const c = campaign.chapter; const zone = c ? c.level.zoneAt(x, z) : null; return zone ? zone.id : null; };
+  /** The yard: the zone the chapter's bus stands in. */
+  const inYard = (x, z) => { const e = campaign.chapter && campaign.chapter.level.events.find((one) => one.kind === 'bus'); return !!e && zoneAt(x, z) === e.zone; };
   const r1 = (v) => +v.toFixed(1);
   const mine = () => {
     if (!cur || cur.try !== tryNo()) {
@@ -75,7 +77,7 @@ export function collectBus(api) {
   return {
     records,
     /** An infected was made at (x, z); view, edge: whether its middle, or an edge of it, stood in somebody's view. */
-    made(x, z, view, edge) { if (zoneAt(x, z) === 'yard') records.made.push([tryNo(), now(), r1(x), r1(z), view ? 1 : 0, edge ? 1 : 0]); },
+    made(x, z, view, edge) { if (inYard(x, z)) records.made.push([tryNo(), now(), r1(x), r1(z), view ? 1 : 0, edge ? 1 : 0]); },
     step() {
       const c = clock();
       if (!c) return;
@@ -97,7 +99,7 @@ export function collectBus(api) {
       }
       for (const z of ctx.zombies.list) {
         const d = Math.hypot(z.pos.x - p.pos.x, z.pos.z - p.pos.z);
-        const waits = !z.alive || z.dormant || z.state !== 'chase' || d < 3 || zoneAt(z.pos.x, z.pos.z) !== 'yard' || (z.def.spit && d <= z.def.spit.maxRange);
+        const waits = !z.alive || z.dormant || z.state !== 'chase' || d < 3 || !inYard(z.pos.x, z.pos.z) || (z.def.spit && d <= z.def.spit.maxRange);
         let m = marks.get(z);
         if (!m || m.id !== z.id) { m = { id: z.id, x: z.pos.x, z: z.pos.z, t: time, told: false }; marks.set(z, m); }
         if (waits || Math.hypot(z.pos.x - m.x, z.pos.z - m.z) >= 0.5) { m.x = z.pos.x; m.z = z.pos.z; m.t = time; m.told = false; continue; }

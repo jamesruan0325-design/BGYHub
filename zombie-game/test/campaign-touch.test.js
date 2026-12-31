@@ -695,6 +695,25 @@ test('B-13: auto-fire never fires at a sleeping infected; the fire button does; 
   }
 });
 
+test('auto-fire leaves one that watches a sheet alone, and fires at it as soon as it has turned to the squad, though it has not set out yet', () => {
+  const s = stage({ god: true });
+  s.start();
+  s.run(0.5);
+  const p = s.player;
+  const dist = 3;
+  for (const z of [...s.ctx.zombies.list]) s.ctx.zombies.remove(z);
+  const z = s.ctx.zombies.spawn('brute', p.pos.x - Math.sin(p.yaw) * dist, p.pos.z - Math.cos(p.yaw) * dist, null, { rise: false, dormant: true });
+  s.ctx.zombies.watch(z, z.pos.x - Math.sin(p.yaw) * 20, z.pos.z - Math.cos(p.yaw) * 20);
+  p.pitch = Math.atan2(z.pos.y + z.height * 0.6 - (p.pos.y + CONFIG.player.eyeHeight), dist);
+  s.run(2);
+  assert.equal(s.of('weapon:fire').length, 0, 'its back is the player\'s to shoot or to leave alone');
+  assert.ok(s.ctx.zombies.turn(z, p.pos.x, p.pos.z, 0, 0.4, false));
+  let slept = false;
+  for (let i = 0; i < 120 && s.of('weapon:fire').length === 0; i++) { slept = z.dormant; s.frame(); }
+  assert.ok(s.of('weapon:fire').length > 0, 'turned round, it is fired at without a finger on the button');
+  assert.equal(slept, true, 'and it had not been woken by then');
+});
+
 // ---- ... and where the view is eased to when the crosshair passes just over it ----------------------------------------
 
 test('the pull at a target: a crosshair just over the Gong-Beater\'s hat is eased to its head, over anybody else to the chest', () => {

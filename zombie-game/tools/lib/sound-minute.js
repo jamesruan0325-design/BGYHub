@@ -23,6 +23,13 @@
 // Lamp-Snuffer at one of the yard's lamps under each of the two tries and both lit again from the box, and
 // the warning of a tide the road had begun before the hand was on the door.
 //
+// With `film` asked for: a minute of the chapter that plays before a sheet, drawn together to where most is
+// heard at once (filmScript). It begins on the road beside the generator, while the film plays: the tell, the
+// generator that coughs, the dark with a tide in it and all the guns, oil and three pulls, light. Then the
+// ground: the machine beside the player, the reel run out, sixty that turn, the new reel, five numbers, the last
+// reel with its title and its wolves, a break in it, light again, the end of it, one breath, the crowd, the
+// storehouse's door. A fight goes on through all of it that is dark, a companion's box and a fall included.
+//
 // Plain JavaScript with no import: it runs in Node and in a page alike.
 
 export const MINUTE_SECONDS = 60;
@@ -117,6 +124,137 @@ export function finaleScript(CONFIG) {
   at(36, 'end', { done: true, view: 'bus', aboard: ['zhou', 'you', 'hui'], left: ['shitou'] });
   at(36, 'door', { to: 0 });
   at(36 + B.leave.time, 'campaign:end', { failed: false });
+
+  list.sort((a, b) => a[0] - b[0]);
+  return list;
+}
+
+export const FILM_SECONDS = 74;
+
+/** The level of the film's minute: the things of the chapter where its own level has them, and one row of maize. */
+export const FILM_LEVEL = {
+  zones: [{ id: 'way', mood: 'road' }, { id: 'ground', mood: 'last' }, { id: 'store', mood: 'safe' }],
+  doors: { storeDoor: { id: 'storeDoor', kind: 'shutter', r: [-19, -384.85, -15, -384.55], steps: 1, chain: { x: -14.4, z: -385.2 } } },
+  lamps: [],
+  solids: [{ look: 'crop', r: [1, -240, 6, -140] }],
+  events: [{ id: 'gen', kind: 'gen', x: 9.6, z: -181 }, { id: 'show', kind: 'show', x: -4.5, z: -366.2 }],
+  film: { sheet: { x: -4.3, z: -380.6 }, door: 'storeDoor' },
+};
+
+/**
+ * The film's minute in the form of minuteScript. Three more words: 'at' ({x, z, zone}), where the player stands;
+ * 'film' (what src/campaign/film-core.js would answer from then on: `since` is counted by the stage); 'backs' ({n,
+ * hunting}): how many stand round the player and watch, and how many hunt.
+ */
+export function filmScript(CONFIG) {
+  const list = [];
+  const at = (t, what, payload) => list.push([t, what, payload || {}]);
+  const C = CONFIG.campaign.film;
+  const say = (t, phase, more) => at(t, 'campaign:film', { phase, ...more });
+  const now = (t, more) => at(t, 'film', more);
+  const shots = (from, to, weaponId) => {
+    for (let t = from; t < to - 1e-9; t += 60 / CONFIG.weapons[weaponId].rpm) at(t, 'weapon:fire', { weaponId, muzzle: null, dir: null, hitZombie: true });
+  };
+  // Round the player, wherever that is: the stage puts these where the player stands.
+  const fight = (from, to) => {
+    for (let t = from; t < to; t += 0.31) at(t, 'zombie:hit', { zombie: null, type: 'walker', headshot: (Math.round(t * 100) % 3) === 0, point: { x: 3, y: 1.5, z: -6 }, source: 'bullet' });
+    for (let t = from + 0.4; t < to; t += 1.3) at(t, 'zombie:killed', { type: 'walker', position: { x: -2, y: 1, z: -8 }, headshot: false, source: 'bullet' });
+    for (let t = from + 0.2; t < to; t += 0.7) at(t, 'zombie:groan', { type: (Math.round(t * 10) % 2) ? 'walker' : 'runner', position: { x: 6, y: 1, z: -14 } });
+    for (let t = from + 0.1; t < to; t += 0.9) at(t, 'zombie:attack', { type: 'walker', position: { x: 1, y: 1, z: -2 } });
+  };
+  const ring = (t, id, state, progress = 0) => at(t, 'campaign:ring', { id, kind: 'event', by: 'use', state, progress });
+  for (let t = 0.5; t < 72; t += 0.45) at(t, 'player:step', { sprinting: false });
+
+  // the road, beside the generator, while it plays
+  at(0, 'at', { x: 6.6, z: -178, zone: 'way' });
+  at(0, 'backs', { n: 6, hunting: 0 });
+  now(0, { state: 'road', film: 'play', kind: null, plays: true, gen: 'runs' });
+  shots(3, 4.2, 'pistol');
+  say(6, 'gen');
+  say(6, 'tell', { kind: 'gen', seconds: C.tell.road });
+  now(6, { film: 'tell', gen: 'dies' });
+  at(6, 'campaign:tide', { index: 1, side: 'ahead', seconds: C.tell.road, total: 4 });
+  const dark = 6 + C.tell.road;
+  say(dark, 'dark', { kind: 'gen' });
+  now(dark, { film: 'dark', kind: 'gen', plays: false, gen: 'dead' });
+  at(dark, 'backs', { n: 6, hunting: 10 });
+  fight(dark, 22);
+  shots(dark + 0.4, 12.4, 'rifle');
+  say(12.6, 'can', { by: 'you' });
+  at(13, 'campaign:heal', { phase: 'start', seconds: 3, down: false });
+  shots(13, 15.4, 'smg');
+  at(16, 'player:heal', { amount: 60, health: 85 });
+  at(16, 'campaign:heal', { phase: 'done', healed: 60, health: 85, stood: false, boxes: 0 });
+  // (Let go once, and taken up again where it was: the ring keeps what has been done.)
+  ring(16.6, 'gen', 'begin');
+  ring(17.8, 'gen', 'break', 0.4);
+  ring(18.4, 'gen', 'begin', 0.4);
+  say(20.2, 'power', { by: 'you' });
+  ring(20.2, 'gen', 'done', 1);
+  say(20.2, 'light', { kind: 'gen' });
+  now(20.2, { film: 'play', kind: null, plays: true, gen: 'runs' });
+  at(24.5, 'backs', { n: 6, hunting: 0 });
+
+  // the ground: the last minute of the reel
+  at(26, 'at', { x: -3.5, z: -364, zone: 'ground' });
+  at(26, 'backs', { n: 30, hunting: 0 });
+  now(26, { state: 'tail', gen: 'runs' });
+  say(27.5, 'tell', { kind: 'tail', seconds: C.tell.ground });
+  now(27.5, { film: 'tell' });
+  say(30, 'dark', { kind: 'ran' });
+  now(30, { state: 'change', film: 'dark', kind: 'ran', plays: false });
+  at(30.3, 'backs', { n: 24, hunting: 10 });
+  fight(30.2, 39.5);
+  shots(30.6, 33, 'rifle');
+  say(32.4, 'tin', { by: 'mate' });
+  say(33.2, 'hand', { what: 'reel', by: 'mate' });
+  shots(33.4, 36, 'smg');
+  say(36.2, 'reel', { by: 'mate' });
+  now(36.2, { state: 'leader', film: 'dark', kind: 'own', number: 5 });
+  for (let n = 5; n >= 1; n--) { say(36.2 + 5 - n, 'leader', { n }); now(36.2 + 5 - n, { number: n }); }
+  shots(36.6, 40.6, 'rifle');
+  say(41.2, 'light', { kind: 'own' });
+  now(41.2, { state: 'last', film: 'play', kind: null, plays: true, number: null });
+  at(44, 'backs', { n: 30, hunting: 2 });
+  // (The wolves' scene drawn forward: the stage is told that so much of the reel has been seen.)
+  at(44.4, 'seen', { seconds: 12.6 });
+  fight(44, 54);
+  shots(45, 48, 'pistol');
+  say(52.6, 'tell', { kind: 'break', seconds: C.tell.ground });
+  now(52.6, { film: 'tell' });
+  say(52.6 + C.tell.ground, 'dark', { kind: 'break' });
+  now(52.6 + C.tell.ground, { film: 'dark', kind: 'break', plays: false, broken: true });
+  at(55.2, 'backs', { n: 24, hunting: 12 });
+  shots(55.3, 58, 'rifle');
+  fight(55.1, 60);
+  at(56, 'health', 1);
+  at(56, 'bar', { bar: 40, barMax: 40 });
+  at(56, 'player:hurt', { amount: 30, health: 1, kind: 'melee' });
+  at(56, 'campaign:down', { count: 1, bar: 40 });
+  at(59, 'health', 25);
+  at(59, 'campaign:stand', { health: 25, by: 'hui', boxes: 0 });
+  say(60, 'splice', { who: 'zhou' });
+  say(60, 'light', { kind: 'break' });
+  now(60, { film: 'play', kind: null, plays: true });
+
+  // the end of the reel, and the door
+  at(62, 'at', { x: -15, z: -381, zone: 'ground' });
+  say(63, 'over');
+  now(63, { state: 'white', film: 'white', plays: false });
+  const turn = 63 + 1.2;
+  say(turn, 'turn');
+  now(turn, { state: 'over', film: 'dark' });
+  at(turn, 'backs', { n: 30, hunting: 0 });
+  at(turn + 1.4, 'backs', { n: 16, hunting: 18 });
+  const [line, hand, open] = C.over.door;
+  say(turn + line, 'door', { share: 'line' });
+  at(turn + line + 0.4, 'campaign:squad:say', { who: 'inside', text: 'campaign.squad.line.c2.doorUp' });
+  fight(turn + 1.4, turn + open);
+  shots(turn + 1.6, turn + 4.6, 'smg');
+  shots(turn + 4.8, turn + open, 'rifle');
+  say(turn + hand, 'door', { share: 'hand' });
+  say(turn + open, 'door', { share: 'open' });
+  at(turn + open, 'campaign:door', { id: 'storeDoor', kind: 'shutter', step: 1, open: true });
 
   list.sort((a, b) => a[0] - b[0]);
   return list;
@@ -259,7 +397,8 @@ export function minuteScript(CONFIG) {
  *   squad true: the three companions fire through the whole minute (their rounds' streaks and
  *   their reloads are sent as the game sends them); `squad` of the stage then counts
  *   {rounds, reloads} sent.
- *   finale true: the script of the yard, finaleScript(), in the minute's place
+ *   finale true: the script of the yard, finaleScript(), in the minute's place. film true: the one of
+ *   the chapter that plays before a sheet, filmScript(); `film` of the stage is what its part answers
  * @returns {{ctx, events, audio, part, script, squad, begin(), frame(time, dt): number, end()}}
  *   begin: the run is entered. frame: send what the script holds up to `time`, step the part and
  *   the sound system; returns how many entries were sent. end: the run is left
@@ -278,15 +417,20 @@ export function createMinuteStage(modules, options = {}) {
   ctx.audio = createAudio(ctx);
   // The bus as the sound part reads it: where it stands and how far its door is folded back.
   const bus = options.finale ? { state: { door: 0, x: -3.5, z: -4, ry: 0 } } : null;
-  const chapter = { level: options.finale ? FINALE_LEVEL : MINUTE_LEVEL, world: { bus }, fields: { route: { sampleDir(x, z, out) { out.x = 0; out.z = -1; return true; } } } };
+  const chapter = { level: options.finale ? FINALE_LEVEL : options.film ? FILM_LEVEL : MINUTE_LEVEL, world: { bus }, fields: { route: { sampleDir(x, z, out) { out.x = 0; out.z = -1; return true; } } } };
+  // The film's part as the sound part reads it, and those who stand about.
+  const film = options.film ? { snap: { state: 'road', film: 'play', kind: null, plays: true, since: 0, number: null, broken: false, gen: 'runs' } } : null;
+  const filmPart = film ? { on: true, core: { snapshot: () => film.snap, get plays() { return film.snap.plays; } } } : null;
+  if (film) ctx.zombies = { list: [] };
   const host = {
-    run: { time: 0 }, chapter, playing: true,
-    part: (name) => (name === 'road' ? { director } : name === 'survivor' ? survivor : null),
+    run: { time: 0, zone: null }, chapter, playing: true,
+    part: (name) => (name === 'road' ? { director } : name === 'survivor' ? survivor : name === 'film' ? filmPart : null),
   };
   const part = options.campaign === false ? null : createSound(ctx, host);
-  const script = options.finale ? finaleScript(CONFIG) : minuteScript(CONFIG);
+  const script = options.finale ? finaleScript(CONFIG) : options.film ? filmScript(CONFIG) : minuteScript(CONFIG);
   let next = 0;
   let doorTo = 0;
+  let ahead = 0;
   let over = false;
   // The companions' guns, when asked for: when each fires next, and what its magazine holds.
   const squad = { rounds: 0, reloads: 0 };
@@ -296,16 +440,37 @@ export function createMinuteStage(modules, options = {}) {
     for (let i = 0; i < guns.length; i++) {
       const g = guns[i];
       if (time < g.next - 1e-9) continue;
-      events.emit('weapon:trace', { from: g.at, to: { x: 0, y: 1, z: -20 }, kind: 'zombie', normal: null, headshot: false, weaponId: g.gun, source: 'squad', who: g.id, index: i });
+      const from = film ? { x: g.at.x + player.pos.x, y: g.at.y, z: g.at.z + player.pos.z } : g.at;
+      events.emit('weapon:trace', { from, to: { x: 0, y: 1, z: -20 }, kind: 'zombie', normal: null, headshot: false, weaponId: g.gun, source: 'squad', who: g.id, index: i });
       squad.rounds += 1;
       g.left -= 1;
       g.next = time + g.def.interval;
       if (g.left > 0) continue;
-      events.emit('campaign:squad:reload', { who: g.id, index: i, gun: g.gun, seconds: g.def.reload, pressed: true, ...g.at });
+      events.emit('campaign:squad:reload', { who: g.id, index: i, gun: g.gun, seconds: g.def.reload, pressed: true, ...from });
       squad.reloads += 1;
       g.left = g.def.mag;
       g.next = time + g.def.reload;
     }
+  }
+
+  /** `n` who watch in rings round the player, the first of them near enough to touch, and `hunting` who come. */
+  function stand({ n, hunting }) {
+    const list = ctx.zombies.list;
+    list.length = 0;
+    for (let i = 0; i < n + hunting; i++) {
+      const a = i * 2.4;
+      const d = i < n ? 1.6 + 0.9 * i : 3 + 1.6 * (i - n);
+      list.push({ alive: true, dormant: i < n, mind: null, type: i % 5 === 4 ? 'runner' : 'walker', pos: { x: player.pos.x + d * Math.sin(a), z: player.pos.z - d * Math.cos(a) } });
+    }
+  }
+
+  /** An event's place as the scripts write it is round a player at the origin. */
+  function placed(payload) {
+    for (const key of ['position', 'point']) {
+      const p = payload[key];
+      if (p) return { ...payload, [key]: { x: p.x + player.pos.x, y: p.y, z: p.z + player.pos.z } };
+    }
+    return payload;
   }
 
   function begin() {
@@ -323,9 +488,17 @@ export function createMinuteStage(modules, options = {}) {
       else if (what === 'bar') Object.assign(survivor, payload);
       else if (what === 'health') player.health = payload;
       else if (what === 'door') doorTo = payload.to;
+      else if (what === 'at') {
+        player.pos.x = ctx.camera.position.x = payload.x;
+        player.pos.z = ctx.camera.position.z = payload.z;
+        host.run.zone = payload.zone;
+      } else if (what === 'film') Object.assign(film.snap, payload, payload.film ? { since: 0 } : null);
+      else if (what === 'seen') ahead = payload.seconds;
+      else if (what === 'backs') stand(payload);
       else if (what === 'end') { over = true; if (part) part.end(payload); }
-      else if (part || !what.startsWith('campaign:')) events.emit(what, payload);
+      else if (part || !what.startsWith('campaign:')) events.emit(what, film ? placed(payload) : payload);
     }
+    if (film) film.snap.since += dt;
     if (guns.length && !over) fireSquad(time);
     host.run.time = time;
     if (bus) {
@@ -333,6 +506,8 @@ export function createMinuteStage(modules, options = {}) {
       bus.state.door = doorTo > bus.state.door ? Math.min(doorTo, bus.state.door + by) : Math.max(doorTo, bus.state.door - by);
       if (over) bus.state.x += dt * 3;
     }
+    // What has been seen of the reel is what the part has counted: it is stepped over what the script leaves out.
+    if (part && ahead > 0) { part.step(ahead); ahead = 0; }
     if (part && over) part.during();
     else if (part) part.step(dt);
     ctx.audio.update(dt);
@@ -343,5 +518,5 @@ export function createMinuteStage(modules, options = {}) {
     if (part) part.leave();
   }
 
-  return { ctx, events, audio: ctx.audio, part, script, squad, director, survivor, host, chapter, bus, begin, frame, end };
+  return { ctx, events, audio: ctx.audio, part, script, squad, director, survivor, host, chapter, bus, film, begin, frame, end };
 }
