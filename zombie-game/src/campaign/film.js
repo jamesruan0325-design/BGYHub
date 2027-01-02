@@ -232,12 +232,12 @@ export function createFilm(ctx, host) {
   function programmeOf(chapter, draws) {
     const told = programmeNamed(CONFIG.campaign.programme);
     if (told) return told;
-    const last = readProgramme() || billed;
+    const last = billed || readProgramme();
     const place = host.part('checkpoint');
     // (A try after a lost one is a run taken up again also where its beginning is not stored: a place of the other chapter is kept then.)
-    billed = place && (place.resume || place.retries > 0) ? last || FIRST : drawProgramme(last, mulberry32(streamSeed(chapter.id, 'programme', draws)));
-    if (billed !== last) writeProgramme(billed);
-    return billed;
+    const shows = place && (place.resume || place.retries > 0) ? last || FIRST : drawProgramme(last, mulberry32(streamSeed(chapter.id, 'programme', draws)));
+    if (shows !== last) billed = writeProgramme(shows) ? null : shows;
+    return shows;
   }
 
   /** The other parts have entered: the player stands where this try begins, and the run has its draws. */
@@ -315,7 +315,7 @@ export function createFilm(ctx, host) {
 
   function markOf(z) {
     let m = marks.get(z);
-    if (!m) { m = { touch: 0, looked: false, turned: false, ready: 0, glance: 0, caught: false, spared: 0 }; marks.set(z, m); }
+    if (!m) { m = { touch: 0, looked: false, turned: false, ready: 0, glance: 0, caught: false, spared: 0, x: 0, z: 0 }; marks.set(z, m); }
     return m;
   }
   function unmark(z) { marks.delete(z); toHold.delete(z); audience.delete(z); if (walk) walk.forget(z); }
@@ -414,8 +414,9 @@ export function createFilm(ctx, host) {
     m.looked = share > 0;
     m.spared = Math.max(0, m.spared - dt);
     // Whoever was after the player is held at arm's length from them: that is the light's doing. Their touch is the
-    // player's only when they have been out of it once.
-    if (d > rule.touch.near + ARM) m.caught = false;
+    // player's only when they have been out of it once, and by a step of the player's own: it is put a little to the
+    // side as the light finds it, and its neighbours push it, and one who stands still has touched nobody.
+    if (d > rule.touch.near + ARM && Math.hypot(player.pos.x - m.x, player.pos.z - m.z) > ARM) m.caught = false;
     m.touch = able && !m.caught ? touchFor(rule.touch, m.touch, d, dt) : 0;
     if (m.touch < rule.touch.hold - 1e-9) return;
     disturb(z, 'touch');
@@ -461,6 +462,8 @@ export function createFilm(ctx, host) {
     const m = markOf(z);
     m.caught = true;
     m.spared = rule.held.spares;
+    m.x = player.pos.x;
+    m.z = player.pos.z;
     if (walk) walk.again(z, time);
     if (!aside) return;
     const gap = openingAt(here.rows, z.pos.x, z.pos.z);

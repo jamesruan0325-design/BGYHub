@@ -395,6 +395,14 @@ test('those who walk: where the dead of a dark bar the way farther on, or leave 
     const { settled, paces, near } = alone(RULE, { dead: points(dead), at, again: true, seconds: 40 });
     assert.ok(settled === null && paces.length > 20 * 60 && near > 0.76, `${at}: ${settled} ${paces.length} ${near}`);
   }
+  // Where it goes to and fro before the dead it does not do so for ever because somebody stands farther on, and is not in its way.
+  for (const { at, dead, people } of [
+    { at: [-12.3, -254.5], dead: [[-10.86, -254.15], [-10.62, -255.98], [-9.44, -255.58]], people: [[-10.3, -257.9]] },
+    { at: [-10.92, -277.17], dead: [[-12.78, -281.06], [-12.73, -279.41], [-13.64, -281.77], [-11.04, -281.16], [-10.02, -279.33], [-12.49, -280.3]], people: [[-14, -284.7]] },
+  ]) {
+    const { settled } = alone(RULE, { dead: points(dead), people: points(people), at, again: true, seconds: 90 });
+    assert.ok(settled !== null && settled < 60, `${at}, somebody beyond: ${settled}`);
+  }
   // A survivor before it, and one of the dead beside them: that one it waits for, however long.
   const both = alone(RULE, { people: points([[2.6, -222], [4.4, -222], [6.2, -222]]), dead: points([[7.6, -222.4]]), seconds: 60 });
   assert.equal(both.settled, null);

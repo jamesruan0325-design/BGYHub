@@ -365,6 +365,31 @@ test('forms: no run has the pair of the one before the last one, whether the sav
   }
 });
 
+test('forms: who played the chapter before a save kept its form has walked the first: neither of the two runs after that has it again', async () => {
+  const drawn = Math.random;
+  const old = { v: 1, chapters: { c2: { done: true, lamps: 4, time: 300, best: 300 } }, checkpoint: null, taught: [] };
+  try {
+    for (const refuses of [false, true]) {
+      await stored({}, (data) => {
+        const set = globalThis.window.localStorage.setItem;
+        const p = page();
+        for (let seed = 1; seed <= 30; seed++) {
+          data[KEY] = JSON.stringify(old);
+          const fresh = seed % 10 === 1 || refuses ? page() : p;             // (a page remembers only what storage did not take)
+          if (refuses) globalThis.window.localStorage.setItem = () => { throw new Error('full'); };
+          try {
+            Math.random = mulberry32(seed);
+            const all = [];
+            for (let run = 0; run < 2; run++) { fresh.start({ chapter: 'c2' }); all.push(formIn(fresh)); }
+            assert.ok(!all.includes('a-a') && unlike(all[0], 'a-a') && unlike(...all), `${refuses} ${seed}: ${all}`);
+            if (!refuses) assert.deepEqual([kept(data).form, kept(data).formBefore], [all[1], all[0]]);
+          } finally { globalThis.window.localStorage.setItem = set; }
+        }
+      });
+    }
+  } finally { Math.random = drawn; }
+});
+
 test('forms: a stored place has the ground it was stored in: a retry at once, after a lost try, and in another visit', async () => {
   await stored({}, (data) => {
     CONFIG.campaign.form = 23;

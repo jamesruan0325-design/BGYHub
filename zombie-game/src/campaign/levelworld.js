@@ -248,6 +248,7 @@ function buildWorld(ctx, level, options) {
   const pins = [];           // lights that go before any lamp: {id, x, y, z, lit, level, flicker, color, reach, power, within}
   const env = {
     level,
+    land,                    // the open country's ground {mat, tint, tile, ...}, or null in a town
     rand,
     pick: (list) => list[Math.floor(rand() * list.length)],
     kitOf: (sector) => kits[sector],

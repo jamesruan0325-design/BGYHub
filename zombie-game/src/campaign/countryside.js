@@ -464,17 +464,43 @@ export const FIELD_DRESS = {
     }
   },
 
-  /** Water that stands in a way: {at: [[x, z, r], ...]}: the same water as the ponds', so that it shows the lamp and the moon. */
+  /**
+   * Water that stands in a way: {at: [[x, z, r], ...]}: the same water as the ponds', so that it shows the lamp and the moon. Round it the
+   * earth is wet: as dark as mud at its edge, and the ground's own a step farther out, or the water would be a hole with a hard rim.
+   */
   puddles(env, d) {
+    const n = 26;
+    const land = env.land;
+    const dry = new THREE.Color(land.tint);
     for (const [x, z, r] of d.at) {
-      const g = new THREE.CircleGeometry(r, 11);
-      g.rotateX(-Math.PI / 2);
+      const edge = Array.from({ length: n + 1 }, (_, i) => {
+        const a = (i % n) * (Math.PI * 2 / n);
+        const f = r * (0.72 + 0.17 * Math.sin(a * 2 + x) * Math.cos(a + z) + 0.07 * Math.sin(a * 5 + z) + 0.04 * Math.sin(a * 9 + x));
+        return [Math.cos(a) * f * 1.35, Math.sin(a) * f * 0.8];
+      });
+      const g = new THREE.CircleGeometry(1, n);
       const p = g.attributes.position;
-      for (let i = 1; i < p.count; i++) { const a = (i - 1) / 11; const f = 0.72 + 0.28 * Math.sin(a * 12.6 + x) * Math.cos(a * 6.3 + z); p.setXYZ(i, p.getX(i) * f * 1.35, 0, p.getZ(i) * f * 0.8); }
-      p.setXYZ(p.count - 1, p.getX(1), 0, p.getZ(1));
-      g.translate(x, 0.016, z);
+      p.setXYZ(0, x, 0.02, z);
+      edge.forEach(([ex, ez], i) => p.setXYZ(i + 1, x + ex, 0.02, z - ez));
+      const { normal } = g.attributes;
+      for (let i = 0; i < normal.count; i++) normal.setXYZ(i, 0, 1, 0);
       g.setAttribute('color', new THREE.BufferAttribute(new Float32Array(p.count * 3).fill(1), 3));
       file(env.kitAt(z), 'water', g);
+      // The mud: two rings, from a little under the water's edge outward. [m out, its light]
+      const mud = new THREE.PlaneGeometry(1, 1, n, 2);
+      const [at, uv, up] = [mud.attributes.position, mud.attributes.uv, mud.attributes.normal];
+      const tone = new Float32Array(at.count * 3);
+      [[-0.06 * r, 0.3], [0.16 * r, 0.52], [0.62 * r, 1]].forEach(([out, light], row) => edge.forEach(([ex, ez], i) => {
+        const far = 1 + out / Math.hypot(ex, ez);
+        const k = row * (n + 1) + i;
+        const [px, pz] = [x + ex * far, z - ez * far];
+        at.setXYZ(k, px, 0.011, pz);
+        uv.setXY(k, px / land.tile, pz / land.tile);
+        up.setXYZ(k, 0, 1, 0);
+        tone.set([dry.r * light, dry.g * light, dry.b * light], k * 3);
+      }));
+      mud.setAttribute('color', new THREE.BufferAttribute(tone, 3));
+      file(env.kitAt(z), land.mat, mud);
     }
   },
 

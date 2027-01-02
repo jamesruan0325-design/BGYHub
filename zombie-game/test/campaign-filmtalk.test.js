@@ -258,6 +258,12 @@ test('film lines: of those behind the plastic it is said that they cannot get ou
   d.film.hear({ phase: 'dark', kind: 'road' });
   d.run(20);
   assert.deepEqual(d.lines().slice(0, 2), ['c2.firstDark', 'c2.sheds']);
+  // A round that flew there out of the maize: nobody speaks of what has not been seen, and the greenhouses are explained when one gets there.
+  const far = aside({ at: [0, -40], zone: 'maize1', film: { shades: 9 } });
+  far.run(12);
+  far.film.hear({ phase: 'shed' });
+  far.run(20);
+  assert.deepEqual(far.lines().filter((name) => name.startsWith('c2.sheds')), []);
   for (const [why, zone, film] of [['none stand there', 'sheds', {}], ['another zone', 'maize1', { shades: 9 }]]) {
     const c = aside({ at: [0, -60], zone, film });
     c.run(20);

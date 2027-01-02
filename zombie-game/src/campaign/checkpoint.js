@@ -279,9 +279,10 @@ export function createCheckpoint(ctx, host) {
     }
     if (!resume) kit = kitFor(c.id, readCarry(host.before(c.id)));
     if (!resume && c.form) {
-      const last = begunIn;
-      begunIn = writeForm(c.form) ? null : c.form;
-      if (last !== begunIn) begunBefore = begunIn ? last : null;
+      const last = lastForm(c.id, formsOf(host.source(c.id)));
+      begunIn = writeForm(c.form, last) ? null : c.form;
+      if (!begunIn) begunBefore = null;
+      else if (last !== begunIn) begunBefore = last;
     }
     // What lies ahead: every checkpoint farther along the way than the one the run begins at.
     waiting = level.checkpoints.filter((cp) => cp !== reached && cp.metres !== null && (reached === null || cp.metres > reached.metres));
@@ -466,6 +467,17 @@ export function createCheckpoint(ctx, host) {
     };
   }
 
+  /**
+   * The form in which the chapter was begun last, or null where it never was: as this page remembers it, as the save
+   * keeps it, and where the chapter was played before a save kept it, the first of them, for then there was no other.
+   */
+  function lastForm(id, all) {
+    const known = [begunIn, readForm()].find((form) => all.includes(form));
+    if (known) return known;
+    const save = readSave();
+    return save && (save.chapters[id] || (save.checkpoint && save.checkpoint.chapter === id)) ? all[0] : null;
+  }
+
   function formFor(id, payload, now = null) {
     const source = host.source(id);
     const all = source ? formsOf(source) : [];
@@ -477,11 +489,9 @@ export function createCheckpoint(ctx, host) {
       if (place && place.chapter === id) return all.includes(place.form) ? place.form : all[0];
       if (now) return now;
     }
-    const save = readSave();
-    const known = [begunIn, readForm()].find((form) => all.includes(form));
-    const played = !!save && (!!save.chapters[id] || (!!save.checkpoint && save.checkpoint.chapter === id));
-    if (!known && !played) return all[0];
-    const last = (known || all[0]).split('-');
+    const begun = lastForm(id, all);
+    if (!begun) return all[0];
+    const last = begun.split('-');
     const fields = source.forms.map((of, k) => of.filter((form) => form.id !== last[k]).map((form) => form.id));
     const drawn = fields.map((others) => others[Math.floor(Math.random() * others.length)]);
     // Two runs ago it was this very pair: then its last field is the other one.

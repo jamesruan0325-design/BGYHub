@@ -219,6 +219,28 @@ test('where storage keeps nothing the page does', () => {
   });
 });
 
+test('where storage is full and keeps an older film, a try after a lost one shows the film of the lost one', () => {
+  const storage = storageStandIn();
+  page({ storage }, () => {});
+  const full = { ...storage, setItem() { throw new Error('full'); } };
+  page({ storage: full }, (s) => {
+    const seen = [];
+    for (let run = 0; run < 4; run++) {
+      const shown = s.shows();
+      seen.push(shown.join());
+      assert.ok(run > 0 || road(shown).every((name) => !road(FIRST).includes(name)));
+      s.campaign.fail();
+      s.step();
+      s.start({ chapter: 'c2', resume: true, retry: true });
+      assert.deepEqual(s.shows(), shown, `run ${run}`);
+      s.start({ chapter: 'c2' });
+      assert.ok(road(s.shows()).join() !== road(shown).join());
+    }
+    assert.deepEqual(readProgramme(), FIRST);
+    assert.ok(new Set(seen).size > 1);
+  });
+});
+
 test('the switch of the tools: the run shows what it names, and the save is not asked and not written', () => {
   page({ programme: 43 }, (s) => {
     assert.deepEqual(s.shows(), programmeNamed(43));

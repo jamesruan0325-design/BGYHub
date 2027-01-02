@@ -349,10 +349,10 @@ export function createWalk(rule, walk, rand) {
       if (yaw === null && !w.round && free(x, z, -Math.sin(to), -Math.cos(to), SHORT, ground, near)) yaw = to;
     }
     // For a survivor before it, it waits as long as they stand there. The dead stay where they are: then it stays too,
-    // whether they bar its next step or the way farther on, and also where it goes to and fro between them.
+    // whether they bar its next step or the way farther on, and also where it goes to and fro between them, whoever stands beyond.
     const living = before(x, z, to);
     if (w.at > w.most + 0.3) { w.most = w.at; w.tries = w.vain = 0; }
-    w.vain = living ? 0 : w.vain + dt;
+    if (!living || yaw !== null) w.vain += dt;
     if (w.vain > VAIN) return settle(w);
     if (yaw === null) {
       w.held = living && free(x, z, -Math.sin(to), -Math.cos(to), SHORT, 0, others) ? 0 : w.held + dt;

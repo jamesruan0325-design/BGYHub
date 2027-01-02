@@ -329,11 +329,15 @@ export function readFormBefore() {
   return (save && save.formBefore) || null;
 }
 
-/** Keeps the form of the ground in which a run is begun, and the last one's as the one before it. False where storage would not take it. */
-export function writeForm(form) {
+/**
+ * Keeps the form of the ground in which a run is begun, and the last one's as the one before it: `last`, where whoever
+ * calls knows better than the save which that was. False where storage would not take it.
+ */
+export function writeForm(form, last = null) {
   return isId(form) && !!amend((save) => {
     // (The same again is the same run: a try after a lost one whose beginning is not stored.)
-    if (save.form && save.form !== form) save.formBefore = save.form;
+    const was = isId(last) ? last : save.form;
+    if (was && was !== form) save.formBefore = was;
     save.form = form;
   });
 }

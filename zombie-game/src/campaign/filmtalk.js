@@ -302,7 +302,8 @@ export function createFilmTalk(ctx, host, talk, picture = pictureOf) {
         talk.raise('c2.power', null, null, () => { const s = now(); return !!s && s.can === 'lies' && s.gen !== 'runs'; });
         break;
       case 'power': talk.raise(e.by === 'itself' ? 'c2.powerItself' : 'c2.powerBack'); break;
-      case 'shed': tale('c2.sheds.shot', () => true); break;
+      // (A round that has flown there out of the maize is not spoken of: nobody has seen the greenhouses yet, and they are still to be explained.)
+      case 'shed': tale('c2.sheds.shot', shades); break;
       case 'line': there = 0; talk.raise('c2.line', null, null, () => { const s = now(); return !!s && s.state === 'tail' && s.tin === 'lies'; }); break;
       case 'hand':
         if (e.what !== 'reel') break;

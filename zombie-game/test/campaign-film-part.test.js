@@ -104,8 +104,12 @@ function ground(options, scene) {
 test('film part: the metres of the second chapter', () => {
   show({}, (s) => {
     const { film } = s.campaign.chapter.level;
-    assert.deepEqual(film.metres, { darks: [45, 125, 190, 314, 388], until: 418, seats: 437, breaks: [500, 524, 542], keeper: 522 });
+    assert.deepEqual(film.metres, { darks: [45, 106, 190, 314, 388], until: 418, seats: 437, breaks: [500, 524, 542], keeper: 522 });
     assert.deepEqual(s.film().rule.road.darks.map((d) => d.at), film.metres.darks, 'and the clock reads them');
+    // The second finds whoever walks there between the greenhouses, whose shadows turn: from its sign on, sooner or later.
+    const sheds = s.campaign.chapter.level.zones.find((z) => z.id === 'sheds');
+    const along = [sheds.maxZ, sheds.minZ].map((z) => Math.min(...Array.from({ length: 60 }, (_, k) => s.campaign.chapter.fields.metresAt(sheds.minX + k + 0.5, z)).filter(Number.isFinite)));
+    assert.ok(film.metres.darks[1] - FILM.road.jitter > along[0] && film.metres.darks[1] + FILM.road.jitter + 4 * FILM.tell.road < along[1], `${along}`);
     assert.deepEqual([s.film().rule.road.until, s.film().rule.seats.from, s.film().rule.last.breaks, s.film().rule.last.keeper], [418, 437, [500, 524, 542], 522]);
     const at = (x, z) => s.campaign.chapter.fields.metresAt(x, z);
     // The last dark of the road begins, wherever it is drawn, on the dyke's fifth leg and before the village.
@@ -517,6 +521,26 @@ test('film part: whom the light holds at arm\'s length from the player has not b
     assert.equal(near.dormant, true);
     const t = s.until(() => { s.put(...back); return !near.dormant; }, 3);
     assert.ok(close(t, FILM.touch.hold, 0.04), `${t} s`);
+    assert.deepEqual(s.phases('disturbed').map((e) => [e.n, e.why]), [[1, 'touch']]);
+  });
+});
+
+test('film part: one that the light holds beyond the touch and that is then pushed up to a player who stands still is not touched by them, until they stir', () => {
+  inDark((s) => {
+    const one = s.hunter(0, -3);
+    const d = () => Math.hypot(one.pos.x - s.player.pos.x, one.pos.z - s.player.pos.z);
+    s.light(s.stay());
+    s.until(() => one.dormant, 3);
+    const here = [s.player.pos.x, s.player.pos.z];
+    const at = (far) => () => { s.put(...here); one.pos.x = here[0]; one.pos.z = here[1] - far; };
+    s.run(0.5, at(FILM.touch.near + 0.4));
+    s.run(4, at(FILM.touch.near - 0.1));
+    assert.ok(d() < FILM.touch.near);
+    assert.deepEqual([one.dormant, s.snap().disturbed], [true, 0], 'who does not stir has done nothing');
+    // Half a metre to the side and back: it has been out of reach, and the player has moved.
+    s.run(0.2, () => { at(FILM.touch.near + 0.4)(); s.put(here[0] + 0.5, here[1]); });
+    assert.equal(one.dormant, true);
+    s.until(() => { at(FILM.touch.near - 0.1)(); return !one.dormant; }, 3);
     assert.deepEqual(s.phases('disturbed').map((e) => [e.n, e.why]), [[1, 'touch']]);
   });
 });
