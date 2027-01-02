@@ -246,13 +246,15 @@ test('chapters: the same chapter again is neither left nor built', async () => {
       p.steps(5);
       const left = [];
       for (const part of p.campaign.parts) { const was = part.leave; if (was) part.leave = () => { left.push(part.name); was(); }; }
-      p.start({ chapter: id });
+      // (A chapter with several forms of its ground has another one in a new run: test/campaign-forms.test.js.)
+      const again = { chapter: id, resume: !!c.form };
+      p.start(again);
       p.start({ chapter: id, resume: true, retry: true });
       same(p.campaign.chapter, c, `${id}: the very same`);
       assert.deepEqual(left, []);
       p.title();
       assert.ok(left.length > 5);
-      p.start({ chapter: id });
+      p.start(again);
       same(p.campaign.chapter, c, `${id}: and after the title`);
     }
   });
@@ -274,6 +276,255 @@ test('chapters: a start that names none is of the chapter that is loaded for a r
     other.start({});
     assert.equal(other.campaign.chapter.id, FIRST_CHAPTER);
     assert.throws(() => p.campaign.enter({ chapter: 'c9' }), /no chapter/);
+  });
+});
+
+// ---- the forms of a chapter's ground (src/campaign/level.js; who has which: src/campaign/checkpoint.js, formFor) ----
+
+/** The pair a run is in, as everybody who asks for it is told. */
+const formIn = (p) => {
+  const form = p.campaign.snapshot().form;
+  assert.deepEqual([p.campaign.chapter.form, p.campaign.chapter.level.form], [form, form]);
+  return form;
+};
+/** Is no field of the one the same as in the other? */
+const unlike = (a, b) => a.split('-').every((id, k) => id !== b.split('-')[k]);
+
+test('forms: the first run has the ground as it was, without a number of the run drawn for it; every run that is begun after has other fields, both of them', async () => {
+  const drawn = Math.random;
+  const seen = new Set();
+  try {
+    for (let seed = 1; seed <= 4; seed++) {
+      await stored({}, (data) => {
+        const p = page();
+        let asked = 0;
+        Math.random = () => { asked += 1; return 0.5; };
+        assert.equal(p.campaign.part('checkpoint').formFor('c2', { chapter: 'c2' }), 'a-a');
+        assert.equal(asked, 0);
+        Math.random = mulberry32(seed);
+        p.start({ chapter: 'c2' });
+        assert.equal(formIn(p), 'a-a');
+        assert.deepEqual([kept(data).form, kept(data).checkpoint.form], ['a-a', 'a-a']);
+        let last = 'a-a';
+        for (let run = 0; run < 3; run++) {
+          if (run === 1) { p.campaign.finish(); p.steps(1); }              // whatever became of the one before
+          if (run === 2) p.title();
+          p.start({ chapter: 'c2' });
+          assert.ok(unlike(formIn(p), last), `${last}, then ${formIn(p)}`);
+          assert.deepEqual([kept(data).form, kept(data).checkpoint.form], [formIn(p), formIn(p)]);
+          last = formIn(p);
+          seen.add(last);
+          assert.equal(p.chapters().length, 1);
+        }
+        // Another visit knows the last one, and the one before it.
+        const was = kept(data).formBefore;
+        assert.ok(was && unlike(was, last));
+        const next = page().campaign.part('checkpoint');
+        const all = new Set(Array.from({ length: 80 }, () => next.formFor('c2', { chapter: 'c2' })));
+        assert.ok([...all].every((form) => unlike(form, last) && form !== was) && all.size === 3, `${was}, ${last}: ${[...all]}`);
+      });
+    }
+  } finally { Math.random = drawn; }
+  assert.ok(seen.size >= 5, [...seen].join(' '));
+});
+
+test('forms: no run has the pair of the one before the last one, whether the save keeps it or only the page; a try after a lost one is no new run', async () => {
+  const drawn = Math.random;
+  try {
+    for (const refuses of [false, true]) {
+      for (let seed = 1; seed <= 6; seed++) {
+        await stored({}, (data) => {
+          const set = globalThis.window.localStorage.setItem;
+          if (refuses) globalThis.window.localStorage.setItem = () => { throw new Error('full'); };
+          try {
+            const p = page();
+            Math.random = mulberry32(seed);
+            const all = [];
+            for (let run = 0; run < 7; run++) {
+              p.start({ chapter: 'c2' });
+              all.push(formIn(p));
+              if (run % 2) { p.campaign.fail(); p.steps(1); p.start({ chapter: 'c2', resume: true }); assert.equal(formIn(p), all.at(-1)); }
+              if (run > 0) assert.ok(unlike(all[run], all[run - 1]), all.join(' '));
+              if (run > 1) assert.notEqual(all[run], all[run - 2], all.join(' '));
+            }
+            assert.equal(!!data[KEY], !refuses);
+          } finally { globalThis.window.localStorage.setItem = set; }
+        });
+      }
+    }
+  } finally { Math.random = drawn; }
+  // What is no form there is not kept and harms nothing; one that no chapter has is as good as none.
+  for (const bad of [null, 5, '', {}, ['b', 'c'], 'z-z', '__proto__']) {
+    const save = { v: 1, chapters: {}, checkpoint: null, taught: ['take'], form: 'b-c', formBefore: bad };
+    await stored({ [KEY]: JSON.stringify(save) }, (data) => {
+      const p = page();
+      p.start({ chapter: 'c2' });
+      assert.ok(unlike(formIn(p), 'b-c'), JSON.stringify(bad));
+      assert.deepEqual([kept(data).form, kept(data).formBefore, kept(data).taught], [formIn(p), 'b-c', ['take']], JSON.stringify(bad));
+    });
+  }
+});
+
+test('forms: a stored place has the ground it was stored in: a retry at once, after a lost try, and in another visit', async () => {
+  await stored({}, (data) => {
+    CONFIG.campaign.form = 23;
+    let p = page();
+    try { p.start({ chapter: 'c2' }); } finally { CONFIG.campaign.form = 0; }
+    assert.equal(formIn(p), 'b-c');
+    const c = p.campaign.chapter;
+    p.steps(2);
+    assert.ok(p.campaign.part('checkpoint').write('station'));
+    assert.equal(kept(data).checkpoint.form, 'b-c');
+    for (const payload of [{ resume: true, retry: true }, { resume: true }]) {
+      p.start({ chapter: 'c2', ...payload });
+      same(p.campaign.chapter, c, 'it is not even built again');
+      assert.deepEqual([p.campaign.part('checkpoint').reached, p.campaign.part('checkpoint').beyond], ['station', true]);
+    }
+    p.campaign.fail();
+    p.steps(1);
+    p.start({ chapter: 'c2', resume: true });
+    same(p.campaign.chapter, c);
+    // A start from a stored place is no new run: what was begun last is still that.
+    assert.equal(kept(data).form, 'b-c');
+    p = page();
+    assert.equal(p.campaign.stored().form, 'b-c');
+    p.start({ resume: true });
+    assert.deepEqual([formIn(p), p.campaign.part('checkpoint').beyond], ['b-c', true]);
+    // Begun anew instead, the place goes, and the ground with it.
+    p.start({ chapter: 'c2' });
+    assert.ok(unlike(formIn(p), 'b-c'));
+    assert.equal(kept(data).checkpoint.id, 'start');
+  });
+});
+
+test('forms: a place that was stored before there were several has the first, and so has one whose form is none; the rest of the save holds', async () => {
+  const first = {};
+  await stored(first, (data) => { const p = page(); p.start({ chapter: 'c2' }); p.steps(1); p.campaign.part('checkpoint').write('station'); first[KEY] = data[KEY]; });
+  const old = JSON.parse(first[KEY]);
+  for (const form of [undefined, null, 5, '', 'z-z', 'b', 'b-c-a', {}, ['b', 'c'], 'x'.repeat(99)]) {
+    const save = structuredClone(old);
+    save.chapters.c1 = { done: true, lamps: 4, time: 900, best: 900, end: 'bus' };
+    for (const part of [save, save.checkpoint]) { if (form === undefined) delete part.form; else part.form = form; }
+    await stored({ [KEY]: JSON.stringify(save) }, (data) => {
+      const p = page();
+      assert.equal(p.campaign.stored().id, 'station', `${JSON.stringify(form)}: the place holds`);
+      p.start({ resume: true });
+      assert.deepEqual([formIn(p), p.campaign.part('checkpoint').reached], ['a-a', 'station'], JSON.stringify(form));
+      assert.equal(kept(data).chapters.c1.best, 900);
+      // Who was on the way in it has seen the first: the next run has another.
+      p.start({ chapter: 'c2' });
+      assert.ok(unlike(formIn(p), 'a-a'), formIn(p));
+      assert.equal(kept(data).form, formIn(p));
+    });
+  }
+  // The same for somebody who finished it before there were several, and has no place on the way.
+  const done = { v: 1, chapters: { c2: { done: true, lamps: 2, time: 700, best: 700 } }, checkpoint: null, taught: [] };
+  await stored({ [KEY]: JSON.stringify(done) }, () => { const p = page(); p.start({ chapter: 'c2' }); assert.ok(unlike(formIn(p), 'a-a')); });
+  // Who has only chosen it has not been there.
+  await stored({ [KEY]: JSON.stringify({ ...done, chapters: {}, pick: 'c2' }) }, () => { const p = page(); p.start({ chapter: 'c2' }); assert.equal(formIn(p), 'a-a'); });
+});
+
+test('forms: a chapter that has one only says nothing of it, keeps nothing of it and draws nothing for it; to and fro between the two the second has others each time', async () => {
+  await stored({}, (data) => {
+    const p = page();
+    p.start({ chapter: 'c1' });
+    const begun = () => [p.campaign.snapshot(), p.campaign.chapter.level, kept(data), kept(data).checkpoint].map((o) => 'form' in o);
+    assert.deepEqual(begun(), [false, false, false, false]);
+    assert.equal(p.campaign.chapter.form, null);
+    assert.equal(p.campaign.part('checkpoint').formFor('c1', { chapter: 'c1' }), null);
+    p.steps(2);
+    const heard = p.heard.now;
+    let last = null;
+    for (let round = 0; round < 3; round++) {
+      p.start({ chapter: 'c2' });
+      if (last) assert.ok(unlike(formIn(p), last)); else assert.equal(formIn(p), 'a-a');
+      last = formIn(p);
+      p.steps(2);
+      p.start({ chapter: 'c1' });
+      assert.equal('form' in p.campaign.snapshot(), false);
+      p.steps(2);
+      assert.equal(p.heard.now, heard, 'nobody listens twice');
+      assert.equal(p.chapters().length, 1);
+    }
+  });
+});
+
+test('forms: a new run on other ground takes the old one away as another chapter would: every part leaves it, and nobody listens twice', async () => {
+  await stored({}, () => {
+    const p = page();
+    p.start({ chapter: 'c2' });
+    p.steps(3);
+    const heard = p.heard.now;
+    const inScene = p.ctx.scene.children.length;
+    for (let round = 0; round < 4; round++) {
+      const was = p.campaign.chapter;
+      const left = [];
+      const undo = p.campaign.parts.map((part) => { const { leave, drop } = part; if (leave) part.leave = () => { left.push(part.name); leave(); }; return () => { part.leave = leave; part.drop = drop; }; });
+      p.start({ chapter: 'c2' });
+      undo.forEach((back) => back());
+      assert.ok(left.length > 5 && p.campaign.chapter !== was);
+      same(p.ctx.world, p.campaign.chapter.world);
+      same(p.ctx.nav, p.campaign.chapter.fields.bySurvivor[0]);
+      same(p.ctx.barrels, p.campaign.chapter.barrels);
+      p.steps(3);
+      assert.deepEqual([p.heard.now, p.ctx.scene.children.length, p.chapters().length], [heard, inScene, 1]);
+      assert.equal(p.campaign.snapshot().state, 'playing');
+    }
+  });
+});
+
+test('forms: where storage takes nothing the page knows the last one, and a retry stays where it is; so it does beside a place of the other chapter', async () => {
+  await stored({}, () => {
+    globalThis.window.localStorage.setItem = () => { throw new Error('full'); };
+    const p = page();
+    p.start({ chapter: 'c2' });
+    assert.equal(formIn(p), 'a-a');
+    p.start({ chapter: 'c2' });
+    const second = formIn(p);
+    assert.ok(unlike(second, 'a-a'));
+    const c = p.campaign.chapter;
+    p.start({ chapter: 'c2', resume: true, retry: true });
+    same(p.campaign.chapter, c);
+    p.campaign.fail();
+    p.steps(1);
+    p.start({ chapter: 'c2', resume: true });
+    same(p.campaign.chapter, c);
+    p.start({ chapter: 'c2' });
+    assert.ok(unlike(formIn(p), second));
+  });
+  await stored({}, (data) => {
+    const p = page();
+    p.start({ chapter: 'c1' });
+    p.steps(1);
+    p.campaign.part('checkpoint').write('market');
+    p.start({ chapter: 'c2' });
+    p.start({ chapter: 'c2' });
+    const c = p.campaign.chapter;
+    assert.equal(kept(data).checkpoint.chapter, 'c1', 'the place on the way of the first is kept');
+    p.start({ chapter: 'c2', resume: true, retry: true });
+    same(p.campaign.chapter, c);
+  });
+});
+
+test('forms: a tool names one by a figure for each field, over whatever the save says; one that there is not is refused', async () => {
+  await stored({}, () => {
+    const p = page();
+    try {
+      for (const [figures, form] of [[11, 'a-a'], [23, 'b-c'], [23, 'b-c'], [32, 'c-b'], [13, 'a-c']]) {
+        CONFIG.campaign.form = figures;
+        p.start({ chapter: 'c2' });
+        assert.equal(formIn(p), form);
+      }
+      CONFIG.campaign.form = 21;
+      p.start({ chapter: 'c2', resume: true });
+      assert.equal(formIn(p), 'b-a');
+      p.start({ chapter: 'c1' });
+      assert.equal(p.campaign.chapter.form, null);
+      for (const figures of [2, 14, 123]) {
+        CONFIG.campaign.form = figures;
+        assert.throws(() => p.start({ chapter: 'c2' }), /no form/, String(figures));
+      }
+    } finally { CONFIG.campaign.form = 0; }
   });
 });
 
@@ -316,7 +567,7 @@ test('a level\'s own fields: a number of the director that the shared table does
 });
 
 test('a level\'s own fields: a chapter has a beginning, called so and in the zone where one stands first, and the place at the machine is a place to stand', () => {
-  const errors = (edit) => lintLevel(changed(edit)).errors;
+  const errors = (edit) => lintLevel({ ...changed(edit), forms: undefined }).errors;      // (its forms: test/campaign-forms.test.js)
   assert.deepEqual(errors(() => {}), []);
   const none = errors((d) => { d.checkpoints = d.checkpoints.filter((c) => c.id !== 'start'); });
   assert.equal(none.length, 1);
@@ -608,6 +859,111 @@ test('one place is stored: a try that is lost where no place of its chapter can 
   }
 });
 
+// ---- how many were disturbed -----------------------------------------------------------------------------
+
+/** One who watches stands far before the player and is hit: the player has disturbed them. */
+function disturb(p) {
+  const z = p.ctx.zombies.spawn('walker', p.player.pos.x + 12, p.player.pos.z, undefined, { rise: false, dormant: true, quiet: true });
+  p.campaign.part('film').seat(z);
+  p.steps(1);
+  p.ctx.zombies.damage(z, 1e6, { source: 'bullet' });
+}
+const DISTURBED = (p) => p.campaign.snapshot().film.disturbed;
+/** The result of a run of the second chapter as the screen gets it, and what is kept of the chapter. */
+function finished(p, data) {
+  let result = null;
+  p.ctx.endRun = (e) => { p.ctx.state.mode = 'chapterend'; result = e; };
+  p.campaign.finish();
+  p.steps(1);
+  return [result.disturbed, result.fewest, kept(data).chapters.c2.disturbed, p.campaign.record('c2').disturbed];
+}
+
+test('whom the player has disturbed: kept with the place, taken up again from there by a retry and by "continue", told by the result beside the fewest before it, and kept as the fewest; alone as with three', async () => {
+  const size = CONFIG.campaign.squad.size;
+  for (const four of [true, false]) {
+    CONFIG.campaign.squad.size = four ? 4 : 1;
+    try {
+      await stored({}, (data) => {
+        const p = page();
+        p.start({ chapter: 'c2' });
+        p.steps(5);
+        assert.equal('disturbed' in kept(data).checkpoint, false, 'a beginning needs no number');
+        disturb(p);
+        disturb(p);
+        assert.equal(DISTURBED(p), 2);
+        const station = p.campaign.chapter.level.checkpoints.find((c) => c.id !== 'start').id;
+        p.campaign.part('checkpoint').write(station);
+        assert.equal(kept(data).checkpoint.disturbed, 2);
+        // What happens after it belongs to the try that is lost.
+        disturb(p);
+        assert.equal(DISTURBED(p), 3);
+        p.campaign.fail();
+        p.steps(1);
+        assert.equal(kept(data).checkpoint.disturbed, 2);
+        p.start({ chapter: 'c2', resume: true });
+        assert.equal(DISTURBED(p), 2);
+        p.steps(5);
+        // The page is opened again.
+        const q = page();
+        q.start({ resume: true });
+        assert.equal(DISTURBED(q), 2);
+        q.steps(5);
+        disturb(q);
+        assert.deepEqual(finished(q, data), [3, null, 3, 3], 'the first number there is');
+        // Begun anew it is none, and that is the record.
+        q.start({ chapter: 'c2' });
+        q.steps(5);
+        assert.equal(DISTURBED(q), 0);
+        assert.equal('disturbed' in kept(data).checkpoint, false, 'nor has the one before left its own there');
+        assert.deepEqual(finished(q, data), [0, 3, 0, 0]);
+        q.start({ chapter: 'c2' });
+        q.steps(5);
+        disturb(q);
+        assert.deepEqual(finished(q, data), [1, 0, 0, 0], 'a worse one leaves it');
+      });
+    } finally { CONFIG.campaign.squad.size = size; }
+  }
+});
+
+test('whom the player has disturbed: a run from a place that an older version stored has no number, and its result none; the best that is kept stays', async () => {
+  await stored({}, (data) => {
+    const p = page();
+    p.start({ chapter: 'c2' });
+    p.steps(5);
+    disturb(p);
+    assert.deepEqual(finished(p, data), [1, null, 1, 1]);
+    p.start({ chapter: 'c2' });
+    p.campaign.part('checkpoint').write(p.campaign.chapter.level.checkpoints.find((c) => c.id !== 'start').id);
+    const old = kept(data);
+    delete old.checkpoint.disturbed;
+    data[KEY] = JSON.stringify(old);
+    const q = page();
+    q.start({ resume: true });
+    q.steps(5);
+    assert.equal(DISTURBED(q), null);
+    // A place passed from there on does not pretend to know either.
+    q.campaign.part('checkpoint').write(q.campaign.chapter.level.checkpoints.at(-1).id);
+    assert.equal('disturbed' in kept(data).checkpoint, false);
+    assert.deepEqual(finished(q, data), [undefined, undefined, 1, 1]);
+  });
+});
+
+test('whom the player has disturbed: the first chapter knows nothing of it, in its places, in its result and in what is kept', async () => {
+  await stored({}, (data) => {
+    const p = page();
+    let result = null;
+    p.ctx.endRun = (e) => { p.ctx.state.mode = 'chapterend'; result = e; };
+    p.start({ chapter: 'c1' });
+    p.campaign.part('checkpoint').write('market');
+    assert.equal(data[KEY].includes('disturbed'), false);
+    p.campaign.finish();
+    p.steps(1);
+    assert.equal('disturbed' in result || 'fewest' in result, false);
+    assert.equal(data[KEY].includes('disturbed'), false);
+    assert.deepEqual(Object.keys(p.campaign.record('c1')), ['done', 'best', 'lamps']);
+  });
+});
+
 // ---- saves of the previews -------------------------------------------------------------------------------
 
 // test/saves/preview-1.json to preview-6.json: a save of each preview, written by that preview's own
@@ -650,6 +1006,38 @@ for (const { n, raw } of PREVIEWS) {
     });
   });
 }
+
+// test/saves/preview-7.json: a save of the seventh, by its own modules (commit e4b792b) in the same way: both chapters
+// finished once, and the second walked again as far as the village.
+test('a save of preview 7 goes on in the second chapter at the village: everything of it is there, and how many were disturbed on the way is not known', async () => {
+  const raw = fs.readFileSync(new URL('./saves/preview-7.json', import.meta.url), 'utf8').trim();
+  const was = JSON.parse(raw);
+  assert.deepEqual([was.v, was.checkpoint.chapter, was.checkpoint.id, raw.includes('disturbed')], [1, 'c2', 'village', false]);
+  assert.deepEqual(validateSave(was), was, 'this build reads every field of it');
+  await stored({ [KEY]: raw }, (data) => {
+    const p = page();
+    assert.equal(p.campaign.picked(), 'c2');
+    assert.deepEqual(p.campaign.record('c2'), { done: true, best: was.chapters.c2.best, lamps: 4 });
+    const offer = p.campaign.stored();
+    assert.deepEqual([offer.chapter, offer.id, offer.beyond, offer.time], ['c2', 'village', true, was.checkpoint.time]);
+    p.start({ resume: true, chapter: offer.chapter });
+    const s = p.campaign.snapshot();
+    assert.deepEqual([s.checkpoint.reached, s.checkpoint.resumed, s.clock, s.film.disturbed], ['village', true, was.checkpoint.time, null]);
+    assert.deepEqual(HELD(p).map((g) => g[0]).sort(), was.checkpoint.weapons.guns.map((g) => g.id).sort());
+    p.steps(5);
+    p.campaign.fail();
+    p.steps(1);
+    assert.deepEqual([kept(data).checkpoint.id, kept(data).checkpoint.tally.retries, 'disturbed' in kept(data).checkpoint], ['village', was.checkpoint.tally.retries + 1, false]);
+    p.start({ resume: true, chapter: 'c2' });
+    p.steps(5);
+    assert.deepEqual(finished(p, data), [undefined, undefined, undefined, undefined], 'no number, and none is made up');
+    assert.deepEqual([kept(data).chapters.c2.done, kept(data).chapters.c2.lamps, kept(data).checkpoint], [true, 4, null]);
+    // The next one is walked from the beginning, and has one.
+    p.start({ chapter: 'c2' });
+    p.steps(5);
+    assert.deepEqual(finished(p, data), [0, null, 0, 0]);
+  });
+});
 
 test('the chapter the title chooses: the first on a fresh page, the one after it for whoever finished it, else the last that was chosen or begun; only a change is written', async () => {
   const bus = { done: true, lamps: 3, time: 500, best: 500, end: 'bus' };

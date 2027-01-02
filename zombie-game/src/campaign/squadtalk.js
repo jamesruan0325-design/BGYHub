@@ -631,6 +631,7 @@ export function createSquadTalk(ctx, host) {
         before = filmTalk;
         before.begin(chapter, sees);
         hear('campaign:film', before.hear);
+        for (const name of ['weapon:fire', 'campaign:squad:fire']) hear(name, before.shot);
       }
       const doors = host.part('doors');
       const close = doors ? doors.chains(chapter).find((c) => c.role === 'close') : null;

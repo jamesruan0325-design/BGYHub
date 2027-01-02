@@ -192,7 +192,7 @@ export function filmScript(CONFIG) {
   say(20.2, 'power', { by: 'you' });
   ring(20.2, 'gen', 'done', 1);
   say(20.2, 'light', { kind: 'gen' });
-  now(20.2, { film: 'play', kind: null, plays: true, gen: 'runs' });
+  now(20.2, { film: 'play', kind: null, plays: true, gen: 'runs', from: 0 });
   at(24.5, 'backs', { n: 6, hunting: 0 });
 
   // the ground: the last minute of the reel
@@ -214,10 +214,10 @@ export function filmScript(CONFIG) {
   for (let n = 5; n >= 1; n--) { say(36.2 + 5 - n, 'leader', { n }); now(36.2 + 5 - n, { number: n }); }
   shots(36.6, 40.6, 'rifle');
   say(41.2, 'light', { kind: 'own' });
-  now(41.2, { state: 'last', film: 'play', kind: null, plays: true, number: null });
+  now(41.2, { state: 'last', film: 'play', kind: null, plays: true, number: null, round: ['walk', 'bridge', 'rest', 'fire'], from: -2.6 });
   at(44, 'backs', { n: 30, hunting: 2 });
   // (The wolves' scene drawn forward: the stage is told that so much of the reel has been seen.)
-  at(44.4, 'seen', { seconds: 12.6 });
+  at(44.4, 'seen', { seconds: 35.6 });
   fight(44, 54);
   shots(45, 48, 'pistol');
   say(52.6, 'tell', { kind: 'break', seconds: C.tell.ground });
@@ -235,7 +235,7 @@ export function filmScript(CONFIG) {
   at(59, 'campaign:stand', { health: 25, by: 'hui', boxes: 0 });
   say(60, 'splice', { who: 'zhou' });
   say(60, 'light', { kind: 'break' });
-  now(60, { film: 'play', kind: null, plays: true });
+  now(60, { film: 'play', kind: null, plays: true, from: 0 });
 
   // the end of the reel, and the door
   at(62, 'at', { x: -15, z: -381, zone: 'ground' });
@@ -419,7 +419,7 @@ export function createMinuteStage(modules, options = {}) {
   const bus = options.finale ? { state: { door: 0, x: -3.5, z: -4, ry: 0 } } : null;
   const chapter = { level: options.finale ? FINALE_LEVEL : options.film ? FILM_LEVEL : MINUTE_LEVEL, world: { bus }, fields: { route: { sampleDir(x, z, out) { out.x = 0; out.z = -1; return true; } } } };
   // The film's part as the sound part reads it, and those who stand about.
-  const film = options.film ? { snap: { state: 'road', film: 'play', kind: null, plays: true, since: 0, number: null, broken: false, gen: 'runs' } } : null;
+  const film = options.film ? { snap: { state: 'road', film: 'play', kind: null, plays: true, since: 0, number: null, broken: false, gen: 'runs', programme: ['ferry', 'rain', 'bridge', 'rest'], round: ['walk', 'ferry', 'rain', 'fire'], from: 35 } } : null;
   const filmPart = film ? { on: true, core: { snapshot: () => film.snap, get plays() { return film.snap.plays; } } } : null;
   if (film) ctx.zombies = { list: [] };
   const host = {

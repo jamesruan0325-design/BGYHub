@@ -358,6 +358,43 @@ test('a chapter\'s record is one of the chapter as it ends now: what was finishe
   });
 });
 
+test('how many were disturbed: kept with a place and read back as it was, and where it is no number it is not known and nothing else is lost', () => {
+  const storage = standIn();
+  withStorage(storage, () => {
+    for (const disturbed of [0, 3, 128]) {
+      save.writeCheckpoint({ ...checkpoint(), disturbed });
+      assert.deepEqual(save.readCheckpoint(), { ...checkpoint(), disturbed });
+      save.countRetry('c1-oldstreet', 7);
+      assert.equal(save.readCheckpoint().disturbed, disturbed, 'a try that is lost leaves it');
+    }
+    // A chapter without a film has none, and its place is the bytes it was.
+    save.writeCheckpoint(checkpoint());
+    assert.equal(storage.data.get(KEY).includes('disturbed'), false);
+  });
+  const done = { done: true, lamps: 4, time: 500, best: 480, end: 'store' };
+  for (const disturbed of [-1, 1.5, '3', null, true, [], {}, NaN, Infinity]) {
+    const read = save.validateSave({ v: 1, chapters: { c2: { ...done, disturbed } }, checkpoint: { ...checkpoint(), disturbed }, taught: ['box'] });
+    assert.deepEqual(read, { v: 1, chapters: { c2: done }, checkpoint: checkpoint(), taught: ['box'] }, String(disturbed));
+  }
+});
+
+test('how many were disturbed: a chapter keeps the fewest of any finished run, whatever else that run was; one that does not know its number changes nothing', () => {
+  withStorage(standIn(), () => {
+    const finish = (lamps, time, disturbed) => { save.finishChapter('c2', { lamps, time, ...(disturbed === undefined ? null : { disturbed }) }, 'store'); return save.readSave().chapters.c2; };
+    assert.equal('disturbed' in finish(4, 500), false, 'begun from a place of an older version');
+    assert.deepEqual(save.chapterRecord('c2', 'store'), { done: true, best: 500, lamps: 4 });
+    assert.equal(finish(4, 490, 7).disturbed, 7);
+    assert.deepEqual(finish(1, 900, 2), { done: true, lamps: 4, time: 490, best: 490, disturbed: 2, end: 'store' }, 'a worse result with fewer of them');
+    assert.equal(finish(4, 400, 11).disturbed, 2, 'a better one with more');
+    assert.equal(finish(4, 390).disturbed, 2, 'and one that does not know');
+    assert.equal(finish(2, 800, 0).disturbed, 0);
+    assert.deepEqual(save.chapterRecord('c2', 'store'), { done: true, best: 390, lamps: 4, disturbed: 0 });
+    // What was finished at another end is no record of this one.
+    save.finishChapter('c2', { lamps: 1, time: 700, disturbed: 9 }, 'elsewhere');
+    assert.deepEqual(save.chapterRecord('c2', 'elsewhere'), { done: true, best: 700, lamps: 1, disturbed: 9 });
+  });
+});
+
 test('storage that is missing, or that refuses, is "no save" and false, never an error', () => {
   // No window at all (Node, or a frame without storage).
   const had = 'window' in globalThis;

@@ -1049,9 +1049,13 @@ export function createKit(rand) {
     add(mat, geom, x, y, z, tint, o);
   }
 
-  /** Flat quad showing one atlas rectangle, centred on (x, y, z), facing +Z before ry. Option u: [u0, u1] crops it. */
+  /**
+   * Flat quad showing one atlas rectangle, centred on (x, y, z), facing +Z before ry. Options: u [u0, u1] crops it; top
+   * [left, right] says where along its width its two upper corners are (a gable's half: [1, 1]), the picture cut with it.
+   */
   function sign(mat, rect, w, h, x, y, z, ry, o = {}) {
     const geom = new THREE.PlaneGeometry(w, h);
+    if (o.top) for (let i = 0; i < 2; i++) { geom.attributes.position.setX(i, (o.top[i] - 0.5) * w); geom.attributes.uv.setX(i, o.top[i]); }
     mapToAtlas(geom, rect, o.u);
     add(mat, geom, x, y, z, o.tint === undefined ? 0xffffff : o.tint, { ...o, ry });
   }

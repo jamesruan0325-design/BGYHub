@@ -160,7 +160,7 @@ test('scene: nothing of it is made before the run is over; then six people, a ve
     assert.equal(group.children.length, s.before + 3);
     s.go(20);
     s.scene.settle();
-    s.start({ chapter: 'c2' });
+    s.start({ chapter: 'c2', resume: true });             // (nothing is stored: from the beginning, on the ground it has; a new run would have another)
     assert.ok(!group.getObjectByName('villagers'), 'nobody sits there any more');
     assert.equal(group.children.length, s.before);
     assert.ok(!s.campaign.scene());

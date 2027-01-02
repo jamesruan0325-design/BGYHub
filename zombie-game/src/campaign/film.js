@@ -22,18 +22,33 @@
 //                    a moment, and turns back to the sheet; in an opening of the maize it steps aside in that
 //                    turn. Who comes late is held once inside the ground (D13).
 //
+// A few do not stand: on the dyke they walk to the film (src/campaign/filmwalk.js says which way and when they
+// wait). They are of the audience all the same, dormant like the rest, and everything above is true of them: in
+// the tell they walk on, in the dark they stop, turn and come, and when it is light again they are held, turn back
+// to the sheet and after a moment walk on, whoever of them had hunted too.
+//
 // Its random numbers are a stream of its own, begun from the run's draws as those of the journey's three
 // are (src/campaign/specials.js): a try from a checkpoint has the same darks, the same tin and the same
 // breaks as the try before it, and the page's stream is what it would be without this part.
+//
+// How many of them the player has disturbed: whoever watched while it played and was woken by the player, by
+// touch, by a shot near them, by a blast or by a hit, each once; not who turns because it stops, not what a
+// companion does, nothing from its end on, and nobody whom the light has held only just now (`held.spares`).
+// It is the number of the way that leads to the end: a try from a stored place goes on from the number that
+// was stored with it (`disturbed` of the checkpoint), and where that has none (an older version wrote it)
+// this try has none either.
 //
 // What leaves this part: 'campaign:film' {phase, ...} (src/events.js), and snapshot(), which
 // campaign.snapshot() carries as `film` (null in a chapter without one).
 import { CONFIG } from '../config.js';
 import { mulberry32 } from '../mathutil.js';
+import { FIRST, drawProgramme, programmeNamed } from './filmscenes.js';
+import { readProgramme, writeProgramme } from './save.js';
 import { streamSeed } from './specials.js';
 import { createLevelNav } from './level.js';
 import { createFilmLook } from './filmlook.js';
 import { createStoreOut } from './storeout.js';
+import { createWalk, walksAt } from './filmwalk.js';
 import {
   createFilmCore, createShots, drawDepth, drawReturn, drawSeats, drawTurn, filmInputs, filmRule, gazeAt, headShare, stepAside, touchFor,
 } from './film-core.js';
@@ -49,6 +64,7 @@ const REACH = 80;               // m of path from which a companion is sent for 
 const BESIDE = 1.6;             // m beside the machine or the generator at which a companion works it, so that the player's place is free
 const AT = 1.9;                 // m from it within which a companion's hand reaches
 const ROOM = 1.5;               // m farther than that the player may step before the goal calls them back to the machine
+const ARM = 0.25;               // m beyond the touch at which the player has stepped away from one that the light has held before them
 const GLANCE = 1;               // s between two looks at where the survivors are, of one that has turned
 const APART = 0.9;              // m: nobody is seated where somebody stands
 const AGAIN = 0.25;             // s between two looks for room for whoever of the audience is not there yet
@@ -89,13 +105,16 @@ export function openingAt(rows, x, z, wide = 6) {
  * @returns the part {name: 'film', build, ready, end, leave, drop, step, snapshot} and, for the other parts:
  *   scene        how the chapter is seen to end (src/campaign/storeout.js), on from end() until it is over
  *   on           a film runs in this chapter
- *   seat(z)      stand one before the sheet as if it had never done anything else (the road's Standers)
+ *   seat(z, i)   stand one before the sheet as if it had never done anything else (the road's Standers; i: the number of
+ *                its place in the level, by which this part knows who walks)
  *   came(z, why) one the road was asked for has been made
  *   hurt(z)      a blow has woken one
  *   refuses(id)  why a shutter does not move, the key of the reason, or null
  *   wanted(id)   where a companion has to go for the film now, an errand of src/campaign/squad.js, or null
  *   minds(id, body)  it is theirs to lift whoever lies there: they mind the machine beside it
  *   goal()       what the player is to do for it next (src/campaign/guide.js), or null
+ *   disturbed    how many of those who watched the player has woken on the way here, for the checkpoint to keep and
+ *                the result to tell; null where it is not known, and in a chapter without a film
  *   carries      what somebody has in their hands now: {what: 'can'|'reel', who: 'you'|a companion's id}, or null
  *   posts        the storehouse stands open and the player is not in it: {left, right, x, z}: the level's places for two of
  *                the companions, who go to its door and hold it (src/campaign/squad.js), and what is behind their backs; else null
@@ -110,6 +129,13 @@ export function createFilm(ctx, host) {
   const marks = new Map();            // zombie -> what is known of it beyond the horde's own
   const toHold = new Set();           // whoever hunted when it was light again and is not held yet
   const late = new Map();             // who came during the reel -> how far into the ground it goes before it is held
+  const audience = new Set();         // who stood and watched while it played, as this part saw it last
+  let walk = null;                    // those who walk, and where they go
+  const people = [];                  // what they go round: the player, the companions, and the dead who do not walk
+  const mates = [];
+  const still = [];
+  const known = new Set();            // the ids of those the player has disturbed in this try: nobody counts twice
+  let disturbed = null;               // how many that are, with those of the way to where the try began; null: nobody knows
   const now = filmInputs();           // what the clock is told, filled anew each step
   let here = null;                    // what build() made for the chapter that is played
   let F = null;                       // the level's `film`
@@ -198,6 +224,22 @@ export function createFilm(ctx, host) {
     byChapter.set(chapter, mine);
   }
 
+  let billed = null;                  // what the film of the last run showed, where storage does not keep it
+  /**
+   * What the film of this run shows between its walkers and its wolves. A run that is taken up again shows what it
+   * showed; one that begins shows others than the last one did, and the save keeps which (src/campaign/filmscenes.js).
+   */
+  function programmeOf(chapter, draws) {
+    const told = programmeNamed(CONFIG.campaign.programme);
+    if (told) return told;
+    const last = readProgramme() || billed;
+    const place = host.part('checkpoint');
+    // (A try after a lost one is a run taken up again also where its beginning is not stored: a place of the other chapter is kept then.)
+    billed = place && (place.resume || place.retries > 0) ? last || FIRST : drawProgramme(last, mulberry32(streamSeed(chapter.id, 'programme', draws)));
+    if (billed !== last) writeProgramme(billed);
+    return billed;
+  }
+
   /** The other parts have entered: the player stands where this try begins, and the run has its draws. */
   function ready(chapter) {
     forget();
@@ -209,8 +251,9 @@ export function createFilm(ctx, host) {
     rand = mulberry32(streamSeed(chapter.id, 'film', road ? road.draws : null));
     const from = host.run.metres;
     power = here.genMetres !== null && from > here.genMetres;
-    core = createFilmCore(rule, { rand, solo: host.solo, from, power, tins: F.tins.length });
+    core = createFilmCore(rule, { rand, solo: host.solo, from, power, tins: F.tins.length, programme: programmeOf(chapter, road ? road.draws : null) });
     shots = createShots(rule.shot);
+    walk = F.walk ? createWalk(rule.walk, F.walk, mulberry32(streamSeed(chapter.id, 'walk', road ? road.draws : null))) : null;
     tin.x = F.tins[core.yard][0];
     tin.z = F.tins[core.yard][1];
     // Where companions are sent is asked of a path field of its own: theirs lead to the survivors.
@@ -218,6 +261,8 @@ export function createFilm(ctx, host) {
     errand.nav = here.nav;
     answered = core.snapshot();
     here.look.begin(answered, tin);
+    const place = host.part('checkpoint');
+    disturbed = !place || !place.beyond ? 0 : Number.isInteger(place.resume.disturbed) ? place.resume.disturbed : null;
   }
 
   /** The chapter was finished behind the storehouse's door: what its end is seen by, and whose half of the talk is heard. */
@@ -232,8 +277,12 @@ export function createFilm(ctx, host) {
     marks.clear();
     toHold.clear();
     late.clear();
+    audience.clear();
+    known.clear();
+    disturbed = null;
     core = null;
     shots = null;
+    walk = null;
     clock = 0;
     pressed = null;
     helper = task = carrier = keeper = null;
@@ -266,20 +315,50 @@ export function createFilm(ctx, host) {
 
   function markOf(z) {
     let m = marks.get(z);
-    if (!m) { m = { touch: 0, looked: false, turned: false, ready: 0, glance: 0 }; marks.set(z, m); }
+    if (!m) { m = { touch: 0, looked: false, turned: false, ready: 0, glance: 0, caught: false, spared: 0 }; marks.set(z, m); }
     return m;
   }
-  function unmark(z) { marks.delete(z); toHold.delete(z); }
+  function unmark(z) { marks.delete(z); toHold.delete(z); audience.delete(z); if (walk) walk.forget(z); }
   // The horde hands its records out again: a body that is new has no history here.
   events.on('zombie:spawn', ({ zombie }) => { if (core) { unmark(zombie); late.delete(zombie); } });
   events.on('zombie:killed', ({ zombie }) => { if (core) { unmark(zombie); late.delete(zombie); } });
 
   const gaze = (z) => gazeAt(F.sheet, z.pos.x);
 
-  function seat(z) {
+  function seat(z, index = -1) {
     if (!core) return;
     const g = gaze(z);
     zombies.watch(z, g.x, g.z);
+    if (walk && walksAt(F.walk, index)) walk.add(z, index);
+  }
+
+  // The door before them rises, and they are on their way.
+  events.on('campaign:door', ({ id, open }) => { if (walk && open && id === F.walk.door) walk.begin(); });
+
+  /** One that walks, while it plays: on its way, or at the end of it. */
+  function goes(z, dt) {
+    const on = walk.step(z, dt, people, still, mates);
+    if (!on) return;
+    const g = gaze(z);
+    if (on.there) zombies.turn(z, g.x, g.z, 0, on.time, true); else zombies.walk(z, on.yaw, on.pace, g.x, g.z);
+  }
+
+  /** It stops, and with its feet together it stands. */
+  function halt(z) {
+    const g = gaze(z);
+    walk.stop(z);
+    zombies.walk(z, z.yaw, 0, g.x, g.z);
+  }
+
+  /** Where the survivors are, and the dead who do not walk: those who do go round them. */
+  function around() {
+    people.length = mates.length = still.length = 0;
+    for (const b of host.squad) if (b.alive !== false) (b === ctx.player ? people : mates).push(b.pos);
+    for (const z of zombies.list) {
+      if (!z.alive || z.mind) continue;
+      const s = z.dormant ? walk.stateOf(z) : null;
+      if (s === null || s === 'stands') still.push(z.pos);
+    }
   }
 
   /** The living survivor nearest to somebody, and how far that is. */
@@ -295,9 +374,24 @@ export function createFilm(ctx, host) {
     return best;
   }
 
+  /** The player has woken one that watched while it played: by 'touch', 'shot', 'blast' or 'hurt'. */
+  function disturb(z, why) {
+    if (disturbed === null || !core.plays || !audience.has(z) || known.has(z.id)) return;
+    const m = marks.get(z);
+    if (m && m.spared > 0) return;         // (a moment ago it came at them: the finger is still on the trigger)
+    known.add(z.id);
+    disturbed += 1;
+    tell('disturbed', { n: disturbed, why });
+  }
+  // A blow that wakes one, or ends it where it stands. A companion's ('squad') is not the player's.
+  events.on('zombie:hit', ({ zombie, source }) => {
+    if (core && (source === 'bullet' || source === 'explosion')) disturb(zombie, source === 'bullet' ? 'hurt' : 'blast');
+  });
+
   /** Set one free: it hunts from now on. */
   function wake(z, why) {
     marks.delete(z);
+    audience.delete(z);
     stats.woke[why] += 1;
     host.part('road').wake(z, why);
   }
@@ -305,6 +399,7 @@ export function createFilm(ctx, host) {
   function hurt(z) {
     if (!core) return;
     marks.delete(z);
+    audience.delete(z);
     stats.woke.hurt += 1;
   }
 
@@ -317,14 +412,24 @@ export function createFilm(ctx, host) {
     const share = able ? headShare(rule.touch, d) : 0;
     if (share > 0 || m.looked) zombies.look(z, player.pos.x, player.pos.z, share);
     m.looked = share > 0;
-    m.touch = able ? touchFor(rule.touch, m.touch, d, dt) : 0;
+    m.spared = Math.max(0, m.spared - dt);
+    // Whoever was after the player is held at arm's length from them: that is the light's doing. Their touch is the
+    // player's only when they have been out of it once.
+    if (d > rule.touch.near + ARM) m.caught = false;
+    m.touch = able && !m.caught ? touchFor(rule.touch, m.touch, d, dt) : 0;
     if (m.touch < rule.touch.hold - 1e-9) return;
+    disturb(z, 'touch');
     wake(z, 'touch');
     tell('touch', { x: z.pos.x, z: z.pos.z });
   }
 
-  /** One in the dark: it turns when somebody is near enough (L7), and looks where they go. True when it may set out. */
+  /**
+   * One in the dark: it turns when somebody is near enough (L7), and looks where they go. True when it may set out.
+   * Those who are to walk stand behind a steel shutter until it rises, and the generator's dark is none of theirs: whoever
+   * of them came then would be gone, unseen, before anybody was on the dyke.
+   */
   function faced(z, dt) {
+    if (walk && !walk.begun && walk.stateOf(z) !== null) return false;
     const who = nearest(z);
     if (!who) return false;
     const reach = core.state === 'road' ? rule.turn.road : rule.turn.ground;
@@ -351,7 +456,12 @@ export function createFilm(ctx, host) {
   function back(z, aside) {
     const g = gaze(z);
     marks.delete(z);
-    zombies.turn(z, g.x, g.z, 0, drawReturn(rule, rand), true);
+    const time = drawReturn(rule, rand);
+    zombies.turn(z, g.x, g.z, 0, time, true);
+    const m = markOf(z);
+    m.caught = true;
+    m.spared = rule.held.spares;
+    if (walk) walk.again(z, time);
     if (!aside) return;
     const gap = openingAt(here.rows, z.pos.x, z.pos.z);
     const step = gap ? stepAside(rule, z.pos.x, gap.from, gap.to, z.radius) : 0;
@@ -362,8 +472,10 @@ export function createFilm(ctx, host) {
   function gather(dt) {
     now.hunting = 0;
     now.ready = 0;
+    audience.clear();
     const list = zombies.list;
     const isDark = dark();
+    if (walk && walk.size > 0 && !isDark) around();
     for (let i = list.length - 1; i >= 0; i--) {
       const z = list[i];
       if (!z.alive || z.mind) continue;
@@ -375,7 +487,11 @@ export function createFilm(ctx, host) {
         toHold.delete(z);
         stats.held += 1;
         back(z, true);
-      } else if (!isDark) watched(z, dt);
+      } else if (!isDark) {
+        audience.add(z);
+        if (walk) goes(z, dt);
+        watched(z, dt);
+      }
       else if (faced(z, dt)) now.ready += 1;
     }
     now.alive = zombies.count + host.part('road').spawns.pending;
@@ -439,7 +555,7 @@ export function createFilm(ctx, host) {
     for (const o of zombies.list) if (o.alive && o.dormant && !o.mind) backs.push({ x: o.pos.x, z: o.pos.z, zombie: o });
     const turned = shots.heard(clock, x, z, backs, blast);
     if (turned.length === 0) return;
-    for (const b of turned) wake(b.zombie, 'shot');
+    for (const b of turned) { disturb(b.zombie, blast ? 'blast' : 'shot'); wake(b.zombie, 'shot'); }
     tell('shot', { n: turned.length, blast, x, z });
   }
   events.on('weapon:fire', ({ muzzle }) => { if (muzzle) heard(muzzle.x, muzzle.z, false); });
@@ -597,12 +713,13 @@ export function createFilm(ctx, host) {
         break;
       case 'dark':
         toHold.clear();
+        if (walk) for (const z of zombies.list) if (z.alive && z.dormant && walk.stateOf(z)) halt(z);
         break;
       case 'light':
         road.calm();
         for (const z of zombies.list) {
           if (!z.alive || z.mind) continue;
-          if (!z.dormant) { if (!late.has(z)) toHold.add(z); } else if (marks.has(z) && marks.get(z).turned) back(z, false);
+          if (!z.dormant) { if (!late.has(z)) toHold.add(z); } else if (marks.has(z) && marks.get(z).turned) back(z, false); else if (walk) walk.again(z);
         }
         break;
       case 'free': free(); break;
@@ -700,6 +817,18 @@ export function createFilm(ctx, host) {
     return inHands;
   }
 
+  /** Those who walk and are of the audience now: [{x, z, state}], 'walks', 'waits' (it has stopped for a moment) or 'stands' (at the end of its way). */
+  function walkers() {
+    const on = [];
+    if (walk && walk.size > 0) {
+      for (const z of zombies.list) {
+        const state = z.alive && z.dormant ? walk.stateOf(z) : null;
+        if (state !== null && !(marks.has(z) && marks.get(z).turned)) on.push({ x: z.pos.x, z: z.pos.z, state });
+      }
+    }
+    return on;
+  }
+
   function snapshot() {
     if (!core) return null;
     const { clock: at, ...film } = answered;
@@ -714,7 +843,8 @@ export function createFilm(ctx, host) {
     return {
       ...film, time: at, watching, turned, keeper, helper, carrier, carries: hands && { ...hands }, tinAt: { x: tin.x, z: tin.z },
       seats: stats.seats, empty: vacant.length, held: stats.held, came: stats.late, more: stats.more, helped: stats.helped, woke: { ...stats.woke },
-      darks: core.darks, breaks: core.breaks,
+      darks: core.darks, breaks: core.breaks, disturbed, walkers: walkers(),
+      shades: here.look.shades || 0,        // how many stand behind the film of the lit greenhouses
     };
   }
 
@@ -722,6 +852,7 @@ export function createFilm(ctx, host) {
     name: 'film', build, ready, end, leave, drop, step, snapshot, seat, came, hurt, refuses, wanted, minds, goal,
     scene: out,
     get on() { return !!core; },
+    get disturbed() { return disturbed; },
     get carries() { return carries(); },
     get posts() { return core && answered.door === 'open' && host.run.zone !== here.room ? here.posts : null; },
     get indoors() { return !!core && answered.door === 'open' && host.run.zone === here.room; },

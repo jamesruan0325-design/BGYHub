@@ -247,6 +247,8 @@ export const VILLAGE_LOOKS = {
       for (let i = 0; i < n; i++) k.sign('town', V.straw, (w + 0.2) / n, long, cx + (i - 1) * ((w + 0.2) / n) * (z > 0 ? 1 : -1), wall + rise / 2, cz + (z * deep) / 2, ry, { rx: -Math.PI / 2 + pitch, tint: 0xd8c8a4 });
     }
     for (const side of [-1, 1]) k.box('matte', 0.14, rise * 0.96, d * 0.9, cx + side * (w / 2 - 0.06), wall, cz, 0xa58a50, { taper: [1, 0.06] });
+    // Its two gables are straw as well, each in two halves under the slopes.
+    for (const side of [-1, 1]) for (const half of [-1, 1]) k.sign('town', V.straw, deep, rise, cx + side * (w / 2 + 0.03), wall + rise / 2, cz - side * half * deep / 2, side * Math.PI / 2, { top: half < 0 ? [1, 1] : [0, 0], tint: 0xe0d2b2 });
     k.rod('matte', 0.14, w - 0.4, 'x', cx, s.h - 0.06, cz, 0x9a8048, { seg: 6 });
   },
 

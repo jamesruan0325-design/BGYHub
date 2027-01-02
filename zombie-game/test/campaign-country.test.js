@@ -143,6 +143,56 @@ test('the dark behind the plants ends behind the plants of the next side: at a c
   });
 });
 
+test('where the dark sheet ends it has a straight edge: leaves stand before every one of them, and reach over it', () => {
+  world((w) => {
+    /** The feet of the cards of some pictures, each as its left and its right corner. */
+    const feet = (names) => {
+      const rects = names.map((n) => VILLAGE_SIGN[n]);
+      const list = [];
+      for (const mesh of meshes(w, 'town')) {
+        const { position, uv } = mesh.geometry.attributes;
+        const is = (i) => i < position.count && rects.some(([x, y, rw, rh]) => uv.getX(i) * 1024 > x && uv.getX(i) * 1024 < x + rw && (1 - uv.getY(i)) * 1024 > y && (1 - uv.getY(i)) * 1024 < y + rh);
+        for (let i = 0; i < position.count;) {
+          if (!is(i)) { i += 1; continue; }
+          list.push([2, 3].map((v) => [position.getX(i + v), position.getZ(i + v)]));
+          i += 4;
+        }
+      }
+      return list;
+    };
+    const sheets = feet(['inside']);
+    const plants = feet(['maize', 'maize2', 'reeds']);
+    const near = ([ax, az], [bx, bz], by) => Math.hypot(ax - bx, az - bz) < by;
+    let ends = 0;
+    const bare = [];
+    for (const sheet of sheets) {
+      for (const i of [0, 1]) {
+        const [end, other] = [sheet[i], sheet[1 - i]];
+        // (Two sheets in a row overlap by a hand's breadth; where a side ends at the map's edge, or at more plants, nobody comes by.)
+        if (sheets.some((q) => q !== sheet && q.some((c) => near(c, end, 0.06)))) continue;
+        const s = [...solid('crop'), ...solid('reed')].find((q) => within(q.r, ...end, 0.02));
+        if (!s) continue;
+        const long = Math.hypot(end[0] - other[0], end[1] - other[1]);
+        const [ux, uz] = [(end[0] - other[0]) / long, (end[1] - other[1]) / long];
+        const beyond = [end[0] + ux * 1.2, end[1] + uz * 1.2];
+        if (!within([bounds.minX, bounds.minZ, bounds.maxX, bounds.maxZ], ...beyond) || [...solid('crop'), ...solid('reed')].some((q) => within(q.r, ...beyond))) continue;
+        ends += 1;
+        // A plant's card that crosses the line of the edge within a step before it, and goes on for a hand's breadth or more.
+        const over = plants.some(([a, b]) => {
+          const at = (c) => [(c[0] - end[0]) * ux + (c[1] - end[1]) * uz, (c[0] - end[0]) * -uz + (c[1] - end[1]) * ux];
+          const [[a0, a1], [b0, b1]] = [at(a), at(b)];
+          if (Math.min(a0, b0) > -0.3 || Math.max(a0, b0) < 0.3) return false;
+          const deep = a1 + ((b1 - a1) * (0 - a0)) / (b0 - a0);
+          return Math.abs(deep) > 0.005 && Math.abs(deep) < 0.2;
+        });
+        if (!over) bare.push(`${s.look} ${s.r}: ${end.map((v) => v.toFixed(2))}`);
+      }
+    }
+    assert.ok(ends > 80, `${ends}`);
+    assert.deepEqual(bare.slice(0, 8), []);
+  });
+});
+
 test('no row of maize ends at the side of the map: an aisle that runs into it ends before more maize', () => {
   world((w) => {
     const plants = meshes(w, 'town');

@@ -58,10 +58,22 @@
 // is stored (another chapter's place on the way is kept, or storage takes nothing), this page keeps
 // the tally until a place takes it or the chapter is begun anew.
 //
+// A chapter whose ground comes in several forms (src/campaign/level.js, forms): which of them a start has is said
+// here, before the frame builds it (formFor below). The first run of the chapter has the first form. Every
+// run that is begun after it has another than the one begun before, and on every stretch of the way: nobody walks the
+// same field twice in a row; nor is it the pair of the run before that. A start at a stored place has the form it was stored in, and one that
+// was stored before there were several has the first. A retry without a stored place stays where it is.
+//
+// In a chapter that plays before a sheet a place also keeps how many of those who watch the player has
+// disturbed on the way there (src/campaign/film.js counts them, and goes on from there in a try that starts at
+// the place: what is counted is the way that led to the end). The result carries the number as `disturbed`,
+// where the run knows one, and as `fewest` the least any finished run had before this one (null: none had any).
+//
 // What leaves this part (src/events.js): 'campaign:checkpoint'; snapshot(), which
 // campaign.snapshot() carries as `checkpoint`; stored(), record() and picked() for the screens.
 import { CONFIG } from '../config.js';
-import { writeCheckpoint, readCheckpoint, readSave, readCarry, readPick, writePick, finishChapter, countRetry, chapterRecord } from './save.js';
+import { formsOf } from './level.js';
+import { writeCheckpoint, readCheckpoint, readSave, readCarry, readPick, writePick, readForm, readFormBefore, writeForm, finishChapter, countRetry, chapterRecord } from './save.js';
 
 /**
  * A list of draws made for a shorter list of spots, filled up with nothing: how a checkpoint that
@@ -175,7 +187,10 @@ export function drawsFit(draws, spots, grown = {}) {
  *                 (rules.resumeHealth), and the guns a start there gives, [{id, mag, reserve}]
  *                 with reserve null for an endless one (resumeGuns: loaded beyond the start)
  *     record(id)  for the screens: null when the save holds nothing of chapter `id`, or
- *                 {done, best}: whether it was finished, and the least clock of a finished run
+ *                 {done, best, lamps, disturbed?}: whether it was finished, the least clock of a finished
+ *                 run, the most who arrived, and the fewest it disturbed of those who watch
+ *     formFor(id, payload, now)   for the frame, before the chapter `id` is built: the form of its ground that a start
+ *                 with that payload has, or null for a chapter of one form. `now`: the one it is loaded in, or null
  *     picked()    for the title: the id of the chapter it chooses; choose(id) chooses one and keeps it
  *     write(id)   stores the run as it stands as the checkpoint `id` of the level. Returns true
  *                 when storage took it. The part calls it itself; a tool may
@@ -195,10 +210,14 @@ export function createCheckpoint(ctx, host) {
   let lost = 0;               // times down in tries that failed, after the checkpoint this line of play went on from
   let live = false;           // a run was entered and has neither ended nor been left
   let unkept = null;          // {chapter, retries, downsAll}: the tally of a line of play of which no place is stored
+  let begunIn = null;         // the form in which a run was begun last, where storage did not take it, and that of the run before it
+  let begunBefore = null;
 
   const named = (level, id) => level.checkpoints.find((cp) => cp.id === id) || null;
   /** The checkpoint a chapter begins at: the one called 'start', or the first of the list. */
   const startOf = (list) => list.find((cp) => cp.id === 'start') || list[0] || null;
+  /** How many of those who watch the player has disturbed, {disturbed}; null where nobody watches or the number is not known. */
+  const disturbed = () => { const film = host.part('film'); return film && Number.isInteger(film.disturbed) ? { disturbed: film.disturbed } : null; };
   /** Times the player has gone down in this run, as the survivor part counts them. */
   const downsNow = () => { const s = host.part('survivor'); return s ? s.downs : 0; };
 
@@ -259,6 +278,11 @@ export function createCheckpoint(ctx, host) {
       }
     }
     if (!resume) kit = kitFor(c.id, readCarry(host.before(c.id)));
+    if (!resume && c.form) {
+      const last = begunIn;
+      begunIn = writeForm(c.form) ? null : c.form;
+      if (last !== begunIn) begunBefore = begunIn ? last : null;
+    }
     // What lies ahead: every checkpoint farther along the way than the one the run begins at.
     waiting = level.checkpoints.filter((cp) => cp !== reached && cp.metres !== null && (reached === null || cp.metres > reached.metres));
   }
@@ -316,7 +340,10 @@ export function createCheckpoint(ctx, host) {
       weapons,
       taken: items ? items.taken.slice().sort((a, b) => a - b) : [],
       doors,
+      ...(chapter.form ? { form: chapter.form } : null),
       tally: { downs: survivor.downs, retries, downsAll: lost + survivor.downs },
+      // (At a beginning nobody has been disturbed: it needs no number, and the film has not begun its count when that is written.)
+      ...(cp.id === 'start' ? null : disturbed()),
     });
     reached = cp;
     if (ok) wrote += 1; else refused += 1;
@@ -367,7 +394,12 @@ export function createCheckpoint(ctx, host) {
       } else {
         for (const s of host.squad) if (s.alive !== false && !s.standIn) lamps += 1;
       }
-      finishChapter(result.chapter, { lamps, time: result.time }, endOf(result.chapter), handOn(result), host.next(result.chapter) || result.chapter);
+      const count = disturbed();
+      if (count) {
+        const kept = chapterRecord(result.chapter, endOf(result.chapter));
+        Object.assign(result, count, { fewest: kept && Number.isInteger(kept.disturbed) ? kept.disturbed : null });
+      }
+      finishChapter(result.chapter, { lamps, time: result.time, ...count }, endOf(result.chapter), handOn(result), host.next(result.chapter) || result.chapter);
       unkept = null;
     } else if (result.failed) {
       again(result.chapter, result.downsAll);
@@ -430,7 +462,32 @@ export function createCheckpoint(ctx, host) {
       time: kept.time, downs: kept.tally.downs, retries: kept.tally.retries,
       health: healthAt(kept, beyond), floor: R.resumeHealth,
       guns: (resumeGuns(kept.weapons, beyond) || { guns: [] }).guns,
+      ...(kept.form ? { form: kept.form } : null),
     };
+  }
+
+  function formFor(id, payload, now = null) {
+    const source = host.source(id);
+    const all = source ? formsOf(source) : [];
+    if (all.length === 0) return null;
+    // A figure for each stretch: a tool has said which.
+    if (CONFIG.campaign.form) return [...String(CONFIG.campaign.form)].map((n, k) => ((source.forms[k] || [])[n - 1] || { id: n }).id).join('-');
+    if (payload && payload.resume) {
+      const place = stored();
+      if (place && place.chapter === id) return all.includes(place.form) ? place.form : all[0];
+      if (now) return now;
+    }
+    const save = readSave();
+    const known = [begunIn, readForm()].find((form) => all.includes(form));
+    const played = !!save && (!!save.chapters[id] || (!!save.checkpoint && save.checkpoint.chapter === id));
+    if (!known && !played) return all[0];
+    const last = (known || all[0]).split('-');
+    const fields = source.forms.map((of, k) => of.filter((form) => form.id !== last[k]).map((form) => form.id));
+    const drawn = fields.map((others) => others[Math.floor(Math.random() * others.length)]);
+    // Two runs ago it was this very pair: then its last field is the other one.
+    const end = drawn.length - 1;
+    if (drawn.join('-') === (begunIn ? begunBefore : readFormBefore())) drawn[end] = fields[end].find((id) => id !== drawn[end]) || drawn[end];
+    return drawn.join('-');
   }
 
   /**
@@ -480,7 +537,7 @@ export function createCheckpoint(ctx, host) {
 
   return {
     name: 'checkpoint',
-    enter, ready, step, end, leave, snapshot, stored, write, picked, choose,
+    enter, ready, step, end, leave, snapshot, stored, formFor, write, picked, choose,
     record: (id) => chapterRecord(id, endOf(id)),
     get resume() { return resume; },
     get beyond() { return beyond(); },

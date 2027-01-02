@@ -169,6 +169,22 @@ const CHECKS = {
     assert.deepEqual(times(play(rule, 185, walk, { power: false }), 'tell'), [22.5, 62.5, 95.5]);
     assert.equal(times(play(rule, 185, walk, { power: true }), 'tell').length, 5);
   },
+  'whoever is at the generator before the second and the third dark have been meets neither of them after it'(rule) {
+    // The first dark, over at 11 s, and out of it into the yard; the set runs at 21 s; at 40 s the far shutter is up.
+    const quick = (solo) => play(rule, 120, (now, t) => {
+      now.metres = t < 11 ? 46 : t < 40 ? 230 : t < 60 ? 285 : 292;
+      now.spent = true;
+      now.yard = t >= 11 && t < 40;
+      now.sealed = t >= 21 && t < 40;
+      now.can = 'you';
+      now.hand = t >= 18 ? 'you' : null;
+    }, { power: false, solo });
+    for (const solo of [false, true]) {
+      const seen = quick(solo);
+      assert.deepEqual([times(seen, 'power'), of(seen, 'tell').map((e) => [at(e), e.kind])], [[21], [[0, 'road'], [15, 'gen'], [60, 'road']]], `${solo}`);
+      assert.equal(of(seen, 'tell').at(-1).tide.n, solo ? 6 : 16, 'the one after it is the fourth, at its own metre');
+    }
+  },
   'the generator: three seconds of coughing, a can, a hand of three seconds'(rule) {
     const seen = play(rule, 60, (now, t) => {
       now.metres = t < 20 ? 46 : 230;                       // the first dark, and out of it into the yard
@@ -385,8 +401,8 @@ function numbers(node, path = []) {
 
 test('film: every number has a check that notices when it is half as much again, or half of it', () => {
   const free = [];
-  // (`behind` and `over.apart` are the road's to keep: test/campaign-film-part.test.js. `store` is the scene after the end: test/campaign-storeout.test.js.)
-  for (const path of numbers(FILM).filter((p) => p[0] !== 'behind' && p[0] !== 'store' && p.join('.') !== 'over.apart')) {
+  // (`behind` and `over.apart` are the road's to keep, and `held.spares` is the count's: test/campaign-film-part.test.js. `store` is the scene after the end: test/campaign-storeout.test.js. `walk` is who goes to the film: test/campaign-filmwalk.test.js.)
+  for (const path of numbers(FILM).filter((p) => p[0] !== 'walk' && p[0] !== 'behind' && p[0] !== 'store' && !['over.apart', 'held.spares'].includes(p.join('.')))) {
     for (const by of [1.5, 0.5]) {
       const rule = structuredClone(FILM);
       const last = path.at(-1);

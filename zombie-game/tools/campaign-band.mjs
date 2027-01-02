@@ -245,6 +245,17 @@ export function isNewcomer(res) {
   return res.bot === 'shooter' && NEWCOMER.split(',').every((kv) => { const [k, v] = kv.split('='); return set.get(k) === Number(v); });
 }
 
+/**
+ * How many of those who watch the player disturbed, over the runs that arrived and know it: the record of a run that
+ * disturbed nobody is for a careful person to have, and comes to nobody by itself. null where no run knows.
+ */
+export function disturbedOf(rows) {
+  const knows = rows.filter((r) => r.done && Number.isInteger(r.disturbed));
+  if (!knows.length) return null;
+  const counts = knows.map((r) => r.disturbed);
+  return { n: knows.length, median: median(counts), least: Math.min(...counts), most: Math.max(...counts), none: rate(counts.filter((c) => c === 0).length, counts.length), each: knows.map((r) => [r.page, r.seed, r.disturbed]) };
+}
+
 /** One run's row of the table, from the JSON of tools/campaign-sim.mjs. */
 export function rowOf(res) {
   const e = res.end || {};
@@ -286,6 +297,9 @@ export function rowOf(res) {
     company: res.company || null, placings: res.placings || [],
     // The kills by their source, and those a companion made of an infected asleep (null in a run file from before they fought).
     killsBy: res.killsBy || null, squadAsleep: res.squadAsleep || 0,
+    // Before a sheet: how many of those who watch the player has disturbed on the way that led to the end, and what of it (null:
+    // a chapter without a film, or a page from before they were counted).
+    disturbed: known(e.film ? e.film.disturbed : null), wokeBy: known(e.film ? e.film.woke : null),
     fieldMs: res.fields.meanMs, fieldWorstMs: res.fields.maxMs,
     // A frame's cost on the real clock: all the followings of the fields over the steps of the
     // run, and the squad's own step (null in a run file from before the tool timed them).
@@ -1104,6 +1118,11 @@ export function table(rows, bot) {
     lines.push(`  sound (at most ${LIMITS.voices.all} voices, ${LIMITS.voices.free} never theirs)  not read here: a run of this tool has no sound system. Read by npm test (test/campaign-sound.test.js, "the scripted minute with all three companions firing") and by tools/sound-render.mjs (check 5), which play that minute through the sound system and read its own counts`);
   }
   for (const line of specialsLines(b.specials)) lines.push(line);
+  const some = disturbedOf(rows);
+  if (some) {
+    lines.push(`  the audience disturbed by the player  median ${some.median}, ${some.least} to ${some.most} in ${some.n} runs that arrived; none at all in ${some.none.text}`);
+    lines.push(`                                      ${some.each.map(([page, seed, c]) => `${page} ${seed}: ${c}`).join(', ')}`);
+  }
   for (const line of busLines(b.bus)) lines.push(line);
   const co = b.company;
   if (co.runs > 0) {

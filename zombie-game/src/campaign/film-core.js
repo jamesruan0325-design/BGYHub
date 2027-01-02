@@ -25,6 +25,7 @@
 // Every number is CONFIG.campaign.film with the metres of the level laid into it (filmRule() below), handed
 // in as `rule`; the letters (L7, R2, C6 ...) are the names of the rules there.
 import { clamp, clamp01, lerp } from '../mathutil.js';
+import { FIRST, SEEN, TITLE, beginsAt, goesOn, reelsOf } from './filmscenes.js';
 
 const EPS = 1e-9;                 // s: two moments nearer than this are one
 const PUMPS = [0.12, 0.52];       // where in the tell the two pumps of the light begin, as shares of it...
@@ -194,15 +195,21 @@ export function tellLight(u) {
  *           sides: ['entry', 'behind', ...]: by the yards, or from where the squad came)
  *
  * @param {object} rule  filmRule(CONFIG.campaign.film, the level's metres)
- * @param {{rand: () => number, solo?: boolean, from?: number, power?: boolean, tins?: number}} options
+ * @param {{rand: () => number, solo?: boolean, from?: number, power?: boolean, tins?: number, programme?: string[]}} options
  *   solo: the run began with one survivor. from: the metre this try starts at, whose darks behind it are
- *   over. power: the generator runs already. tins: how many places the new reel may lie in. Creating it
+ *   over. power: the generator runs already. tins: how many places the new reel may lie in. programme: what
+ *   its two reels show between the walkers and the wolves (src/campaign/filmscenes.js). Creating it
  *   draws the darks, the breaks and the tin, always in that order and so often.
  */
-export function createFilmCore(rule, { rand, solo = false, from = 0, power = false, tins = 2 }) {
+export function createFilmCore(rule, { rand, solo = false, from = 0, power = false, tins = 2, programme = FIRST }) {
   const darks = drawDarks(rule.road, rand, solo);
   const breaks = rule.last.breaks.map((m) => m + (rand() * 2 - 1) * rule.last.jitter);
   const yard = Math.min(tins - 1, Math.floor(rand() * tins));
+
+  const reels = reelsOf(programme);
+  let round = reels.road;      // the scenes of the reel that is on
+  let reel = beginsAt(round, 'fire');   // the second of it at which it was last light: a run begins with a shot over the maize
+  let lit = 0;                 // ...and when that was
 
   let t = 0;
   let state = 'road';
@@ -279,6 +286,7 @@ export function createFilmCore(rule, { rand, solo = false, from = 0, power = fal
   }
   function dark(of, total) {
     turnTo('dark', of);
+    reel = goesOn(round, reel + t - lit, state === 'last' ? 0 : SEEN);
     lasts = long;
     budget = total;
     freeIn = rule.turn.time;
@@ -287,6 +295,7 @@ export function createFilmCore(rule, { rand, solo = false, from = 0, power = fal
   function play() {
     const of = kind;
     turnTo('play', null);
+    lit = t;
     say('light', { kind: of });
   }
   function handOff() { hand = 0; touched = false; whose = null; idle = 0; asked = null; wait = 0; }
@@ -393,6 +402,10 @@ export function createFilmCore(rule, { rand, solo = false, from = 0, power = fal
       const by = past(hand, rule.gen.time) ? whose : 'itself';
       can = 'in';
       gen = 'runs';
+      // R4: whoever was quick to the machine has had the generator's dark in the place of one of the road's that was
+      // still to come. That one comes no more: it would begin in the second in which the station is open again, on
+      // those who set out along the dyke just then, and nobody would see them walk.
+      next = Math.max(next, rule.road.power);
       asked = null;
       say('power', { by });
       play();
@@ -458,6 +471,8 @@ export function createFilmCore(rule, { rand, solo = false, from = 0, power = fal
     }
     if (!past(over, L)) return false;
     state = 'last';
+    round = reels.last;
+    reel = -TITLE;
     ran = 0;
     say('reel', { by: whose });
     return mended();
@@ -642,6 +657,8 @@ export function createFilmCore(rule, { rand, solo = false, from = 0, power = fal
       gen, can, tin, yard, hand: clamp01(hand / (state === 'road' ? rule.gen.time : rule.change.time)),
       number: state === 'leader' ? rule.change.leader - counted + 1 : null, asked, seated, keeping: state === 'leader' || (state === 'last' && !gone),
       door: state === 'over' && counted > 0 ? DOOR[counted - 1] : null, budget: free() ? budget : 0, late, more, next, broken,
+      // What is on the sheet is counted from these (onSheet of src/campaign/filmscenes.js): `from`, s of the round `round`.
+      programme, round, from: reel,
     };
   }
 

@@ -164,6 +164,23 @@ function makeDrumTexture(renderer) {
   return texture;
 }
 
+const painted = new WeakMap();
+
+/**
+ * That paint for one more set of drums: a texture of the set's own over the one picture of the page (the
+ * renderer), which lies on the graphics card once and is never taken off it. The renderer draws all shadows with
+ * one material, which still points at the paint of the last drum: a set that took its picture with it had it put on
+ * the card once more with the next shadow, and then nobody was left to take it off again. (A texture of its
+ * own, because making one draws random numbers: a run with a seed is the run it was.)
+ */
+function drumPaint(renderer) {
+  const first = painted.get(renderer);
+  if (first) return first.clone();
+  const texture = makeDrumTexture(renderer);
+  painted.set(renderer, texture);
+  return texture;
+}
+
 /** Ribbed drum with a recessed lid and a bung cap, base centred on the origin. */
 function makeDrumGeometry() {
   const side = new THREE.LatheGeometry([
@@ -247,7 +264,7 @@ export function createBarrels(ctx, world = ctx.world, parent = ctx.scene) {
   const count = spots.length;
 
   // ---- visuals -----------------------------------------------------------------------------
-  const drumTexture = makeDrumTexture(ctx.renderer);
+  const drumTexture = drumPaint(ctx.renderer);
   const drums = new THREE.InstancedMesh(
     makeDrumGeometry(),
     // A little of the paint is emissive so the red and the hazard tape stay readable in shadow.
@@ -591,14 +608,13 @@ export function createBarrels(ctx, world = ctx.world, parent = ctx.scene) {
 
   /**
    * The set goes for good, with the chapter it stands in (src/campaign/index.js, drop()): what it
-   * holds of the graphics card is given back, and it hears of no wave any more. Its meshes hang
-   * under the chapter's group, which leaves the scene with the world. The arena's set stays.
+   * holds of the graphics card is given back (the paint stays, all sets share it), and it hears of no
+   * wave any more. Its meshes hang under the chapter's group, which leaves the scene with the world. The arena's set stays.
    */
   function dispose() {
     unhear();
     drums.geometry.dispose();
     drums.material.dispose();
-    drumTexture.dispose();
     drums.dispose();
     flameGeometry.dispose();
     flameMaterial.map.dispose();

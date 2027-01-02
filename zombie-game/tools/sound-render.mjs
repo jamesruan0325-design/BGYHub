@@ -47,6 +47,7 @@
 //      fails sinks to seven tenths of its pitch: read from the samples, before the tell and just before the dark
 //  11  the counts and the full scale of the fifth for that chapter's own minute, and never more than three long voices
 // Exit code 0 when every check that ran holds.
+import { STRAINS } from '../src/campaign/filmtape.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -194,11 +195,11 @@ try {
   const old = rows.find((r) => r.role === 'filmShot');
   if (old && pistol) say(9, pistol.punch - old.punch >= 5 && pistol.punch - old.punch <= 9 && old.band.low >= 380, `the film's shot is ${fixed(pistol.punch - old.punch)} dB under one's own pistol on the ground; its energy lies between ${old.band.low} and ${old.band.high} Hz, the pistol's between ${pistol.band.low} and ${pistol.band.high}`);
   else say(9, null, 'needs the film\'s shot and the pistol');
-  if (strains.length === 5 && fails) {
+  if (strains.length === Object.keys(STRAINS).length && fails) {
     const f = fails.facts;
     say(10, strains.every((r) => r.band.low >= 380 && r.band.high <= 3300) && Math.abs(f.beforeShare - 1) < 0.01 && Math.abs(f.endShare - f.asked) < 0.02,
       `the strains lie between ${Math.min(...strains.map((r) => r.band.low))} and ${Math.max(...strains.map((r) => r.band.high))} Hz; before the tell the pitch is ${f.beforeShare} of what is written, just before the dark ${f.endShare}`);
-  } else say(10, null, 'needs the five strains and the one that fails');
+  } else say(10, null, 'needs every strain and the one that fails');
   const ground = minutes.find((m) => m.name === 'film-squad');
   if (ground) {
     say(11, ground.livePeak <= 24 && ground.ownPeak <= 16 && ground.cuePeak <= 4 && ground.longPeak <= 3 && ground.longPeak > 0 && ground.full === 0 && ground.peakSample < 1,

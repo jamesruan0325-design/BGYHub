@@ -1161,6 +1161,11 @@ html:lang(en) #hud-root :is(.cg-goal-text, .cg-down-way) .sep { --sep-dot: .09em
 }
 @media (max-height: 460px) and (min-width: 480px) {
   .stats { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  /* The row for the audience is one more than a low window has room for: everything above and below it stands closer. */
+  .report:has(> .show:not([hidden])) { gap: .35rem; padding-block: .5rem .6rem; }
+  .report:has(> .show:not([hidden])) .stats { row-gap: .4rem; padding: .45rem 0; }
+  .show:not(.is-none) { padding-bottom: .4rem; }
+  .show.is-none { padding-block: .25rem; }
   .settings { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 1.4rem; align-items: stretch; }
   .field { grid-column: 1 / -1; }
   .field--switch { grid-column: auto; }
@@ -1415,14 +1420,14 @@ html:lang(en) :lang(zh) {
   --font-caps: "Noto Sans SC", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "WenQuanYi Micro Hei", "WenQuanYi Zen Hei", system-ui, sans-serif;
   --font-display: "Ma Shan Zheng", "Xingkai SC", "STXingkai", "华文行楷", "Noto Sans SC", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
 }
-html:lang(en) :is(.boot, .eyebrow, .btn, .stamp, .report-label, .stats dt, .field > label, .field > legend, .seg label, .manual-title,
+html:lang(en) :is(.boot, .eyebrow, .btn, .stamp, .report-label, .show-label, .stats dt, .field > label, .field > legend, .seg label, .manual-title,
   .keys dd, .keys dt, .wave-plate, .boss-name, .boss-warn, .banner-main, .banner-sub, .count-label, .score-label, .combo-count, .pop-tag,
   .unlock-label, .unlock-name, .chip, .ammo-name, .tip, .coach) {
   font-family: var(--font-caps); font-stretch: 75%; text-transform: uppercase;
 }
 html:lang(en) :is(.boot, .manual-title, .count-label) { letter-spacing: .2em; }
 html:lang(en) :is(.eyebrow, .report-label, .score-label, .unlock-label, .banner-sub, .wave-prep) { letter-spacing: .14em; }
-html:lang(en) :is(.btn, .stamp, .stats dt, .field > label, .field > legend, .keys dd, .keys dt, .wave-no, .wave-tag, .wave-left,
+html:lang(en) :is(.btn, .stamp, .show-label, .stats dt, .field > label, .field > legend, .keys dd, .keys dt, .wave-no, .wave-tag, .wave-left,
   .boss-warn, .combo-count, .unlock-name, .chip, .ammo-name, .tip, .coach) { letter-spacing: .08em; }
 html:lang(en) :is(.seg label, .pop-tag, .banner-main) { letter-spacing: .04em; }
 html:lang(en) .boss-name { letter-spacing: .02em; white-space: nowrap; }
@@ -2045,6 +2050,52 @@ html:lang(en) #fatal { text-wrap: balance; }
 .end-lamp .cg-shape { width: 100%; height: 100%; fill: var(--ash); opacity: .45; }
 .end-lamp.is-lit { border-color: var(--mate); background: radial-gradient(circle, color-mix(in srgb, var(--mate) 38%, transparent) 0, transparent 72%); box-shadow: 0 0 .5rem color-mix(in srgb, var(--mate) 55%, transparent); }
 .end-lamp.is-lit .cg-shape { fill: var(--mate); opacity: 1; }
+
+/* The result's row for the audience of chapter 2: the sheet with the heads before it, how many were disturbed, and
+   what that is beside other runs. Nobody: a ticket of light paper, stamped with what a picture house calls it. */
+.show { display: flex; flex-wrap: wrap; align-items: center; gap: .2rem .9rem; width: 100%; box-sizing: border-box; padding: 0 0 .7rem; border-bottom: 1px solid var(--rule); }
+.show[hidden] { display: none; }
+.show-pic { flex: none; width: 4.6rem; height: 2.42rem; }
+.show-poles { fill: none; stroke: var(--ash); stroke-width: 1.4; }
+.show-sheet { fill: #dfe6d8; }
+.show-film { fill: #3c4a4a; }
+.show-head path { fill: #0b1014; stroke: #47555c; stroke-width: .7; }
+.show-head .show-eyes { display: none; fill: #ffb45c; stroke: none; }
+.show-head.is-turned path { fill: #59665f; stroke: #0b1014; }
+.show-head.is-turned .show-eyes { display: block; fill: #ffd27a; stroke: none; }
+.show-words { display: flex; flex-direction: column; gap: .1rem; min-width: 0; }
+.show-label { color: var(--ash); font-size: var(--fs-micro); font-weight: 700; letter-spacing: .2em; white-space: nowrap; }
+.show-count { color: var(--ash); font-size: var(--fs-small); line-height: 1.1; }
+.show-count b { margin-right: .15em; color: var(--bone); font-size: var(--fs-title); font-weight: 400; }
+.show-best { margin-left: auto; align-self: flex-end; color: var(--ash); font-size: var(--fs-small); white-space: nowrap; }
+.show :is(.show-none, .show-count, .stamp, .show-best)[hidden] { display: none; }
+.show.is-none {
+  --hole: .42rem;
+  padding: .5rem 1.1rem; border: 0; color: #1a1712; text-shadow: none;
+  background: linear-gradient(100deg, #e9ddbd, #f1e8d0 42%, #e2d3ab);
+  -webkit-mask: radial-gradient(circle var(--hole) at 0 50%, transparent 97%, #000) left / 51% 100% no-repeat, radial-gradient(circle var(--hole) at 100% 50%, transparent 97%, #000) right / 51% 100% no-repeat;
+  mask: radial-gradient(circle var(--hole) at 0 50%, transparent 97%, #000) left / 51% 100% no-repeat, radial-gradient(circle var(--hole) at 100% 50%, transparent 97%, #000) right / 51% 100% no-repeat;
+}
+.show.is-none .show-poles { stroke: #6b5f48; }
+.show.is-none .show-sheet { fill: #fffdf2; stroke: #6b5f48; stroke-width: .6; }
+.show.is-none .show-words { padding-left: .9rem; border-left: .1rem dashed rgb(107 95 72 / .55); }      /* where the stub is torn off */
+.show.is-none .show-label { color: #5d523d; }
+.show-none { font-size: var(--fs-lead); font-weight: 700; line-height: 1.2; letter-spacing: .08em; white-space: nowrap; }
+/* (An upright phone: the picture and the words side by side, and the stamp or the best of the other runs under them. The
+   narrowest has no room for the picture on the ticket.) */
+@media (max-width: 479px) {
+  .show:not([hidden]) { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: .3rem .7rem; }
+  .show-pic { width: 3.9rem; height: 2.05rem; }
+  .show.is-none { padding: .6rem .8rem .65rem; }
+  .show.is-none .show-words { padding-left: .6rem; }
+  .show-label { letter-spacing: .08em; }
+  .show :is(.stamp, .show-best) { grid-column: 1 / -1; justify-self: end; }
+}
+@media (max-width: 374px) {
+  .show.is-none .show-pic { display: none; }
+  .show.is-none .show-words { grid-column: 1 / -1; padding-left: 0; border-left: 0; }
+}
+.show .stamp { margin: 0 0 0 auto; padding: .1em .45em .04em; border-color: #b3261b; color: #b3261b; font-size: var(--fs-title); }
 
 /* A notice of the loudspeaker is a sentence or two in a toast: set closer, on two lines at the most. */
 .toast.is-notice .toast-body { align-items: flex-start; }

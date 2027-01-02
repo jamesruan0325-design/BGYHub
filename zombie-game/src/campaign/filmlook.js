@@ -18,10 +18,12 @@ import { mulberry32 } from '../mathutil.js';
 import { CLOTH, createCloth } from './cloth.js';
 import { aside } from './levelworld.js';
 import { CELL_H, CELL_W, COLS, ROWS, paintStrip } from './filmpaint.js';
+import { createShedLook } from './shedlook.js';
 import { MACHINE, TIN_ASIDE, TIN_UP, WAY_ARM } from './village.js';
 import { VILLAGE_SIGN } from './villagesigns.js';
 
-export { PICTURES, pictureOf } from './cloth.js';
+export { PICTURES } from './cloth.js';
+export { pictureOf } from './filmscenes.js';
 
 const LENS_AHEAD = 0.6;                // m from the middle of the machine to the front of its lens
 /**
@@ -150,7 +152,8 @@ function fanOf() {
 /**
  * @param {object} ctx      the shared context: `arena.world.shared` and `scene` are lent
  * @param {object} chapter  {level, world, fields}: the level's `film` says where the sheet hangs
- * @returns {{begin: Function, step: Function, end: Function, drop: Function, picture: string|null, light: number}}
+ * @returns {{begin: Function, step: Function, end: Function, drop: Function, picture: string|null, light: number, shades: number}}
+ *   shades: how many stand in the greenhouses whose lamps burn (src/campaign/shedlook.js)
  */
 export function createFilmLook(ctx, chapter) { return aside(() => makeLook(ctx, chapter)); }     // made aside: what is added to it moves no run (src/campaign/levelworld.js)
 
@@ -323,6 +326,11 @@ function makeLook(ctx, chapter) {
     id: `way${i}`, x, z: z - WAY_ARM,
     metres: chapter.fields.metresAt(x, z + 1.5) ?? chapter.fields.metresAt(x, z - 1.5) ?? Infinity,
   }));
+  // ---- the greenhouses whose lamps burn, and who stands in them ----
+  const sheds = createShedLook(ctx, chapter, { calm: still });
+  if (sheds) group.add(sheds.group);
+  world.sheds = sheds;                // what the sounds hear of them, and who asks how many stand there
+
   world.group.add(group);
 
   // ---- the arena's air, lent: how it was before ----
@@ -363,10 +371,13 @@ function makeLook(ctx, chapter) {
       const dx = film.sheet.x - eye.x;
       const dz = film.sheet.z - eye.z;
       const far = Math.hypot(dx, dz) || 1;
-      const k = Math.min(far, GLOW.far) / far;
+      // (And behind the sheet with all its width: it is turned to the eye, and half of it would stand before a sheet that is seen
+      // from the side, and wash out what is on it.)
+      const stands = Math.min(far + 0.5 + (CLOTH.w / 2) * Math.abs(dx) / far, GLOW.far);
+      const k = stands / far;
       glow.position.set(eye.x + dx * k, 0, eye.z + dz * k);
       glow.rotation.y = Math.atan2(-dx, -dz);
-      const s = Math.min(1, far / GLOW.far);
+      const s = stands / GLOW.far;
       glow.scale.set(GLOW.wide * s, GLOW.high * s, 1);
       glowMaterial.color.copy(glowColor.copy(tint.film).lerp(tint.brown, b)).multiplyScalar(GLOW.share * l * (1 - g));
     }
@@ -420,6 +431,7 @@ function makeLook(ctx, chapter) {
       };
     }
     cloth.begin();
+    if (sheds) sheds.begin();
     guide.on = null;
     guide.level = 0;
     step(0, f, at);
@@ -463,9 +475,11 @@ function makeLook(ctx, chapter) {
     signal('room', f.door === null ? 0 : 1);
     lead(dt, f, metres);
     light(dt);
+    if (sheds) sheds.step(dt, f);
   }
 
   function end() {
+    if (sheds) sheds.end();
     if (!lent) return;
     lent.hemi.intensity = lent.was;
     if (lent.moon) lent.moon.intensity = lent.moonWas;
@@ -478,9 +492,11 @@ function makeLook(ctx, chapter) {
   function drop() {
     end();
     group.removeFromParent();
+    if (sheds) sheds.drop();
+    world.sheds = null;
     for (const x of mine) x.dispose();
     mine.length = 0;
   }
 
-  return { begin, step, end, drop, group, get picture() { return cloth.picture; }, get light() { return cloth.light; } };
+  return { begin, step, end, drop, group, shades: sheds ? sheds.shades : 0, get picture() { return cloth.picture; }, get light() { return cloth.light; } };
 }

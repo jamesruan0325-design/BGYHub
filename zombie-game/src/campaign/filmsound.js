@@ -20,13 +20,13 @@
 // Nothing here changes the game, and what varies comes from the sound part's own numbers.
 import { CONFIG } from '../config.js';
 import { clamp01, lerp } from '../mathutil.js';
-import { STRAINS, TAPE_ORDER } from './filmtape.js';
-import { pictureOf } from './filmlook.js';
+import { STRAINS, tapeOrder } from './filmtape.js';
+import { FIRST, TALES, pictureOf, reelsOf } from './filmscenes.js';
 
 /** The strain that goes with a picture: `last`: of the last reel; `round`: how often people have walked on the sheet before. Null: none. */
 export function strainOf(picture, last, round) {
   if (picture === 'title') return 'title';
-  if (picture === 'fire') return 'fire';
+  if (picture === 'fire' || TALES.includes(picture)) return picture;
   if (picture !== 'walk') return null;
   return last ? 'last' : round % 2 ? 'walk2' : 'walk';
 }
@@ -68,11 +68,12 @@ export function createFilmSound(ctx, host, ears) {
   let door = null;
   let rows = [];                 // the maize: whoever walks along it brushes it
   let laid = false;
+  let order = [];                // of the tapes of this run's film
   let clock = 0;
 
   const long = { tune: null, near: null, crickets: null };        // handles of the three
   const wait = { tune: 0, near: 0, crickets: 0 };                 // s until one that is wanted is asked for
-  let played = 0;                // s of the film since it was last light, or since the run began in the middle of it
+  let played = 0;                // s of the film since it was last light, or since the run began
   let scene = null;              // the picture, the seconds it has been on, and the strain with it
   let sceneT = 0;
   let strain = null;
@@ -88,6 +89,7 @@ export function createFilmSound(ctx, host, ears) {
   let leavesIn = 0;              // m to the next brush of leaves
   let breaths = new WeakMap();   // who breathed at the player, and when
   let shots = 0;
+  let sheds = null;
   const was = { x: 0, z: 0 };
 
   const film = () => host.part('film');
@@ -107,8 +109,8 @@ export function createFilmSound(ctx, host, ears) {
     door = { x: (r[0] + r[2]) / 2, y: 1.5, z: (r[1] + r[3]) / 2 };
     rows = (level.solids || []).filter((s) => s.look === 'crop').map((s) => s.r);
     laid = false;
-    clock = sceneT = at = caught = 0;
-    played = S.opens;
+    order = [];
+    clock = sceneT = at = caught = played = 0;
     rounds = shots = 0;
     scene = strain = null;
     begun = handOn = false;
@@ -119,6 +121,9 @@ export function createFilmSound(ctx, host, ears) {
     breaths = new WeakMap();
     was.x = player.pos.x;
     was.z = player.pos.z;
+    // Whoever stands in a lit greenhouse: fingers on the film, and how they turn (src/campaign/shedlook.js says when).
+    sheds = (chapter.world && chapter.world.sheds) || null;
+    if (sheds) sheds.onCue = (id, params, pos) => cue(id, params, pos);
   }
 
   /** One of the three stops, over `fade` seconds. */
@@ -353,8 +358,9 @@ export function createFilmSound(ctx, host, ears) {
     const part = film();
     const road = ears.road();
     if (!part || !part.on) return;
-    if (!laid && road) laid = road.tapes(TAPE_ORDER, S.lay);
     const s = part.core.snapshot();
+    if (!order.length) order = tapeOrder(reelsOf(s.programme || FIRST));
+    if (!laid && road) laid = road.tapes(order, S.lay);
     const plays = s.plays;
     const inside = moods[host.run.zone] === 'safe';
     const rate = s.film === 'tell' ? tellRate(s.since, lasts, S.sink) : 1;
@@ -376,6 +382,8 @@ export function createFilmSound(ctx, host, ears) {
 
   function end() {
     stop(0.1);
+    if (sheds) sheds.onCue = null;
+    sheds = null;
     level = null;
     sinking = [];
     roll = -1;

@@ -37,6 +37,7 @@ import {
 } from './spawns.js';
 import { createBodySight } from './sight.js';
 import { isApart } from '../minds.js';
+import { fileOf } from './filmwalk.js';
 
 // How an ordered zombie and a Stander come into the world (src/zombies.js): on their feet at
 // once. The objects are shared by every call; the horde only reads them.
@@ -191,7 +192,8 @@ export function createRoad(ctx, host) {
     sealed = !!resume && checkpoint.sealed === true;
     const draws = pacing.reset(reset);
     spawns.clear();
-    standers = createStanders(c.level, draws.standers, D.standers, resume ? { from: host.run.metres, lit: burns } : { lit: burns });
+    // (Where a few of them walk to a film, they do in every run, and the run has no more of them for that.)
+    standers = createStanders(c.level, fileOf(draws.standers, c.level.film ? c.level.film.walk : null, D.standers.sure), D.standers, resume ? { from: host.run.metres, lit: burns } : { lit: burns });
     cull = createCull(D.behind);
     still = c.level.film ? createCull(cfg.film.behind) : cull;
     sleepers.length = 0;
@@ -333,7 +335,7 @@ export function createRoad(ctx, host) {
       z.yaw = s.yaw;
       z.fx = s.dirX;
       z.fz = s.dirZ;
-      if (plays) plays.seat(z);
+      if (plays) plays.seat(z, s.index);
       sleepers.push({ index: s.index, type: s.type, x: s.x, z: s.z, dirX: s.dirX, dirZ: s.dirZ, awake: false, zombie: z });
       stats.standing += 1;
       stats.types[s.type] += 1;
@@ -395,7 +397,13 @@ export function createRoad(ctx, host) {
   /** The film sets one free, or somebody has woken it (`why`): no neighbour of it hears of that. */
   function wake(zombie, why) {
     const record = sleeperOf(zombie);
-    if (record) { record.woke = why; rouse(record); return; }
+    if (record) {
+      record.woke = why;
+      record.x = zombie.pos.x;         // it may have walked
+      record.z = zombie.pos.z;
+      rouse(record);
+      return;
+    }
     if (!zombies.wake(zombie)) return;
     stats.woke[why] = (stats.woke[why] || 0) + 1;
     events.emit('campaign:wake', { why, index: null, type: zombie.type, x: zombie.pos.x, z: zombie.pos.z });
@@ -517,6 +525,7 @@ export function createRoad(ctx, host) {
     // Behind is behind the player: the companions keep to the player, and a companion who has
     // fallen back must not have what follows them taken out from behind their back.
     const rear = host.run.metres;
+    const plays = film();
     for (let i = list.length - 1; i >= 0; i--) {
       const z = list[i];
       // The journey's own three are made and taken away by their own part (src/campaign/specials.js).
@@ -532,11 +541,12 @@ export function createRoad(ctx, host) {
         takeOut(z, lost ? 'lost' : 'behind');
       } else if (stuck >= R.stuck.after && !seen) {
         // It has stood against something for that long and nobody watches: it is taken out, and
-        // one of its kind is ordered again from a hidden place on the side it was on.
+        // one of its kind is ordered again from a hidden place on the side it was on. While a film plays
+        // nobody comes (calm() above calls off who still waits then): what the player had woken is gone.
         const side = at !== null && at < rear ? 'behind' : 'ahead';
         const type = z.type;
         takeOut(z, 'stuck');
-        spawns.take([{ kind: 'spawn', type, side, why: 'stuck' }]);
+        if (!plays || !plays.core.plays) spawns.take([{ kind: 'spawn', type, side, why: 'stuck' }]);
       }
     }
   }

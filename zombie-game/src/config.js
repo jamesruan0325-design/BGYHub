@@ -312,6 +312,10 @@ export const CONFIG = {
     // chapter is built, once a page. With 0 nothing of the yard is built, drawn or drawn at random:
     // the older form, which the tools still play for comparison.
     yard: 1,
+    // Which form a chapter's ground has where its way comes in several (src/campaign/level.js, forms). 0: today's the
+    // first time and another with every run that is begun after it, which the save keeps. For the tools, a figure for each
+    // stretch: 23 is the second form of the first and the third of the second. Read when a run begins.
+    form: 0,
     // How a chapter is drawn (src/campaign/levelworld.js). A material with more triangles than
     // bucketTriangles in the whole chapter is one mesh for each sector, any other one mesh for the
     // chapter. The number is high on purpose: a frame of a chapter is short of draw calls long
@@ -691,6 +695,10 @@ export const CONFIG = {
         away: 4, far: 110,
       },
     },
+    // Which pictures that film shows between its walkers and its wolves (src/campaign/filmscenes.js). 0: each run its
+    // own, which the save keeps. For the tools, a figure for each: 31 is the third and the first of TALES on
+    // the road, and the other two on the last reel.
+    programme: 0,
     // The film of chapter 2 (src/campaign/film-core.js, src/campaign/film.js): while it plays the dead
     // stand and watch it, when it stops they come. Metres, seconds, shares; every number with the
     // name of the rule it is the start of. Read when a run begins; nothing here is read in a level
@@ -701,7 +709,18 @@ export const CONFIG = {
       tell: { road: 3, ground: 2.5 },                          // L6, D12: from the first sign to the dark
       turn: { road: 25, ground: 60, time: 1.2, wait: 0.8 },    // L7: who is within so many metres of a survivor turns to the nearest in `time`, each after up to `wait`; nobody sets out before `time`
       free: { per: 2, every: 0.4 },                            // L8: of those who have turned one more sets out every so often while fewer than `per` for each survivor on their feet hunt
-      held: { foot: 0.4, turn: [0.3, 1.5], mid: 1.5, aside: 0.55 },   // L9: how long a foot stays in the air, and the turn back to the sheet; nearer than `mid` to the middle of an opening of the maize it steps `aside` in that turn
+      // L9: how long a foot stays in the air, and the turn back to the sheet; nearer than `mid` to the middle of an opening
+      // of the maize it steps `aside` in that turn. Whom the player wakes within `spares` of that is not told as disturbed:
+      // so long the light takes to come up (`fade`), and so long somebody who was shooting needs to see that it has.
+      held: { foot: 0.4, turn: [0.3, 1.5], mid: 1.5, aside: 0.55, spares: 0.6 },
+      // Those who walk on the dyke: none of them is one more than stood there before, and while the film plays they see and
+      // hear no more than those who stand (src/campaign/filmwalk.js; who they are and where is the level's film.walk).
+      // `pace` m/s, each its own, and by a share of `sway` uneven; every so often (`rest.every` s) one stands still for a
+      // moment. After a dark one sets out again so long after the light (`again`). `keep`: m from the player it keeps as
+      // it walks, more than those at which its head comes round (touch.shows); `mates`: m from a companion, who often
+      // stand before the player and would bar the dyke at more; `apart`: m from another of the dead, and `close` where they
+      // leave no way at that (they touch at 0.76); where there is none for so many seconds (`gives`) it stays and watches.
+      walk: { pace: [0.75, 1], sway: 0.15, rest: { every: [6, 16], time: [0.6, 1.8] }, again: [1.2, 3.5], keep: 1.9, mates: 1.2, apart: 1, close: 0.8, gives: 6 },
       behind: { metres: 25, unseen: 0.5, lost: 2 },            // one that stands and watches is taken out sooner than one that hunts (director.behind): after every light a crowd stands behind the squad, and the audience needs its places
       fade: 0.6,                                               // light to dark and dark to light, never quicker
       // R1: the darks of the road, in their order: who comes with each, the share of runners among
@@ -914,8 +933,11 @@ export const CONFIG = {
         // Before a sheet (src/campaign/filmtalk.js), metres unless it says otherwise. first: seconds into the run at which
         // it is said why one walks. view: radians to either side of the look in which a thing is before the player. backs:
         // to one who watches. sheet: from where the picture is seen over the walls. slab, lamp: to the stone, and to the
-        // village's lamp. beside: to the companion who speaks because they stand nearest.
-        film: { first: 1.5, view: 0.9, backs: 14, sheet: 118, slab: 14, lamp: 14, beside: 20 },
+        // village's lamp. beside: to the companion who speaks because they stand nearest. walkers: to those who walk while
+        // they watch. store: from the storehouse's door, within which nobody calls any more that they are coming.
+        // before: to the line on the ground, from where no remark is begun that would hold up what is said there. calm:
+        // seconds since anybody of the squad fired, before which nobody says how quiet the way has been.
+        film: { first: 1.5, view: 0.9, backs: 14, sheet: 118, slab: 14, lamp: 14, beside: 20, walkers: 34, store: 8, before: 18, calm: 10 },
       },
       blip: { gain: 0.05, note: 0.07, gap: 0.085, notes: { zhou: [196, 247], hui: [330, 415], shitou: [523, 659] } },
     },
@@ -1193,8 +1215,7 @@ export const CONFIG = {
       dip: { reach: 60, at: [0.1, 0.5], width: 0.24, depth: 0.3, fall: 0.2, rise: 0.4 },
       // The chapter before the sheet (src/campaign/filmsound.js). hornY, machineY, genY: the heights the loudspeaker,
       // the machine and the generator are heard from. sink: the share of its pitch and speed to which a failing film
-      // sinks. opens: s of the film that have run when a run begins: its wolves' scene is just on, so that the first thing
-      // heard over the maize is a shot. shotAt: the second of that scene at which it falls (as on the sheet). rise: s in
+      // sinks. shotAt: the second of the wolves' scene at which the old man's shot falls (as on the sheet). rise: s in
       // which the tune comes up when the chapter begins. lay: ms of a frame that go into writing the tapes, until they
       // are whole. machine, gen: metres within which each is heard. caught: s after the generator has caught until its
       // own sound follows. crickets: they come back `after` s of light, in `rise`, and are `inside` as loud under a
@@ -1203,7 +1224,7 @@ export const CONFIG = {
       // so many `metres` walked within `reach` m of a row, by whoever is faster than `speed`. breath: s before the same
       // one breathes at the player again. roll: s the storehouse's door is on its way up. cross: s from bed to bed.
       film: {
-        hornY: 6.4, machineY: 1.2, genY: 0.7, sink: 0.7, opens: 14, shotAt: 5, rise: 1.6, lay: 2.5, machine: 24, gen: 95, caught: 1.3, cross: 1.2, roll: 0.9, breath: 6,
+        hornY: 6.4, machineY: 1.2, genY: 0.7, sink: 0.7, shotAt: 5, rise: 1.6, lay: 2.5, machine: 24, gen: 95, caught: 1.3, cross: 1.2, roll: 0.9, breath: 6,
         crickets: { after: 1.6, rise: 2.8, inside: 0.25 },
         crowd: { near: 32, ground: 60, last: 4, reach: 36, every: 0.62 },
         leaves: { reach: 0.5, metres: [1.1, 2], speed: 1 },

@@ -30,7 +30,9 @@
 //                                                      left with it, and left: the ids of who lay on the ground or was
 //                                                      dead then. It is sent with the end screen: after the scene
 //                                                      in which that bus drives away. One finished behind the storehouse's
-//                                                      door has view 'store'
+//                                                      door has view 'store', disturbed: how many of those who watch the film
+//                                                      the player has disturbed, and fewest: the fewest of any finished run
+//                                                      before it, or null; neither where the run does not know its number
 //  campaign:scene    { key, who, seconds }              somebody says something in the scene a chapter ends with
 //                                                      (src/campaign/storeout.js): key: the line in the string table, who: whose
 //                                                      name goes before it (campaign.squad.name.*), seconds: until the next one.
@@ -152,6 +154,9 @@
 //                                                      beginning, and the save keeps a place on the way of another chapter
 //  campaign:film     { phase, ... }                     the film of a chapter that plays before a sheet (src/campaign/film.js).
 //                                                      `by` is 'you', 'mate' (then `who`, a companion's id) or 'itself'.
+//                                                      'shed' {n, why: 'shot'|'blast'}: a shadow in a lit
+//                                                      greenhouse was hit and sinks, the n-th of this try
+//                                                      (src/campaign/shedlook.js).
 //                                                      'tell' {kind, seconds}: it is about to stop, in so many seconds; kind
 //                                                      'road'|'gen'|'tail'|'break'. 'dark' {kind}: it has stopped ('own': the
 //                                                      player's hand did it, 'ran': it ran out). 'light' {kind}: it plays again,
@@ -169,7 +174,10 @@
 //                                                      the companion at it, null: nobody is, it runs by itself). 'over': the
 //                                                      film has ended. 'turn': they all turn. 'door' {share:'line'|'hand'|'open'}:
 //                                                      what one sees of the storehouse's door. 'touch' {x, z}: the player's body
-//                                                      has woken one. 'shot' {n, blast, x, z}: a shot or a blast has woken n
+//                                                      has woken one. 'shot' {n, blast, x, z}: a shot or a blast has woken n.
+//                                                      'disturbed' {n, why:'touch'|'shot'|'blast'|'hurt'}: the player has woken
+//                                                      one that watched while it played; n of them so far, on the way that led
+//                                                      here (one event for each; none where the number is not known)
 //  campaign:goal     { id, key, place, from }           what the player is to do next has changed, or the named place
 //                                                      it lies at: id 'gear'|'raise'|'go'|'start'|'hold'|'pass'|'end'|'close'|
 //                                                      'north'|'bus'|'engine'|'wheel'|'driver'|'back'|'door'|'board'|

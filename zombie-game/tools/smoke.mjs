@@ -2137,6 +2137,7 @@ async function roadStage(page, pass) {
   }
   // A page of four has a chapter after this one: its first button leads there, and Enter with it. A page of one has not.
   const onward = tidied(filled(lang, 'campaign.end.nextChapter', { name: wording(lang, 'campaign.chapter.c2') }));
+  check('road: ... and no row for an audience, where there is none', !(await visible(page, '#end-show')));
   check('road: it says what comes next, and offers to walk it again or to quit', (FOUR ? !(await visible(page, '#end-next')) && await visible(page, '#btn-next') && (await reads(page, '#btn-next-text')) === onward : await visible(page, '#end-next') && !(await visible(page, '#btn-next')))
     && await visible(page, '#btn-walk') && await visible(page, '#btn-quit')
     && !(await visible(page, '#btn-retry')) && !(await visible(page, '#end-checkpoint')) && r.focus === (FOUR ? 'btn-next' : 'btn-quit'), `the first button reads ${quote(await reads(page, '#btn-next-text'))}, focus on ${r.focus || 'nothing'}`);
@@ -2534,14 +2535,22 @@ async function lastReel(page, pass, { press, untilRoad }) {
   const inside = await page.evaluate(() => ({ lamps: [...document.querySelectorAll('#end-lamps .end-lamp')].filter((el) => !el.hidden).length, lit: document.querySelectorAll('#end-lamps .end-lamp.is-lit:not([hidden])').length, portal: !!window.__game.ctx.portal }));
   // (A page for a site says nothing of a chapter that is still being made: tools/build.mjs --portal.)
   check('reel: ... with a lamp for each of the four, lit for those who got in, and what comes next', inside.lamps === CONFIG.campaign.squad.size && inside.lit >= 1 && (await visible(page, '#end-next')) === !inside.portal && !(await visible(page, '#btn-next')) && r.focus === 'btn-quit', `${inside.lit} of ${inside.lamps} lit, focus on ${r.focus || 'nothing'}`);
+  // Its row for the audience: how many the walk disturbed, or that it was nobody, in the page's language.
+  const show = await page.evaluate((key) => {
+    const up = (sel) => { const el = document.querySelector(sel); return !!el && !el.hidden && el.getBoundingClientRect().width > 0; };
+    const says = (sel) => (up(sel) ? document.querySelector(sel).textContent.replace(/\s+/g, ' ').trim() : '');
+    return { film: window.__game.campaign.snapshot().film.disturbed, kept: JSON.parse(window.localStorage.getItem(key)).chapters.c2.disturbed, up: up('#end-show'), count: says('#end-show-count'), none: says('#end-show-none'), full: says('#end-show-full'), best: says('#end-show-best'), turned: document.querySelectorAll('#end-show .show-head.is-turned').length };
+  }, ROAD_KEY);
+  check('reel: ... and with how many of the audience were disturbed, which is kept', Number.isInteger(show.film) && show.up && show.kept === show.film && show.turned === Math.min(5, show.film) && show.best === (show.film === 0 ? '' : wording(lang, 'campaign.result.c2.disturbed.fewer'))
+    && (show.film === 0 ? show.none === wording(lang, 'campaign.result.c2.disturbed.none') && show.full === wording(lang, 'campaign.result.c2.disturbed.full') && show.count === '' : show.count === tidied(filled(lang, 'campaign.result.c2.disturbed.count', { n: show.film })) && show.none === '' && show.full === ''), JSON.stringify(show));
   check('reel: ... and the chapter is kept as done, its place gone', r.kept === null && r.done.includes('c1') && r.done.includes('c2'), `checkpoint ${r.kept ? r.kept.id : 'none'}, done: ${r.done.join(', ')}`);
   await checkWording(page, pass, 'reel: finished');
   await shot(page, pass.touch ? 'mobile-reel-finished' : 'desktop-reel-finished');
   if (pass.touch) await page.tap('#btn-quit'); else await page.keyboard.press('Enter');
   check(`reel: ${pass.touch ? 'a tap' : 'Enter'} goes back to the title`, await untilMode(page, 'menu'));
   await frames(page);
-  const best = await page.evaluate((key) => { const c = JSON.parse(window.localStorage.getItem(key)).chapters.c2; return { time: c.best > 0 ? c.best : c.time, lamps: c.lamps }; }, ROAD_KEY);
-  check('reel: ... which has the chapter as finished, with its best time', (await chosen()) === 'c2' && (await reads(page, '#btn-campaign-line')) === tidied(filled(lang, 'campaign.squad.title.c2.done', { time: clockText(best.time), n: best.lamps })), quote(await reads(page, '#btn-campaign-line')));
+  const best = await page.evaluate((key) => { const c = JSON.parse(window.localStorage.getItem(key)).chapters.c2; return { time: c.best > 0 ? c.best : c.time, lamps: c.lamps, line: c.disturbed === 0 ? 'campaign.squad.title.c2.full' : 'campaign.squad.title.c2.done' }; }, ROAD_KEY);
+  check('reel: ... which has the chapter as finished, with its best time', (await chosen()) === 'c2' && (await reads(page, '#btn-campaign-line')) === tidied(filled(lang, best.line, { time: clockText(best.time), n: best.lamps })), quote(await reads(page, '#btn-campaign-line')));
 }
 
 /**

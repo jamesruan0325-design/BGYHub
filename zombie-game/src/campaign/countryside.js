@@ -13,6 +13,7 @@
 // is behind it. What makes one side brighter is the light over the threshing ground (src/campaign/levelworld.js).
 import * as THREE from 'three';
 import { ATLAS_SIZE, TINT, TUBE_WHITE } from '../world.js';
+import { ARCH, LIT, SHED_PINS } from './shedlook.js';
 import { VILLAGE_SIGN } from './villagesigns.js';
 
 const V = VILLAGE_SIGN;
@@ -57,6 +58,9 @@ const STANDS = {
   crop: { cards: ['maize', 'maize2'], wide: 1.36, high: 2.72, apart: 1.12, inset: 0.34, deep: 1.0, dark: 2.45, tint: 0xffffff, inside: 0xffffff },
   reed: { cards: ['reeds'], wide: 1.36, high: 2.72, apart: 0.86, inset: 0.3, deep: 0.62, dark: 1.62, tint: 0xd2c6a8, inside: 0xc8c8b4 },
 };
+
+/** What stands before the straight edge of a dark sheet: m from the edge to the middle of the nearest of them; each [how deep in the stand, as a share of where the sheet hangs; m on from there]; their light. */
+const EDGE = { over: 0.16, at: [[0.94, 0], [0.72, 0.42]], light: 0.8 };
 
 /**
  * Upright cards in one geometry. Each: {x, y, z, w, h, ry, rect, tint, flip?, lean?}: its foot's middle, the way it looks
@@ -118,6 +122,18 @@ function edge(env, k, what, ax, az, bx, bz, high = 1, wet = 0, free = [false, fa
     const s = from + (dark / sheets) * (i + 0.5);
     list.push({ x: ax + ux * s - ox * S.deep, y: -0.02 - wet, z: az + uz * s - oz * S.deep, w: dark / sheets + 0.02, h: S.dark * high + wet, ry, rect: V.inside, tint: S.inside, flip: i % 2 > 0 });
   }
+  // Where it ends it is a board with a straight edge, and whoever walks close by the corner sees past the plants to it: leaves
+  // stand before that edge and reach over it.
+  free.forEach((is, i) => {
+    if (!is || dark <= 0) return;
+    const s = i ? len - to - EDGE.over : from + EDGE.over;
+    const wide = Math.min(S.wide, 2 * ((i ? to : from) + EDGE.over - 0.02));          // and not out of the stand
+    for (const [deep, along] of EDGE.at) {
+      if (along > dark / 2) continue;
+      const t = s + (i ? -along : along);
+      list.push({ x: ax + ux * t - ox * deep * S.deep, y: -0.04 - wet, z: az + uz * t - oz * deep * S.deep, w: wide, h: S.high * high * 0.96 + wet * 0.5, ry: ry + (i ? 0.5 : -0.5) * along, rect: V[S.cards[i % S.cards.length]], flip: i > 0, tint: shade(S.tint, EDGE.light) });
+    }
+  });
   const n = Math.max(1, Math.round(len / S.apart));
   let way = env.rand() < 0.5 ? 1 : -1;
   for (let i = 0; i < n; i++) {
@@ -190,83 +206,95 @@ function tin(k, r, y, n) {
   }
 }
 
-// Half of a tunnel across, from its foot to its crown: metres out from the middle for a tunnel 8 m wide, and up.
-const ARCH = [[4, 0], [3.9, 1.25], [3.5, 2.05], [2.6, 2.62], [1.3, 2.95], [0, 3.05]];
+/** The film of a dark tunnel: over its hoops, and across either end. */
+function film(k, { cx, wide, z0, z1, hoops, point, tone }) {
+  const bays = hoops.length - 1;
+  const n = ARCH.length - 1;
+  const at = [];
+  const uv = [];
+  const [fx, fy, fw, fh] = V.film;
+  for (let i = 0; i < bays; i++) {
+    for (const side of [-1, 1]) {
+      for (let j = 0; j < n; j++) {
+        const [a, b] = side > 0 ? [hoops[i], hoops[i + 1]] : [hoops[i + 1], hoops[i]];
+        const corner = (hoop, m, u) => { at.push(...point(ARCH[m], hoop, side)); uv.push((fx + 1.5 + (fw - 3) * u) / ATLAS_SIZE, 1 - (fy + fh - 1.5 - ((fh - 3) * m) / n) / ATLAS_SIZE); };
+        const [u0, u1] = [(i % 2) / 2, (i % 2) / 2 + 0.5];
+        for (const [hoop, m, u] of [[a, j, u0], [b, j, u1], [b, j + 1, u1], [a, j, u0], [b, j + 1, u1], [a, j + 1, u0]]) corner(hoop, m, u);
+      }
+    }
+  }
+  const count = at.length / 3;
+  const skin = new THREE.BufferGeometry();
+  skin.setAttribute('position', new THREE.Float32BufferAttribute(at, 3));
+  // Round, not in edges: every corner looks out from the tunnel's axis.
+  const looks = new Float32Array(count * 3);
+  const tones = new Float32Array(count * 3);
+  const c = new THREE.Color(shade(0xd2dad6, tone));
+  for (let i = 0; i < count; i++) {
+    const v = new THREE.Vector3((at[i * 3] - cx) * 0.8, at[i * 3 + 1] * 0.9 + 0.3, 0).normalize();
+    v.toArray(looks, i * 3);
+    c.toArray(tones, i * 3);
+  }
+  skin.setAttribute('normal', new THREE.BufferAttribute(looks, 3));
+  skin.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+  skin.setAttribute('color', new THREE.BufferAttribute(tones, 3));
+  skin.setIndex(new THREE.BufferAttribute(Uint16Array.from({ length: count }, (_, i) => i), 1));
+  file(k, 'town', skin);
+  for (const [end, z] of [[1, z1], [-1, z0]]) {
+    // The wall: film in strips from side to side under the hoop, and before the middle of it the slats and the door.
+    const row = [...ARCH.map(([x, y]) => [-x, y]), ...ARCH.slice(0, -1).reverse()].map(([x, y]) => [cx + x * wide * end, y - 0.02]);
+    const mid = [cx, 0.9];
+    for (let j = 0; j + 1 < row.length; j++) {
+      const [l, r] = [row[j], row[j + 1]];
+      slope(k, { mat: 'town', rect: V.film, u: [0.08, 0.4], tint: 0x8d9794 }, [[l[0], l[1], z], [r[0], r[1], z], [mid[0], mid[1], z], [mid[0], mid[1] - 0.001, z]]);
+    }
+    slope(k, { mat: 'town', rect: V.film, u: [0.1, 0.42], tint: 0x8d9794 }, [[mid[0], mid[1], z], [mid[0], mid[1] - 0.001, z], [row[row.length - 1][0], 0, z], [row[0][0], 0, z]]);
+    k.sign('town', V.shedEnd, 3.1, 2.62, cx, 1.31, z + end * 0.03, end > 0 ? 0 : Math.PI, { tint: 0xe6e2d6 });
+    k.beam('matte', 0.05, 0.05, cx - 3.4 * wide, 2.06, z + end * 0.04, cx + 3.4 * wide, 2.06, z + end * 0.04, 0x8a7a4c, { seg: 4 });
+  }
+}
+
+/**
+ * A tunnel of plastic film over bent bamboo, a little lower between one hoop and the next: mud thrown against its foot,
+ * straw mats rolled up along its crown for the frost, at either end a wall of film with a door of slats. lit: without its film.
+ */
+function tunnel(env, k, s, lit) {
+  const B = env.level.bounds;
+  const [z0, z1] = [s.r[1], s.r[3]];
+  // One that the map's side cuts is drawn whole.
+  const x0 = s.r[0] <= B.minX ? s.r[2] - 8 : s.r[0];
+  const x1 = s.r[2] >= B.maxX ? s.r[0] + 8 : s.r[2];
+  const cx = (x0 + x1) / 2;
+  const wide = (x1 - x0) / 8;
+  const bays = 6;
+  const hoops = Array.from({ length: bays + 1 }, (_, i) => ({ z: z1 + ((z0 - z1) * i) / bays, up: i % bays ? 0.95 + env.rand() * 0.05 : 1, out: (env.rand() - 0.5) * 0.08 }));
+  const point = ([x, y], hoop, side) => [cx + side * x * wide + (y > 1.5 ? hoop.out : 0), y * hoop.up, hoop.z];
+  const tone = 0.86 + env.rand() * 0.2;
+  if (!lit) film(k, { cx, wide, z0, z1, hoops, point, tone });
+  // The mud, and the mats: two rolls and what is between them.
+  for (const side of [-1, 1]) {
+    const [low, high] = [cx + side * (x1 - x0) * 0.516, cx + side * (x1 - x0) * 0.474];
+    const [a, b] = side > 0 ? [z1, z0] : [z0, z1];
+    slope(k, { mat: 'earth', tint: 0x9c8d74, tile: 1.7 }, [[high, 0.34, a], [high, 0.3, b], [low, 0, b], [low, 0, a]]);
+  }
+  for (let i = 0; i < 2; i++) {
+    const len = (z1 - z0) * (0.4 + env.rand() * 0.06);
+    const z = z1 - (z1 - z0) * (0.26 + i * 0.48);
+    k.rod('matte', 0.24, len, 'z', cx + (env.rand() - 0.5) * 0.3, 3.16, z, shade(0xa58a50, 0.8 + env.rand() * 0.25), { seg: 7, cast: true });
+    for (const t of [-0.3, 0.3]) k.beam('matte', 0.012, 0.012, cx + 0.25, 3.2, z + len * t, cx + 3.55 * wide, 2.02, z + len * t, 0x8a7c5a, { seg: 3 });
+  }
+}
 
 export const FIELD_LOOKS = {
   crop: stand('crop'),
   reed: stand('reed'),
 
-  /**
-   * A tunnel of plastic film over bent bamboo, a little lower between one hoop and the next: mud thrown against its foot,
-   * straw mats rolled up along its crown for the frost, at either end a wall of film with a door of slats.
-   */
-  shed(env, k, s) {
-    const B = env.level.bounds;
-    const [z0, z1] = [s.r[1], s.r[3]];
-    // One that the map's side cuts is drawn whole.
-    const x0 = s.r[0] <= B.minX ? s.r[2] - 8 : s.r[0];
-    const x1 = s.r[2] >= B.maxX ? s.r[0] + 8 : s.r[2];
-    const cx = (x0 + x1) / 2;
-    const wide = (x1 - x0) / 8;
-    const bays = 6;
-    const hoops = Array.from({ length: bays + 1 }, (_, i) => ({ z: z1 + ((z0 - z1) * i) / bays, up: i % bays ? 0.95 + env.rand() * 0.05 : 1, out: (env.rand() - 0.5) * 0.08 }));
-    const point = ([x, y], hoop, side) => [cx + side * x * wide + (y > 1.5 ? hoop.out : 0), y * hoop.up, hoop.z];
-    const n = ARCH.length - 1;
-    const at = [];
-    const uv = [];
-    const [fx, fy, fw, fh] = V.film;
-    for (let i = 0; i < bays; i++) {
-      for (const side of [-1, 1]) {
-        for (let j = 0; j < n; j++) {
-          const [a, b] = side > 0 ? [hoops[i], hoops[i + 1]] : [hoops[i + 1], hoops[i]];
-          const corner = (hoop, m, u) => { at.push(...point(ARCH[m], hoop, side)); uv.push((fx + 1.5 + (fw - 3) * u) / ATLAS_SIZE, 1 - (fy + fh - 1.5 - ((fh - 3) * m) / n) / ATLAS_SIZE); };
-          const [u0, u1] = [(i % 2) / 2, (i % 2) / 2 + 0.5];
-          for (const [hoop, m, u] of [[a, j, u0], [b, j, u1], [b, j + 1, u1], [a, j, u0], [b, j + 1, u1], [a, j + 1, u0]]) corner(hoop, m, u);
-        }
-      }
-    }
-    const count = at.length / 3;
-    const film = new THREE.BufferGeometry();
-    film.setAttribute('position', new THREE.Float32BufferAttribute(at, 3));
-    // Round, not in edges: every corner looks out from the tunnel's axis.
-    const looks = new Float32Array(count * 3);
-    const tone = new Float32Array(count * 3);
-    const c = new THREE.Color(shade(0xd2dad6, 0.86 + env.rand() * 0.2));
-    for (let i = 0; i < count; i++) {
-      const v = new THREE.Vector3((at[i * 3] - cx) * 0.8, at[i * 3 + 1] * 0.9 + 0.3, 0).normalize();
-      v.toArray(looks, i * 3);
-      c.toArray(tone, i * 3);
-    }
-    film.setAttribute('normal', new THREE.BufferAttribute(looks, 3));
-    film.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
-    film.setAttribute('color', new THREE.BufferAttribute(tone, 3));
-    film.setIndex(new THREE.BufferAttribute(Uint16Array.from({ length: count }, (_, i) => i), 1));
-    file(k, 'town', film);
-    for (const [end, z] of [[1, z1], [-1, z0]]) {
-      // The wall: film in strips from side to side under the hoop, and before the middle of it the slats and the door.
-      const row = [...ARCH.map(([x, y]) => [-x, y]), ...ARCH.slice(0, -1).reverse()].map(([x, y]) => [cx + x * wide * end, y - 0.02]);
-      const mid = [cx, 0.9];
-      for (let j = 0; j + 1 < row.length; j++) {
-        const [l, r] = [row[j], row[j + 1]];
-        slope(k, { mat: 'town', rect: V.film, u: [0.08, 0.4], tint: 0x8d9794 }, [[l[0], l[1], z], [r[0], r[1], z], [mid[0], mid[1], z], [mid[0], mid[1] - 0.001, z]]);
-      }
-      slope(k, { mat: 'town', rect: V.film, u: [0.1, 0.42], tint: 0x8d9794 }, [[mid[0], mid[1], z], [mid[0], mid[1] - 0.001, z], [row[row.length - 1][0], 0, z], [row[0][0], 0, z]]);
-      k.sign('town', V.shedEnd, 3.1, 2.62, cx, 1.31, z + end * 0.03, end > 0 ? 0 : Math.PI, { tint: 0xe6e2d6 });
-      k.beam('matte', 0.05, 0.05, cx - 3.4 * wide, 2.06, z + end * 0.04, cx + 3.4 * wide, 2.06, z + end * 0.04, 0x8a7a4c, { seg: 4 });
-    }
-    // The mud, and the mats: two rolls and what is between them.
-    for (const side of [-1, 1]) {
-      const [low, high] = [cx + side * (x1 - x0) * 0.516, cx + side * (x1 - x0) * 0.474];
-      const [a, b] = side > 0 ? [z1, z0] : [z0, z1];
-      slope(k, { mat: 'earth', tint: 0x9c8d74, tile: 1.7 }, [[high, 0.34, a], [high, 0.3, b], [low, 0, b], [low, 0, a]]);
-    }
-    for (let i = 0; i < 2; i++) {
-      const len = (z1 - z0) * (0.4 + env.rand() * 0.06);
-      const z = z1 - (z1 - z0) * (0.26 + i * 0.48);
-      k.rod('matte', 0.24, len, 'z', cx + (env.rand() - 0.5) * 0.3, 3.16, z, shade(0xa58a50, 0.8 + env.rand() * 0.25), { seg: 7, cast: true });
-      for (const t of [-0.3, 0.3]) k.beam('matte', 0.012, 0.012, cx + 0.25, 3.2, z + len * t, cx + 3.55 * wide, 2.02, z + len * t, 0x8a7c5a, { seg: 3 });
-    }
+  /** A tunnel of plastic film in which no light burns. */
+  shed: (env, k, s) => tunnel(env, k, s, false),
+  /** One whose lamps burn. Its film, and who is behind it, are drawn by src/campaign/shedlook.js; the two lights that fall out of such tunnels are pinned here. */
+  [LIT](env, k, s) {
+    tunnel(env, k, s, true);
+    if (env.level.solids.find((o) => o.look === LIT) === s) for (const id of SHED_PINS) env.pin(id, { x: s.r[0], y: 1.5, z: s.r[1], lit: false, color: 0xe07cff, reach: 9.5, power: 24 });
   },
 
   /** What the machine station keeps behind its walls: brick, a coping, the low roofs of its stores. Nobody goes in there. */

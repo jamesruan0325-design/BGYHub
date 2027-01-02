@@ -16,12 +16,14 @@ import fs from 'node:fs';
 import { CONFIG } from '../src/config.js';
 import { stage, withSquad, NORTH, STEP } from '../tools/lib/squad-stage.js';
 import { stringTables } from '../src/i18n.js';
-import { LINES, LINE_KEY, RANKS, SPEAKERS } from '../src/campaign/squadtalk.js';
+import { createTalk, LINES, LINE_KEY, RANKS, SPEAKERS } from '../src/campaign/squadtalk.js';
 
-const { DOOR_LINE, DOOR_VOICE, FILM_LINES, FILM_MOST, MOST_THERE, SILENT, openingOf } = await import('../src/campaign/filmtalk.js');
+const { createFilmTalk, DOOR_LINE, DOOR_VOICE, FILM_LINES, FILM_MOST, MOST_THERE, SILENT, openingOf } = await import('../src/campaign/filmtalk.js');
 const { STORE_LINES } = await import('../src/campaign/storeout.js');
 const { COACH_LINES, FILM_COACH } = await import('../src/campaign/coach.js');
 const { LEVEL } = await import('../src/campaign/levels/c2-willow.js');
+const { compileLevel } = await import('../src/campaign/level.js');
+const BUILT = compileLevel(LEVEL);
 
 const FILM = CONFIG.campaign.film;
 const T = CONFIG.campaign.squadHud.talk;
@@ -88,7 +90,7 @@ function putItOn(s) {
 
 test('film lines: each has a speaker and a class, stands in both languages behind its speaker\'s name, and is one of the talk\'s own', () => {
   const names = Object.keys(FILM_LINES);
-  assert.equal(names.length, 30);
+  assert.equal(names.length, 39);
   for (const name of names) {
     assert.equal(LINES[name], FILM_LINES[name]);
     assert.ok(SPEAKERS.includes(FILM_LINES[name].by) && RANKS.includes(FILM_LINES[name].rank), name);
@@ -171,6 +173,208 @@ test('film lines: what is told of the generator is true: where the can is while 
   });
 });
 
+test('film lines: a generator that catches by itself while the player holds the can has a line of its own, and not the one of somebody who has filled it', () => {
+  show({}, (s) => {
+    s.until(() => s.snap().gen !== 'off', 20, () => { s.empty(); s.go(-19, -181); });
+    s.until(() => s.snap().can === 'carried', 5, () => { s.empty(); s.go(-19, -181); });
+    const far = () => { s.empty(); s.go(-2, -170); };
+    s.until(() => s.snap().gen === 'runs', FILM.gen.most + 20, far);
+    s.run(5, far);
+    assert.deepEqual(s.of('campaign:film').filter((e) => e.phase === 'power').map((e) => e.by), ['itself']);
+    assert.ok(s.said().some(([who, line]) => who === 'zhou' && line === 'c2.powerItself'), s.lines().join());
+    assert.equal(s.lines().includes('c2.powerBack'), false);
+  });
+});
+
+// What a later part of the chapter brings, staged by hand: a film that says of itself what is asked of it, and the
+// rules of who speaks as they are. `at`: where the player stands, looking along the way; `film`: what the part says.
+function aside({ at = [3, -300], zone = 'dyke', film = {}, core = {}, picture = () => null } = {}) {
+  const level = BUILT;
+  const said = [];
+  const state = { clock: 0, zone, core: { state: 'road', film: 'play', ...core }, film: { held: 0, walkers: [], shades: 0, disturbed: null, ...film }, picture, grave: false };
+  const mates = SPEAKERS.map((id, i) => ({ id, alive: true, downed: false, pos: { x: at[0] + i, y: 0, z: at[1] + 1 } }));
+  const player = { pos: { x: at[0], y: 0, z: at[1] }, yaw: 0, alive: true };
+  const part = { on: true, get core() { return { plays: state.core.film !== 'dark', snapshot: () => state.core }; }, snapshot: () => state.film };
+  const host = { squad: [player, ...mates], run: { get zone() { return state.zone; } }, part: (name) => (name === 'film' ? part : null) };
+  const talk = createTalk({ every: CONFIG.campaign.squad.lines.every, repeat: CONFIG.campaign.squad.lines.repeat, keep: T.keep });
+  const has = (name) => said.some((line) => line[1] === name);
+  const able = (id) => mates.some((m) => m.id === id && !m.downed);
+  const film2 = createFilmTalk({ player, zombies: { list: [] } }, host, { raise: (name, who, about, still) => talk.raise(name, state.clock, who, about, still), said: has, able, nearest: () => null, voice: () => {}, order: SPEAKERS }, (...a) => state.picture(...a));
+  film2.begin({ level }, null);
+  film2.ready();
+  const run = (seconds, each) => {
+    for (let t = 0; t < seconds; t += 0.25) {
+      state.clock += 0.25;
+      film2.step(0.25);
+      if (each) each();
+      film2.look();
+      const line = talk.choose(state.clock, (id, name) => able(id) && film2.may(name), state.grave);
+      if (line) { said.push([line.who, line.name, state.clock]); film2.told(line.name, line.who); }
+    }
+  };
+  // A new try: what was said in the last one is forgotten, and what was told of the story is not.
+  const again = () => { said.length = 0; talk.clear(); film2.begin({ level }, null); };
+  return { state, said, lines: () => said.map((line) => line[1]), run, again, film: film2, player, mates, other: (name) => { talk.raise(name, state.clock); } };
+}
+
+test('film lines: whoever walks while they watch is spoken of once a run, when one is before the player, and not where nobody walks', () => {
+  const walks = [{ x: 3, z: -322, state: 'walks' }];
+  const a = aside({ film: { walkers: walks } });
+  a.run(20);
+  assert.deepEqual(a.said.filter(([, name]) => name === 'c2.walkers').map(([who]) => who), ['hui']);
+  a.again();
+  a.run(20);
+  assert.equal(a.lines().includes('c2.walkers'), false, 'the next try has heard it');
+  for (const [why, film, core] of [
+    ['nobody', { walkers: [] }], ['a film that says nothing of it', { walkers: undefined }], ['they wait', { walkers: [{ x: 3, z: -322, state: 'waits' }] }],
+    ['too far', { walkers: [{ x: 3, z: -300 - T.film.walkers - 1, state: 'walks' }] }], ['behind the player', { walkers: [{ x: 3, z: -290, state: 'walks' }] }],
+    ['it is dark', { walkers: walks }, { film: 'dark' }],
+  ]) {
+    const b = aside({ film, core });
+    b.run(20);
+    assert.equal(b.lines().includes('c2.walkers'), false, why);
+  }
+});
+
+test('film lines: of those behind the plastic it is said that they cannot get out, where there are some and the lamps are on; and of one who was shot, that it could not have', () => {
+  const a = aside({ at: [0, -60], zone: 'sheds', film: { shades: 9 } });
+  a.run(20);
+  assert.deepEqual(a.said.filter(([, name]) => name.startsWith('c2.sheds')).map(([who, name]) => [who, name]), [['zhou', 'c2.sheds']]);
+  a.film.hear({ phase: 'shed' });
+  a.film.hear({ phase: 'shed' });
+  a.run(10);
+  a.film.hear({ phase: 'shed' });
+  a.run(40);
+  assert.deepEqual(a.lines().filter((name) => name === 'c2.sheds.shot'), ['c2.sheds.shot'], 'once');
+  // Whoever shoots first is not told afterwards to save the rounds.
+  const b = aside({ at: [0, -60], zone: 'sheds', film: { shades: 9 }, core: { film: 'dark' } });
+  b.film.hear({ phase: 'shed' });
+  b.run(5);
+  b.state.core.film = 'play';
+  b.run(20);
+  assert.deepEqual(b.lines().filter((name) => name.startsWith('c2.sheds')), ['c2.sheds.shot']);
+  // They have turned when it is dark, with their hands on the plastic: that is when it has to be known. What the dark is comes first.
+  const d = aside({ at: [0, -60], zone: 'sheds', film: { shades: 9 }, core: { film: 'dark' } });
+  d.film.hear({ phase: 'dark', kind: 'road' });
+  d.run(20);
+  assert.deepEqual(d.lines().slice(0, 2), ['c2.firstDark', 'c2.sheds']);
+  for (const [why, zone, film] of [['none stand there', 'sheds', {}], ['another zone', 'maize1', { shades: 9 }]]) {
+    const c = aside({ at: [0, -60], zone, film });
+    c.run(20);
+    assert.equal(c.lines().includes('c2.sheds'), false, why);
+  }
+});
+
+test('film lines: a picture of the film is spoken of while it is on, after the film was named, one in a run, and never on the heels of another line', () => {
+  const names = Object.keys(FILM_LINES).filter((name) => name.startsWith('c2.scene.'));
+  assert.equal(names.length, 4);
+  for (const line of names) {
+    const picture = line.slice('c2.scene.'.length);
+    const a = aside({ picture: () => picture });
+    a.run(60);
+    assert.deepEqual(a.lines().filter((name) => name.startsWith('c2.scene.')), [line]);
+    assert.ok(a.lines().indexOf('c2.eight') >= 0 && a.lines().indexOf('c2.eight') < a.lines().indexOf(line), a.lines().join());
+    const at = a.lines().indexOf(line);
+    assert.ok(a.said[at][2] - a.said[at - 1][2] >= 5, 'it waited until nobody had spoken for a while');
+    // Another picture comes on: one was enough. Nor in the next try.
+    a.state.picture = () => names.find((name) => name !== line).slice('c2.scene.'.length);
+    a.run(40);
+    assert.equal(a.lines().filter((name) => name.startsWith('c2.scene.')).length, 1);
+    a.again();
+    a.run(60);
+    assert.equal(a.lines().filter((name) => name.startsWith('c2.scene.')).length, 0);
+  }
+  // Whoever knows the film is not there: another speaks of what is seen, and nobody of having seen it eight times.
+  for (const [picture, want] of [['rain', ['c2.scene.rain']], ['bridge', []]]) {
+    const d = aside({ picture: () => picture });
+    d.mates[0].downed = true;
+    d.run(60);
+    assert.deepEqual(d.lines().filter((name) => name === 'c2.eight' || name.startsWith('c2.scene.')), want);
+    if (want.length) assert.ok(d.lines().indexOf('c2.sheet') < d.lines().indexOf(want[0]), 'the sheet is named first');
+  }
+  // A picture without a line, and one that has gone before its turn came.
+  const b = aside({ picture: () => 'walk' });
+  b.run(60);
+  assert.equal(b.lines().some((name) => name.startsWith('c2.scene.')), false);
+  for (const gone of [2.5, 3.5, 4.25, 4.5, 4.75]) {
+    const c = aside({ picture: () => 'rain' });
+    c.run(60, () => { if (c.lines().includes('c2.eight') && c.state.clock - c.said.at(-1)[2] >= gone) c.state.picture = () => 'walk'; });
+    assert.equal(c.lines().some((name) => name.startsWith('c2.scene.')), false, `gone ${gone} s after the last line`);
+  }
+});
+
+test('film lines: whoever comes to the village without having disturbed anybody hears it, before the parcel is spoken of; whoever has disturbed some, or does not know, hears nothing', () => {
+  for (const [disturbed, want] of [[0, ['hui']], [1, []], [40, []], [null, []]]) {
+    const a = aside({ at: [5, -326], zone: 'village', film: { disturbed } });
+    a.run(25);
+    assert.deepEqual(a.said.filter(([, name]) => name === 'c2.quiet').map(([who]) => who), want, String(disturbed));
+    assert.ok(a.lines().includes('c2.parcel'));
+    if (want.length) {
+      assert.ok(a.lines().indexOf('c2.quiet') < a.lines().indexOf('c2.parcel'));
+      a.again();
+      a.run(25);
+      assert.equal(a.lines().includes('c2.quiet'), false);
+    }
+  }
+  // Whoever walks on without a stop hears it, and then of the machine the moment they are over the line.
+  const walk = (a, pace) => a.run(60, () => { if (a.player.pos.z > BUILT.film.line) { a.player.pos.z -= pace * 0.25; if (a.player.pos.z <= BUILT.film.line) { a.at = a.state.clock; a.state.core = { ...a.state.core, state: 'tail', tin: 'lies' }; a.state.zone = 'ground'; a.film.hear({ phase: 'line' }); } } });
+  for (const pace of [3.5, 4.5, 6]) {
+    const a = aside({ at: [5, -323.5], zone: 'village', film: { disturbed: 0 } });
+    for (const told of ['c2.sheet', 'c2.eight']) a.film.told(told, 'shitou');      // as on the dyke
+    a.said.length = 0;
+    walk(a, pace);
+    const order = a.said.find(([, name]) => name === 'c2.line');
+    assert.ok(a.lines().includes('c2.quiet') && order && order[2] - a.at <= 0.5, `${pace} m/s: over the line at ${a.at}: ${JSON.stringify(a.said)}`);
+  }
+  // Not while there is shooting, nor right after it: it would be said of those who lie there.
+  const fight = aside({ at: [5, -326], zone: 'village', film: { disturbed: 0 } });
+  fight.run(12, () => { if (fight.state.clock <= 6) fight.film.shot(); });
+  assert.equal(fight.lines().includes('c2.quiet'), false, 'six seconds after the last shot');
+  fight.run(12);
+  const praise = fight.said.find(([, name]) => name === 'c2.quiet');
+  assert.ok(praise && praise[2] - 6 >= 10, JSON.stringify(fight.said));
+  const late = aside({ at: [5, BUILT.film.line + T.film.before - 1], zone: 'village', film: { disturbed: 0 } });
+  late.run(25);
+  assert.equal(late.lines().includes('c2.quiet'), false, 'nor right before the line');
+  const road = aside({ film: { disturbed: 0 } });
+  road.run(25);
+  assert.equal(road.lines().includes('c2.quiet'), false, 'not before the village');
+});
+
+test('film lines: a shot of the player and one of a companion both put it off, in the chapter itself', () => {
+  for (const name of [null, 'weapon:fire', 'campaign:squad:fire']) {
+    ground({}, (s) => {
+      let clock = 0;
+      let last = -Infinity;
+      let at = null;
+      const shots = name === 'weapon:fire' ? { weaponId: 'pistol', muzzle: { x: 5, y: 1.4, z: 200 }, dir: { x: 0, y: 0, z: 1 }, hitZombie: false } : { who: 'hui', index: 1, gun: 'rifle', shots: 1, target: null, x: 5, y: 1.4, z: 200 };
+      s.run(26, () => {
+        s.empty();
+        s.go(5, -326);
+        clock += STEP;
+        if (name && clock < 9 && clock - last >= 1) { last = clock; s.ctx.events.emit(name, shots); }
+        if (at === null && s.lines().includes('c2.quiet')) at = clock;
+      });
+      assert.ok(at !== null && (name ? at - last >= T.film.calm : at < 8), `${name}: the last shot at ${last.toFixed(1)}, said at ${at}`);
+    });
+  }
+});
+
+test('film lines: none of the asides is said while somebody lies on the ground, and what the film warns of comes a second after one', () => {
+  const a = aside({ film: { walkers: [{ x: 3, z: -322, state: 'walks' }], disturbed: 0, shades: 9 }, picture: () => 'rain' });
+  a.state.grave = true;
+  a.run(60);
+  for (const line of a.lines()) assert.notEqual(FILM_LINES[line].rank, 'talk', line);
+  const b = aside({ film: { walkers: [{ x: 3, z: -322, state: 'walks' }] } });
+  b.film.told('c2.firstDark', 'hui');
+  let at = 0;
+  b.run(40, () => {
+    if (!at && b.lines().includes('c2.walkers')) { at = b.state.clock; b.state.core.film = 'tell'; b.film.hear({ phase: 'tell', kind: 'road' }); }
+  });
+  const warned = b.said.find(([, name]) => name === 'c2.tell');
+  assert.ok(at > 0 && warned && warned[2] - at <= 1.25, JSON.stringify(b.said));
+});
+
 test('film lines: nobody says that one may breathe while the film is dark; with the light it is said', () => {
   show({}, (s) => {
     const lull = () => s.ctx.events.emit('campaign:state', { state: 'lull', from: 'tide' });
@@ -190,12 +394,12 @@ test('film lines: nobody says that one may breathe while the film is dark; with 
 
 test('film lines: the first thing heard over the maize is a shot, and one of them takes it for people: after the bus has been spoken of, and before it is ever dark', () => {
   show({}, (s) => {
-    const { opens, shotAt } = CONFIG.campaign.sound.film;
+    const { shotAt } = CONFIG.campaign.sound.film;
     const at = {};
     let t = 0;
     s.events.on('campaign:squad:say', (e) => { const line = e.key.slice(LINE_KEY.length); if (at[line] === undefined) at[line] = [t, e.who]; });
     for (; t < 12 && s.snap().film !== 'dark'; t += STEP) { s.empty(); s.go(2, 13); s.step(); }
-    assert.ok(opens >= 14 && at['c2.open'] && at['c2.shots'], JSON.stringify(at));
+    assert.ok(at['c2.open'] && at['c2.shots'], JSON.stringify(at));
     assert.equal(at['c2.shots'][1], 'shitou');
     assert.ok(at['c2.shots'][0] >= shotAt - 0.05 && at['c2.shots'][0] < 11 && at['c2.shots'][0] > at['c2.open'][0], JSON.stringify(at));
   });
@@ -240,9 +444,9 @@ test('film lines: from the dyke the sheet is named when it stands before the pla
     s.stay(at[0], at[1], 0.2);
     s.run(3, () => { s.empty(); s.put(at[0], at[1], 0 + Math.PI); });
     assert.equal(s.lines().includes('c2.sheet'), false, 'not with one\'s back to it');
-    s.stay(at[0], at[1], 40);
+    s.stay(at[0], at[1], 60);
     const said = s.lines().filter((line) => line.startsWith('c2.'));
-    assert.deepEqual(said.filter((line) => !['c2.open', 'c2.shots', 'c2.tell'].includes(line)).slice(0, 4), ['c2.sheet', 'c2.eight', 'c2.wolves', 'c2.wolves2'], said.join());
+    assert.deepEqual(said.filter((line) => !['c2.open', 'c2.shots', 'c2.tell'].includes(line) && !line.startsWith('c2.scene.')).slice(0, 4), ['c2.sheet', 'c2.eight', 'c2.wolves', 'c2.wolves2'], said.join());
     s.stay(4, -326, 14);
     const there = s.said().filter(([, line]) => ['c2.parcel', 'c2.lamp', 'c2.lamp2'].includes(line));
     assert.deepEqual(there, [['shitou', 'c2.parcel'], ['shitou', 'c2.lamp'], ['zhou', 'c2.lamp2']]);
@@ -337,6 +541,23 @@ test('film lines: whoever minds the machine says that they mended it and then th
   });
   assert.deepEqual(run(false), ['c2.snap', 'c2.splice (there)', 'c2.keeperGo (there)']);
   assert.deepEqual(run(true), ['c2.snap', 'c2.over', 'c2.keeperGo (there)'], 'the player is at the door when it is light again');
+});
+
+test('film lines: whoever has come to the storehouse\'s door does not say any more that they come', () => {
+  const door = BUILT.doors[BUILT.film.door];
+  const [x, z] = [(door.r[0] + door.r[2]) / 2, (door.r[1] + door.r[3]) / 2];
+  for (const [metres, want] of [[T.film.store - 1, false], [T.film.store + 1, true]]) {
+    // Told when they leave the machine, and told after the end.
+    for (const late of [false, true]) {
+      const a = aside({ at: [-4, -370], zone: 'ground', core: { state: late ? 'over' : 'last', keeping: null } });
+      a.mates[0].pos.x = x;
+      a.mates[0].pos.z = z + metres;
+      if (late) { a.state.core.state = 'last'; a.film.hear({ phase: 'keeper', who: 'zhou' }); a.state.core.state = 'over'; a.film.hear({ phase: 'turn' }); } else a.film.hear({ phase: 'keeper', who: 'zhou' });
+      a.run(10);
+      assert.equal(a.lines().includes('c2.keeperGo'), want, `${metres} m, ${late ? 'after the end' : 'before it'}: ${a.lines().join()}`);
+      if (late) assert.ok(a.lines().includes('c2.over'));
+    }
+  }
 });
 
 test('film lines: when they have all turned one says so, and a voice behind the door calls whoever is left, also a player who walks alone', () => {

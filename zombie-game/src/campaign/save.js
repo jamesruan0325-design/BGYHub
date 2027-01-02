@@ -5,9 +5,11 @@
 // The stored form:
 //
 //   { v: 1,
-//     chapters: { [chapterId]: { done, lamps, time, best, end } },   what was finished, and how well:
+//     chapters: { [chapterId]: { done, lamps, time, best, disturbed, end } },   what was finished, and how well:
 //                               `time` is the time of the best result (more lamps; with as many,
 //                               the shorter time), `best` the least clock of any finished run;
+//                               `disturbed` the fewest that any finished run disturbed of those who
+//                               watch a film (chapter 2). Without it: no finished run knew its number
 //                               `end`: where the chapter ended then, 'bus' for the one that goes on
 //                               to the bus. Without it (no such field): in the waiting hall, as
 //                               every chapter did that a preview before the bus finished
@@ -27,15 +29,25 @@
 //                               reserve is null for a gun whose reserve is endless
 //       taken,                  indices of the item spots that were emptied
 //       doors,                  {[doorId]: step}
+//       form,                   the form of the chapter's ground the run is in, 'b-c' (src/campaign/level.js, forms).
+//                               A chapter of one form has no such field, and nor has a save from before there
+//                               were several: it is the first then
 //       tally,                  {downs, retries, downsAll}: what the result counts (owner's
 //                               decisions B-7 and D-10): times the player went down on the way
 //                               here, how often the chapter failed and was taken up again from a
 //                               checkpoint, and times the player went down in every try since the
 //                               chapter was begun, the lost ones included
+//       disturbed,              how many of those who watch the player has disturbed on the way here
+//                               (src/campaign/film.js). A chapter without a film has no such field, and
+//                               nor has a save from before they were counted: a run from there has no number
 //     },
 //     taught: [ids]             the coach lines that were shown, once per save
 //     carry, pick               two fields that may be missing: what the last finished run of a chapter
 //                               hands to the one after it, and the chapter the title has chosen (its id)
+//     form, formBefore          may be missing too: the form of the ground in which a run was begun last, and that of
+//                               the run before it. The next one that is begun has another than either
+//     programme                 may be missing too: what the film of the last run of chapter 2 that was begun shows,
+//                               four names (src/campaign/filmscenes.js); the next one shows others
 //   }
 //
 // The version stays 1: a preview of the game is in players' hands, and a save it wrote must load.
@@ -46,12 +58,14 @@
 // least those of the line of play that reached the checkpoint. The companions' block (`squad`)
 // and the plans of the three (`specials`) are the parts a checkpoint can do without: where one is
 // missing, damaged, or names somebody this build does not know, it is left out whole, the
-// checkpoint stands, and its companions start fresh there, or the three are drawn afresh.
+// checkpoint stands, and its companions start fresh there, or the three are drawn afresh. So is
+// `disturbed`, in both of its places: where it is no number, it is not known.
 //
 // Whatever is read is checked before it is believed: storage is the player's to edit, another
 // build may have written it, and a phone may cut a write short. A value that is not this form
 // reads as "no save" and is never an error. Nothing here touches another key.
 import { loadJSON, saveJSON } from '../storage.js';
+import { isProgramme } from './filmscenes.js';
 
 export const SAVE_NAME = 'campaign';
 /** The whole key in storage. The prefix is that of src/storage.js; a test holds the two together. */
@@ -155,6 +169,9 @@ function cleanDraws(d) {
   return { guns: d.guns.slice(), standers: d.standers.slice(), items: d.items.slice() };
 }
 
+/** How many were disturbed, as a field of `record` has it: {disturbed}, or null (to be spread: no field) where it is no count. */
+const disturbedIn = (record) => (isCount(record && record.disturbed) ? { disturbed: record.disturbed } : null);
+
 /**
  * A checkpoint as it may be restored, or null when any part of it is not what this game writes.
  * A checkpoint is all or nothing: half of one would start a run that never was. The companions'
@@ -189,7 +206,10 @@ export function validateCheckpoint(c) {
   }
   const squad = cleanSquad(c.squad);
   const specials = cleanSpecials(c.specials);
-  return { chapter: c.chapter, id: c.id, time: c.time, draws, survivors, ...(squad ? { squad } : null), ...(specials ? { specials } : null), weapons, taken: c.taken.slice(), doors, tally };
+  return {
+    chapter: c.chapter, id: c.id, time: c.time, draws, survivors, ...(squad ? { squad } : null), ...(specials ? { specials } : null),
+    weapons, taken: c.taken.slice(), doors, ...(isId(c.form) ? { form: c.form } : null), tally, ...disturbedIn(c),
+  };
 }
 
 /**
@@ -211,6 +231,7 @@ export function validateSave(value) {
         time,
         // A save written before the best time was kept: the time it holds is the best it knows.
         best: isSeconds(ch.best) ? ch.best : done ? time : null,
+        ...disturbedIn(ch),
         ...(isId(ch.end) ? { end: ch.end } : null),
       };
     }
@@ -219,6 +240,9 @@ export function validateSave(value) {
   const carry = cleanCarry(value.carry);
   if (carry) save.carry = carry;
   if (isId(value.pick)) save.pick = value.pick;
+  if (isId(value.form)) save.form = value.form;
+  if (isId(value.formBefore)) save.formBefore = value.formBefore;
+  if (isProgramme(value.programme)) save.programme = value.programme.slice();
   if (Array.isArray(value.taught)) {
     for (const id of value.taught) if (isId(id) && !save.taught.includes(id) && save.taught.length < 64) save.taught.push(id);
   }
@@ -290,6 +314,41 @@ export function writePick(chapter) {
   return isId(chapter) && !!amend((save) => { save.pick = chapter; });
 }
 
+/**
+ * The form of the ground in which a run was begun last (src/campaign/level.js, forms), or null: the save does not say. Whether
+ * a chapter has such a form, whoever asks has to know.
+ */
+export function readForm() {
+  const save = readSave();
+  return (save && save.form) || null;
+}
+
+/** The one of the run before that, or null. */
+export function readFormBefore() {
+  const save = readSave();
+  return (save && save.formBefore) || null;
+}
+
+/** Keeps the form of the ground in which a run is begun, and the last one's as the one before it. False where storage would not take it. */
+export function writeForm(form) {
+  return isId(form) && !!amend((save) => {
+    // (The same again is the same run: a try after a lost one whose beginning is not stored.)
+    if (save.form && save.form !== form) save.formBefore = save.form;
+    save.form = form;
+  });
+}
+
+/** What the film of the last run showed (src/campaign/filmscenes.js), or null: there was none, or the save does not know. */
+export function readProgramme() {
+  const save = readSave();
+  return (save && save.programme) || null;
+}
+
+/** Keeps what the film of this run shows. False where storage would not take it. */
+export function writeProgramme(programme) {
+  return isProgramme(programme) && !!amend((save) => { save.programme = programme; });
+}
+
 /** Forgets the checkpoint (the chapter was finished, or begun again) and keeps the rest. */
 export function clearCheckpoint() {
   const save = readSave();
@@ -300,7 +359,8 @@ export function clearCheckpoint() {
 
 /**
  * A chapter was finished: its best result is kept (more lamps; with as many lamps, the shorter
- * time), and beside it `best`, the least clock of any finished run, whatever its lamps. `end`: where it
+ * time), and beside it `best`, the least clock of any finished run, whatever its lamps, and `disturbed`, the
+ * fewest of any (a run that does not know its number leaves the one that is kept). `end`: where it
  * ended (null: in the waiting hall); a result from another end gives way to the first from this one.
  * `carry`: what this run hands to the chapter after it ({from, guns, grenades, boxes, left}); the last
  * finished run's is kept, whatever was better before it. Null: the save keeps what it has. `pick`: the
@@ -316,7 +376,9 @@ export function finishChapter(chapter, result, end = null, carry = null, pick = 
     const time = isSeconds(result && result.time) ? result.time : null;
     const better = !was || lamps > was.lamps || (lamps === was.lamps && time !== null && (was.time === null || time < was.time));
     const least = was && was.best !== null && (time === null || was.best <= time) ? was.best : time;
-    save.chapters[chapter] = better ? { done: true, lamps, time, best: least, ...(end ? { end } : null) } : { ...was, best: least };
+    const counts = [was, result].map(disturbedIn).filter(Boolean).map((d) => d.disturbed);
+    const fewest = counts.length ? { disturbed: Math.min(...counts) } : null;
+    save.chapters[chapter] = better ? { done: true, lamps, time, best: least, ...fewest, ...(end ? { end } : null) } : { ...was, best: least, ...fewest };
     if (save.checkpoint && save.checkpoint.chapter === chapter) save.checkpoint = null;
   });
 }
@@ -324,14 +386,15 @@ export function finishChapter(chapter, result, end = null, carry = null, pick = 
 /**
  * What the save holds of a chapter, for a screen: null when nothing, else {done, best, lamps}:
  * whether it was ever finished, the least clock of a finished run in seconds (null when none), and
- * how many survivors arrived in the best result, which is the most that ever did (0: not kept).
+ * how many survivors arrived in the best result, which is the most that ever did (0: not kept), and with
+ * `disturbed` beside them, the fewest of any finished run, where one is kept.
  * `end`: where the chapter ends now (null: in the waiting hall). Finished at another end only, it is not finished.
  */
 export function chapterRecord(chapter, end = null) {
   const save = readSave();
   const ch = save ? save.chapters[chapter] : null;
   if (!ch) return null;
-  return ch.done && (ch.end || null) !== end ? { done: false, best: null, lamps: 0 } : { done: ch.done, best: ch.best, lamps: ch.lamps };
+  return ch.done && (ch.end || null) !== end ? { done: false, best: null, lamps: 0 } : { done: ch.done, best: ch.best, lamps: ch.lamps, ...disturbedIn(ch) };
 }
 
 /** A coach line was shown. Returns true when it was new, so the caller shows each line once per save. */

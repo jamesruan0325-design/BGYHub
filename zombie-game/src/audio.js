@@ -2529,6 +2529,34 @@ function buildLeaves(ac, dest, t0, p) {
   return 0.42;
 }
 
+/** Fingers on the film of a lit greenhouse, from within: one after the other they drum on something taut and thin. p.n: how many. p.pitch. */
+function buildShedHands(ac, dest, t0, p) {
+  const pitch = p.pitch || 1;
+  const n = clamp(Math.round(p.n || 3), 1, 5);
+  let t = 0;
+  for (let i = 0; i < n; i++) {
+    const hard = i === 0 ? 1 : 0.45 + 0.35 * Math.random();
+    // (Its voice is high enough for the little loudspeaker of a phone, which has nothing under 400 Hz.)
+    toneHit(ac, dest, t0 + t, 0.3 * hard, 0.003, 0.1, 'sine', 210 * pitch * spreadBy(0.08), 120 * pitch, 0.07);
+    toneHit(ac, dest, t0 + t, 0.22 * hard, 0.002, 0.07, 'sine', 560 * pitch * spreadBy(0.08), 430 * pitch, 0.05);
+    noiseHit(ac, dest, t0 + t, 1.5 * hard, 0.002, 0.045, 'bandpass', 900 * pitch, 620 * pitch, 1.4, 'pink');
+    noiseHit(ac, dest, t0 + t + 0.004, 0.09 * hard, 0.004, 0.07, 'bandpass', 3600, 0, 0.8, 'white');        // the film gives, and crackles
+    t += 0.085 * spreadBy(0.35);
+  }
+  return t + 0.16;
+}
+
+/** Those in a greenhouse turn: cloth, and the leaves they stand among, behind film. p.n: how many. */
+function buildShedTurn(ac, dest, t0, p) {
+  const n = clamp(Math.round(p.n || 3), 1, 5);
+  for (let i = 0; i < n; i++) {
+    const t = t0 + i * 0.2 * spreadBy(0.5);
+    noiseHit(ac, dest, t, 0.5 - 0.06 * i, 0.12, 0.3, 'bandpass', 760 * spreadBy(0.2), 1500 * spreadBy(0.2), 0.8, 'pink');
+  }
+  rattle(ac, dest, t0 + 0.05, 0.16, 0.25 + 0.17 * n, 1900, 1, 0.3);
+  return 0.5 + 0.22 * n;
+}
+
 /** The storehouse's door. p.share: 'line' (somebody draws the bars, inside), 'hand' (it comes loose, and stands a hand's breadth up), 'open' (p.seconds: up it goes). */
 function buildStoreDoor(ac, dest, t0, p) {
   const sheet = (t, level) => {
@@ -2810,6 +2838,8 @@ export const SOUNDS = {
   lastGroan:     sound(buildLastGroan, 'voices', 0.34, 3, { gap: 0.1, reverb: 0.2, near: 3, far: 48, demos: [{ type: 'walker' }, { type: 'runner' }] }),
   nearBreath:    sound(buildNearBreath, 'voices', 0.5, 6, { gap: 0.8, near: 2, far: 12 }),
   ownBreath:     sound(buildOwnBreath, 'road', 0.42, 7),
+  shedHands:     sound(buildShedHands, 'sfx', 0.34, 3, { gap: 0.12, near: 1.8, far: 13 }),
+  shedTurn:      sound(buildShedTurn, 'sfx', 0.42, 3, { gap: 0.6, near: 3, far: 26, demos: [{ n: 4 }] }),
   leaves:        sound(buildLeaves, 'road', 0.16, 1, { gap: 0.25 }),
   storeDoor:     sound(buildStoreDoor, 'sfx', 0.62, 7, { reverb: 0.3, near: 6, far: 90, floor: 0.3, demos: [{ share: 'line' }, { share: 'hand' }, { share: 'open', seconds: 0.9 }] }),
   // The scene the chapter ends with (src/campaign/storeout.js), heard from where it is looked at.

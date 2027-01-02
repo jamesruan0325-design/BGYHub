@@ -9,10 +9,12 @@
 // eight cells of 512 x 256, three pictures in each. A picture is painted over the white canvas by
 // multiplying one colour and leaving the other two alone.
 
+import { SCENE_STRIP, paintScenes } from './scenepaint.js';
+
 export const CELL_W = 512;
 export const CELL_H = 256;
 export const COLS = 2;
-export const ROWS = 4;
+export const ROWS = 6;
 
 /** Where each picture is: [cell, colour]. */
 export const STRIP = {
@@ -33,6 +35,7 @@ export const STRIP = {
   burn: [6, 1],                // how a film burns: which place of it goes first
   cloth: [6, 2],               // the cloth: its creases and its stains
   person: [7, 0],              // somebody who stands in the light, as a shadow: two halves, with the gun and without
+  ...SCENE_STRIP,              // the pictures that come and go
 };
 
 const TAU = Math.PI * 2;
@@ -64,6 +67,20 @@ function legAt(p, stride) {
   return { thigh, shank: thigh - bend };
 }
 
+/** A bamboo hat, a wide low cone, on the head of somebody `h` high. */
+function hat(g, x, y, h, turned) {
+  g.save();
+  g.translate(x, y);
+  g.rotate(turned);
+  g.beginPath();
+  g.moveTo(-h * 0.19, h * 0.028);
+  g.quadraticCurveTo(-h * 0.06, -h * 0.03, 0, -h * 0.105);
+  g.quadraticCurveTo(h * 0.06, -h * 0.03, h * 0.19, h * 0.028);
+  g.quadraticCurveTo(0, h * 0.05, -h * 0.19, h * 0.028);
+  g.fill();
+  g.restore();
+}
+
 /**
  * A walker, in ink: foot line at y, h high in the picture's points, walking to the right.
  *   step     share of the round of their step
@@ -71,9 +88,10 @@ function legAt(p, stride) {
  *   what     'lantern' (a paper lantern on a short stick held out before them, a staff behind), 'pole' (a carrying pole
  *            with a basket at each end), 'bundle' (a cloth bundle on the back), 'stick' (a bundle on a
  *            stick over the shoulder), 'hand' (a child: one arm up and back, to the hand that leads it)
+ *   bare     the hat is off
  *   coat     how far the jacket comes down: a longer one for a woman's
  */
-function walker(g, ink, x, y, h, { step, lean = 0.09, what, coat = 0.36, stride = 0.42, broad = 1 }) {
+function walker(g, ink, x, y, h, { step, lean = 0.09, what, coat = 0.36, stride = 0.42, broad = 1, bare = false }) {
   const bob = 0.018 * h * Math.abs(Math.cos(TAU * step));
   const hipX = x;
   const hipY = y - h * 0.46 - bob;
@@ -108,20 +126,10 @@ function walker(g, ink, x, y, h, { step, lean = 0.09, what, coat = 0.36, stride 
   g.lineTo(hipX - h * 0.14 * broad + swing, hipY + hem + h * 0.015);
   g.closePath();
   g.fill();
-  // Head and bamboo hat: a wide low cone.
   const headX = neckX + h * 0.03;
   const headY = neckY - h * 0.075;
   g.beginPath(); g.ellipse(headX, headY, h * 0.058, h * 0.072, 0, 0, TAU); g.fill();
-  g.save();
-  g.translate(headX, headY - h * 0.035);
-  g.rotate(0.1 + lean * 0.5);
-  g.beginPath();
-  g.moveTo(-h * 0.19, h * 0.028);
-  g.quadraticCurveTo(-h * 0.06, -h * 0.03, 0, -h * 0.105);
-  g.quadraticCurveTo(h * 0.06, -h * 0.03, h * 0.19, h * 0.028);
-  g.quadraticCurveTo(0, h * 0.05, -h * 0.19, h * 0.028);
-  g.fill();
-  g.restore();
+  if (!bare) hat(g, headX, headY - h * 0.035, h, 0.1 + lean * 0.5);
   const shoulderX = neckX;
   const shoulderY = neckY + h * 0.065;
   const arm = (ex, ey, hx, hy) => { g.lineWidth = h * 0.058; g.beginPath(); g.moveTo(shoulderX, shoulderY); g.lineTo(ex, ey); g.lineTo(hx, hy); g.stroke(); };
@@ -564,5 +572,6 @@ export function paintStrip(g) {
       } else for (const s of [-1, 1]) { g.beginPath(); g.moveTo(x + s * 30, 60); g.lineTo(x + s * 41, 96); g.lineTo(x + s * 40, 130); g.stroke(); }
     }
   });
+  paintScenes({ g, W, H, picture, glow, upDown, walker, hat, dice });
   g.globalCompositeOperation = 'source-over';
 }

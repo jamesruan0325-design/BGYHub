@@ -104,7 +104,7 @@ function ground(options, scene) {
 test('film part: the metres of the second chapter', () => {
   show({}, (s) => {
     const { film } = s.campaign.chapter.level;
-    assert.deepEqual(film.metres, { darks: [45, 125, 190, 290, 388], until: 418, seats: 437, breaks: [500, 524, 542], keeper: 522 });
+    assert.deepEqual(film.metres, { darks: [45, 125, 190, 314, 388], until: 418, seats: 437, breaks: [500, 524, 542], keeper: 522 });
     assert.deepEqual(s.film().rule.road.darks.map((d) => d.at), film.metres.darks, 'and the clock reads them');
     assert.deepEqual([s.film().rule.road.until, s.film().rule.seats.from, s.film().rule.last.breaks, s.film().rule.last.keeper], [418, 437, [500, 524, 542], 522]);
     const at = (x, z) => s.campaign.chapter.fields.metresAt(x, z);
@@ -409,6 +409,166 @@ test('film part: a shot turns the nearest three within eight metres, a string of
     s.events.emit('weapon:fire', { muzzle: { x: one.pos.x, y: 1.5, z: one.pos.z } });
     assert.equal(one.dormant, true);
     assert.equal(s.phases('shot').length, 0);
+  });
+});
+
+test('film part: whom the player has woken while it played is counted, each once and with its reason; not by a companion, not in a dark, not after the end', () => {
+  ground({}, (s) => {
+    s.at(20);
+    s.empty();
+    s.mates().forEach((b, i) => { b.held = true; b.pos.set(-20 - i, 0, 20); });
+    const [x, z] = [s.player.pos.x, s.player.pos.z];
+    const told = () => s.phases('disturbed').map((e) => [e.n, e.why]);
+    const hit = (one, amount, source) => s.ctx.zombies.damage(one, amount, { source });
+    assert.equal(s.snap().disturbed, 0, 'a run from the beginning starts with none');
+    assert.ok(Number.isInteger(s.snap().shades), 'how many stand in the lit greenhouses is a number also where none burns');
+    // By touch.
+    const first = s.stander(x, z - 0.8);
+    s.until(() => !first.dormant, 3);
+    assert.deepEqual(told(), [[1, 'touch']]);
+    // It is held and stands again: whoever wakes it a second time has not disturbed a second one.
+    assert.ok(s.ctx.zombies.hold(first, 0));
+    s.film().seat(first);
+    s.put(x, z + 20);
+    s.step();
+    s.events.emit('weapon:fire', { muzzle: { x: first.pos.x, y: 1.5, z: first.pos.z } });
+    assert.equal(first.dormant, false);
+    assert.equal(s.snap().disturbed, 1);
+    s.empty();
+    // By a shot near them, and by the hit of the same shot: three, whichever comes first.
+    const near = [2, 3, 4, 5].map((d) => s.stander(x, z - d));
+    s.run(FILM.shot.together + 0.1);
+    hit(near[1], 1, 'bullet');
+    s.events.emit('weapon:fire', { muzzle: { x, y: 1.5, z } });
+    assert.deepEqual(told().slice(1), [[2, 'hurt'], [3, 'shot'], [4, 'shot'], [5, 'shot']], 'the one that is hit, and the three that hear it');
+    s.empty();
+    const awake = s.ctx.zombies.spawn('walker', x, z - 12, undefined, { rise: false });
+    s.step();
+    hit(awake, 1e6, 'bullet');
+    assert.equal(s.snap().disturbed, 5, 'whoever hunts already is not disturbed by a shot');
+    // One that falls where it stands was watching a moment ago.
+    const shot = s.stander(x, z - 12);
+    s.step();
+    hit(shot, 1e6, 'bullet');
+    assert.deepEqual(told().at(-1), [6, 'hurt']);
+    // By a blast: whoever it is heard by and whoever it reaches, once.
+    const blown = [s.stander(x, z - 12), s.stander(x, z - 14)];
+    s.step();
+    s.events.emit('explosion', { position: { x, y: 0, z: z - 13 }, source: 'grenade' });
+    for (const one of blown) hit(one, 5, 'explosion');
+    assert.deepEqual(told().slice(6), [[7, 'blast'], [8, 'blast']]);
+    s.empty();
+    // A companion's round is none of the player's.
+    const theirs = s.stander(x, z - 12);
+    s.step();
+    hit(theirs, 1, 'squad');
+    assert.deepEqual([theirs.dormant, s.snap().disturbed], [false, 8]);
+    s.empty();
+  });
+  // In a dark, and when the film has ended, nobody is disturbed any more.
+  show({}, (s) => {
+    s.at(60);
+    s.until(() => s.phases('dark').length > 0);
+    s.empty();
+    const one = s.stander(s.player.pos.x + 1, s.player.pos.z);
+    s.step();
+    s.ctx.zombies.damage(one, 1, { source: 'bullet' });
+    s.until(() => s.phases('light').length > 0, 40);
+    assert.equal(s.snap().disturbed, 0);
+    assert.equal(s.phases('disturbed').length, 0);
+  });
+});
+
+/** Alone in the first dark of the road, with everybody of its tide gone; `hunter(x, z)` is one that comes at the player. */
+function inDark(scene) {
+  return show({ size: 1 }, (s) => {
+    s.at(60);
+    s.until(() => s.phases('dark').length > 0);
+    s.campaign.part('road').calm();
+    s.empty();
+    const [x, z] = [s.player.pos.x, s.player.pos.z];
+    s.stay = (dx = 0, dz = 0) => () => s.put(x + dx, z + dz);
+    s.hunter = (dx, dz) => s.ctx.zombies.spawn('walker', x + dx, z + dz, undefined, { rise: false });
+    s.light = (each) => { for (let i = 0; i < 40 * 60 && s.phases('light').length === 0; i++) { each(); s.step(); } assert.equal(s.phases('light').length, 1); };
+    return scene(s);
+  });
+}
+
+test('film part: whom the light holds at arm\'s length from the player has not been touched by them: it stands there and is not counted, until they have been away from it and come back', () => {
+  inDark((s) => {
+    const all = [s.hunter(0, -3), s.hunter(-3, 0)];
+    const d = (o) => Math.hypot(o.pos.x - s.player.pos.x, o.pos.z - s.player.pos.z);
+    s.light(s.stay());
+    s.until(() => all.every((o) => o.dormant), 3);
+    // They have come as near as they come; whoever stands there shifts by a hand's breadth at most.
+    const shift = s.stay(-0.05, -0.05);
+    shift();
+    assert.ok(all.every((o) => d(o) <= FILM.touch.near), `within the touch: ${all.map(d)}`);
+    s.run(6, shift);
+    assert.deepEqual([all.map((o) => o.dormant), s.wakes('touch').length, s.snap().disturbed], [[true, true], 0, 0], 'who does not stir for six seconds has done nothing');
+    // The head comes round all the same: so near one is too near.
+    const near = all[0];
+    assert.ok(Math.abs(near.stance.aside) > 0.3);
+    // A step away, and back to it: that is the player's own touch.
+    s.ctx.zombies.remove(all[1]);
+    const back = [s.player.pos.x, s.player.pos.z];
+    s.run(0.2, () => s.put(back[0] + 1.2, back[1]));          // (along the row: behind them is maize)
+    assert.ok(d(near) > 1.4);
+    assert.equal(near.dormant, true);
+    const t = s.until(() => { s.put(...back); return !near.dormant; }, 3);
+    assert.ok(close(t, FILM.touch.hold, 0.04), `${t} s`);
+    assert.deepEqual(s.phases('disturbed').map((e) => [e.n, e.why]), [[1, 'touch']]);
+  });
+});
+
+test('film part: whoever still shoots as the light comes up wakes them and has disturbed nobody; six tenths of a second after one was held it counts', () => {
+  // `held`: s from the moment one is held to the round, at it or near it.
+  const shoot = (wait, at) => inDark((s) => {
+    const one = s.hunter(0, -5);
+    s.run(1, s.stay());
+    s.light(s.stay());
+    s.until(() => one.dormant, 3);
+    for (let i = 0; i < Math.round(wait * 60); i++) s.step();
+    if (at) s.ctx.zombies.damage(one, 1, { source: 'bullet' });
+    else s.events.emit('weapon:fire', { muzzle: { x: one.pos.x, y: 1.5, z: one.pos.z + 3 } });
+    assert.equal(one.dormant, false, 'it wakes whenever it is');
+    return s.snap().disturbed;
+  });
+  for (const at of [true, false]) {
+    assert.deepEqual([shoot(0.1, at), shoot(0.55, at)], [0, 0], `${at}`);
+    assert.deepEqual([shoot(0.7, at), shoot(3, at)], [1, 1], `${at}`);
+  }
+  // Who had turned in the dark and had not set out yet is turned back by the light: the same is true of them.
+  inDark((s) => {
+    const back = s.stander(s.player.pos.x, s.player.pos.z - 6);
+    s.run(1, s.stay());
+    assert.equal(s.snap().turned, 1);
+    s.ctx.zombies.wake = () => {};
+    s.film().core.step = ((step) => (dt, now) => step(dt, { ...now, ready: 0 }))(s.film().core.step);
+    s.light(s.stay());
+    s.run(0.2, s.stay());
+    s.ctx.zombies.damage(back, 1, { source: 'bullet' });
+    assert.equal(s.snap().disturbed, 0);
+  });
+});
+
+test('film part: the count goes on from the number that was stored with the place; where that has none there is none, and nobody is told of it', () => {
+  show({}, (s) => {
+    const place = s.campaign.part('checkpoint');
+    const from = (stored, beyond = true) => {
+      Object.defineProperty(place, 'beyond', { configurable: true, get: () => beyond });
+      Object.defineProperty(place, 'resume', { configurable: true, get: () => stored });
+      s.film().ready(s.campaign.chapter);
+      const one = s.stander(s.player.pos.x + 12, s.player.pos.z);
+      s.step();
+      s.clear();
+      s.ctx.zombies.damage(one, 1e6, { source: 'bullet' });
+      return [s.snap().disturbed, s.film().disturbed, s.phases('disturbed').map((e) => e.n)];
+    };
+    assert.deepEqual(from({ disturbed: 4 }), [5, 5, [5]]);
+    assert.deepEqual(from({ disturbed: 0 }), [1, 1, [1]]);
+    assert.deepEqual(from({}), [null, null, []], 'a place that an older version stored');
+    assert.deepEqual(from({ disturbed: 7 }, false), [1, 1, [1]], 'from the beginning the way is a new one');
   });
 });
 
@@ -1133,7 +1293,7 @@ test('film part: once the storehouse stands open two of the three hold its door,
 });
 
 test('the level: the two places at the storehouse\'s door are on open ground, and one that is not is told', () => {
-  const told = (posts) => lintLevel({ ...LEVEL, film: { ...LEVEL.film, posts } }).errors.filter((e) => e.includes('post of the film'));
+  const told = (posts) => lintLevel({ ...LEVEL, forms: undefined, film: { ...LEVEL.film, posts } }).errors.filter((e) => e.includes('post of the film'));
   assert.deepEqual(told(LEVEL.film.posts), []);
   assert.equal(told({ ...LEVEL.film.posts, right: [-12.9, -384.7] }).length, 1, 'in the wall beside the door');
 });
@@ -1248,6 +1408,11 @@ test('film part: after the end new ones come by the clock, and as many hunt at o
     s.empty();
     const [x, z] = [s.player.pos.x, s.player.pos.z];
     for (let i = 0; i < 17; i++) s.stander(x - 3 + (i % 10) * 3, z + 12 + Math.floor(i / 10) * 3);
+    // From its end on nobody is disturbed any more, not in the silence before they turn either.
+    const { disturbed } = s.snap();
+    s.step();
+    s.ctx.zombies.damage(s.ctx.zombies.list.find((o) => o.dormant), 1e6, { source: 'bullet' });
+    assert.equal(s.snap().disturbed, disturbed);
     let most = 0;
     let early = 0;
     const { spawns } = s.campaign.part('road');

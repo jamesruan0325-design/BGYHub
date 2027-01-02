@@ -10,7 +10,8 @@ import assert from 'node:assert/strict';
 import * as THREE from 'three';
 import { CONFIG } from '../src/config.js';
 import { createFilmCore, filmInputs, filmRule } from '../src/campaign/film-core.js';
-import { CLOTH, PICTURES, SCENES, SHOT_AT, createCloth, flutter, pictureOf } from '../src/campaign/cloth.js';
+import { BRIGHT, CLOTH, PICTURES, createCloth, flutter } from '../src/campaign/cloth.js';
+import { FIRST, LASTS, SHOT_AT, TALES, onSheet, pictureOf, reelsOf, roundLasts } from '../src/campaign/filmscenes.js';
 import { CELL_H, CELL_W, COLS, ROWS, STRIP, paintStrip } from '../src/campaign/filmpaint.js';
 import { LEVEL } from '../src/campaign/levels/c2-willow.js';
 
@@ -39,29 +40,35 @@ test('the strip: every picture has a cell and a colour of its own, and there is 
   const places = Object.values(STRIP).flatMap((at) => (Array.isArray(at[0]) ? at : [at]));
   assert.equal(new Set(places.map(String)).size, places.length);
   for (const [cell, channel] of places) assert.ok(cell >= 0 && cell < COLS * ROWS && channel >= 0 && channel < 3, `${cell}, ${channel}`);
-  assert.deepEqual([CELL_W * COLS, CELL_H * ROWS], [1024, 1024], 'one canvas of 1024 x 1024 points: four megabytes');
+  assert.deepEqual([CELL_W * COLS, CELL_H * ROWS], [1024, 1536], 'one canvas of 1024 x 1536 points: six megabytes');
   const { g, state } = counting();
   paintStrip(g);
   assert.equal(state.rects.length, places.length, 'and every one of them is painted, inside its own cell');
   for (const rect of state.rects) assert.deepEqual(rect, [0, 0, CELL_W, CELL_H]);
 });
 
-test('the film: people who walk, then the bit with the wolves; a reel begins with its number and its name and ends with the end', () => {
-  const names = Array.from({ length: 45 }, (_, t) => pictureOf(plays, t));
-  assert.deepEqual([names.slice(0, 14), names.slice(14, 22), names.slice(22, 36)], [Array(14).fill('walk'), Array(8).fill('fire'), Array(14).fill('walk')]);
+test('the film: people who walk, two scenes that come and go, the bit with the wolves, and again; a reel begins with its number and its name and ends with the end', () => {
+  const { road, last } = reelsOf(FIRST);
+  const names = Array.from({ length: roundLasts(road) + LASTS.walk }, (_, t) => pictureOf({ ...plays, round: road, from: 0 }, t + 0.5));
+  assert.deepEqual(names, [...road, 'walk'].flatMap((name) => Array(LASTS[name]).fill(name)));
   assert.deepEqual([5, 4, 3, 2, 1].map((number) => pictureOf({ state: 'leader', film: 'dark', number }, 0)), [5, 4, 3, 2, 1]);
-  const last = { ...plays, state: 'last' };
-  assert.deepEqual([pictureOf(last, 0), pictureOf(last, 2.5), pictureOf(last, 3), pictureOf({ ...last, broken: 1 }, 0)], ['title', 'title', 'walk', 'walk'], 'its name once, not after each break');
-  assert.deepEqual([pictureOf({ state: 'white', film: 'white' }, 0), pictureOf({ state: 'over', film: 'dark' }, 0), pictureOf({ ...last, film: 'dark' }, 3)], ['end', 'end', null]);
-  for (const name of [...new Set(names), 'end', 'title', 1, 2, 3, 4, 5]) assert.ok(Number.isInteger(PICTURES[name]), `${name} can be shown`);
+  const reel = { ...plays, state: 'last', round: last, from: -2.6 };
+  assert.deepEqual([0, 2.5, 2.7, 16.7].map((t) => pictureOf(reel, t)), ['title', 'title', 'walk', last[1]]);
+  assert.deepEqual([pictureOf({ state: 'white', film: 'white' }, 0), pictureOf({ state: 'over', film: 'dark' }, 0), pictureOf({ ...reel, film: 'dark' }, 3)], ['end', 'end', null]);
+  const all = ['walk', ...TALES, 'fire', 'end', 'title', 5];
+  for (const name of [...all, 1, 2, 3, 4]) assert.ok(Number.isInteger(PICTURES[name]), `${name} can be shown`);
+  assert.equal(new Set(all.map((name) => PICTURES[name])).size, all.length, 'each by a part of the material of its own');
+  // The place before the sheet is never darker for a scene that comes and goes than for the wolves, nor brighter than for the walkers.
+  for (const name of TALES) assert.ok(BRIGHT[name] >= BRIGHT.fire && BRIGHT[name] <= BRIGHT.walk, name);
 });
 
 test('the film: a run begins where its sound does, with the wolves on the cloth', () => {
   const c = cloth();
   c.begin();
-  c.set(STEP, plays, []);
+  const film = createFilmCore(filmRule(CONFIG.campaign.film, LEVEL.film.metres), { rand: () => 0.5 }).snapshot();
+  c.set(STEP, film, []);
   assert.equal(c.picture, 'fire');
-  assert.equal(pictureOf(plays, CONFIG.campaign.sound.film.opens), 'fire');
+  assert.deepEqual(onSheet(film, 0), ['fire', 0]);
 });
 
 /** A whole last act by the clock itself: the tail, the change, the leader, the last reel with its breaks, the end. Whoever plays does what is wanted at once. */
@@ -97,7 +104,7 @@ test('the light of the film: it never flutters, no light comes or goes at once, 
   assert.ok(turns / 2 <= 4 * 10, `${turns / 20} times a second`);
   // Played for two rounds: the picture's light in every step.
   const c = cloth();
-  const round = SCENES.reduce((sum, [, s]) => sum + s, 0);
+  const round = roundLasts(reelsOf(FIRST).road);
   let flashes = 0;
   let before = null;
   for (let i = 0; i < 2 * round * 60; i++) {
@@ -108,7 +115,7 @@ test('the light of the film: it never flutters, no light comes or goes at once, 
     before = lit;
   }
   assert.equal(flashes, 2, 'one shot in each round of the film');
-  assert.ok(SHOT_AT + 1 < SCENES[1][1]);
+  assert.ok(SHOT_AT + 1 < LASTS.fire);
 });
 
 test('the light of the film: from light to dark and from dark to light takes its time, whatever the clock does', () => {

@@ -108,6 +108,11 @@ const HANG_TIME = 0.5;            // s in which the arms of one that stops to wa
 const HEAD_RATE = 9;              // 1/s: how quickly the head of one that watches comes round to what it is turned to...
 const HEAD_LEAD = 0.8;            // ...rad by which it goes ahead of the body in a turn...
 const HEAD_REACH = 1.35;          // ...and rad to either side as far as it goes on a body that stays as it is
+const STROLL_STEP = 0.4;          // rad to either side that the leg of one that walks while it watches swings at the most...
+const STROLL_GROWS = 0.6;         // ...s in which its step grows to that as it sets out...
+const STROLL_BEAT = 7;            // ...rad/s beyond which its gait does not hurry, with its feet together...
+const STROLL_ENDS = 1;           // ...m/s at which it ends the step it is in...
+const STROLL_TURN = 1.1;          // ...and rad/s by which it turns as it goes
 const CHIN_UP = 0.34;             // rad by which the chin of one that watches something high above it is up
 const EYES_OUT = 0.85;            // share by which its eyes are out meanwhile: they light when it turns to somebody
 const BACKLIT = 0.5;              // share by which its body is darker meanwhile: what it watches is so bright that one sees it as a shape against it
@@ -510,7 +515,7 @@ const WALKER = defineRig({
     pants: [0x7a8494, 0x8a8170, 0x6f7f8c, 0x86767c],
     eye: [0xfff2a0], glow: [0xfff2a0],
   },
-  turn: 3.4, accel: 5, attackMove: 0.5, flinch: 1, legAmp: 0.4,
+  turn: 3.4, accel: 5, attackMove: 0.5, flinch: 1, legAmp: 0.4, limp: 0.55,
   build(add, pair, d, head) {
     add(G_TORSO, B_PELVIS, C_PANTS, 0, -0.1, 0, 0.34, 0.27, 0.23, 0, 0, 0, F_GIB);
     add(G_TORSO, B_CHEST, C_CLOTH, 0, -0.03, 0, 0.46, 0.5, 0.27, 0, 0, 0, F_GIB);
@@ -528,7 +533,7 @@ const WALKER = defineRig({
   loco(z, P) {
     const m = z.move; const t = z.animT; const ph = z.phase; const a = z.seedA; const b = z.seedB;
     const s = Math.sin(ph);
-    swingLegs(P, ph, 0.4 * m, 0.14, 0.55 * m, 0.55);          // the right leg drags
+    swingLegs(P, ph, WALKER.legAmp * m, 0.14, 0.55 * m, WALKER.limp);          // the right leg drags
     P[P_LEG_L_OUT] = 0.04; P[P_LEG_R_OUT] = 0.06;
     P[P_HIP_ROLL] = -0.05 * m * s;
     P[P_LEAN] = 0.32 + 0.06 * m * Math.sin(2 * ph + 0.6) + 0.03 * Math.sin(t * 0.9);
@@ -1307,6 +1312,12 @@ function applyStance(z) {
     mixTo(P_ELBOW_L, 0.14 + 0.05 * b, w); mixTo(P_ELBOW_R, 0.18 - 0.05 * b, w);
     mixTo(P_LEAN, 0.1 + 0.04 * a, w);
     mixTo(P_SWAY, P[P_SWAY] * 0.4, w); mixTo(P_TILT, P[P_TILT] * 0.4, w); mixTo(P_LOOK, P[P_LOOK] * 0.3, w);
+    if (s.step > 0) {                       // it walks: what hangs swings a little, and it rolls from leg to leg
+      const g = s.step * w;
+      const k = Math.sin(z.phase);
+      P[P_ARM_L] -= 0.13 * g * k; P[P_ARM_R] += 0.1 * g * k;
+      P[P_SWAY] += 0.07 * g * k; P[P_LEAN] += 0.05 * g;
+    }
     // The chin by what the head does in the world: up to the picture, or level at whoever it looks at.
     mixTo(P_NOD, -CHIN_UP * s.up - P[P_LEAN], w);
   }
@@ -1685,6 +1696,7 @@ export function createZombies(ctx) {
     wake,
     hold,
     watch,
+    walk,
     turn,
     shift,
     look,
@@ -2041,9 +2053,11 @@ export function createZombies(ctx) {
    * arms have sunk (0 to 1), `up` how far its chin is up and its eyes are out, on its way to `upTo`.
    * `head` is its head's yaw on the body, `aside` where look() wants that. `move` holds its gait
    * against settle(), -1 where nothing does. (goX, goZ) are the metres it gets on in its turn (shift()).
+   * `pace`, `way`: it walks, so many m/s toward that yaw (walk()); `step` is how far its step has grown, 0 to
+   * 1, and `face` the yaw of what it watches while it walks past it, null where that is straight ahead.
    */
   function makeStance(hang, up) {
-    return { foot: 0, caught: 0, wait: 0, t: 0, time: 0, from: 0, by: 0, hang, up, upTo: up, head: 0, aside: 0, move: -1, goX: 0, goZ: 0 };
+    return { foot: 0, caught: 0, wait: 0, t: 0, time: 0, from: 0, by: 0, hang, up, upTo: up, head: 0, aside: 0, move: -1, goX: 0, goZ: 0, pace: 0, way: 0, step: 0, face: null };
   }
 
   /**
@@ -2074,6 +2088,7 @@ export function createZombies(ctx) {
     z.drumSide = 0; z.drumHold = 0; z.sprint = 0;
     z.prey = readSquad() ? -1 : 0;
     stance.wait = 0; stance.time = 0; stance.upTo = 1; stance.aside = 0; stance.goX = 0; stance.goZ = 0;
+    stance.pace = 0; stance.step = 0; stance.face = null;
     z.stance = stance;
     z.dormant = true;
     return true;
@@ -2105,6 +2120,26 @@ export function createZombies(ctx) {
     s.upTo = up ? 1 : 0;
     s.aside = 0;
     s.goX = 0; s.goZ = 0;
+    s.pace = 0; s.face = null;       // one that walks ends its step first, in the seconds it waits
+    return true;
+  }
+
+  /**
+   * A dormant zombie walks: from now on `pace` m/s toward `yaw`, its arms hanging and its face to the place
+   * (x, zTo) as far as its neck lets it, and it stays dormant. With pace 0 it ends the step it is in and
+   * stands. It walks where it is sent: whoever sends it looks where that leads, in every step (src/campaign/filmwalk.js).
+   * False, and nothing happens, while it is held in its step or turns.
+   */
+  function walk(z, yaw, pace, x, zTo) {
+    if (!z || !z.alive || !z.dormant || z.mind) return false;
+    if (z.stance === null) z.stance = makeStance(1, 1);
+    const s = z.stance;
+    if (s.foot > 0 || s.wait > 0 || s.time > 0) return false;
+    s.pace = Math.max(0, pace);
+    s.way = yaw;
+    s.upTo = 1;
+    s.face = Math.atan2(-(x - z.pos.x), -(zTo - z.pos.z));
+    s.aside = clamp(angleDelta(z.yaw, s.face), -HEAD_REACH, HEAD_REACH);
     return true;
   }
 
@@ -2116,11 +2151,13 @@ export function createZombies(ctx) {
     return true;
   }
 
-  /** The head of one that watches comes round toward the place (x, zTo) by `share` of the way (0: it looks ahead again). */
+  /** The head of one that watches comes round toward the place (x, zTo) by `share` of the way (0: it looks at what it watches again). */
   function look(z, x, zTo, share) {
     if (!z || z.stance === null) return false;
     const by = angleDelta(z.yaw, Math.atan2(-(x - z.pos.x), -(zTo - z.pos.z)));
-    z.stance.aside = clamp(by, -HEAD_REACH, HEAD_REACH) * clamp01(share);
+    const s = z.stance;
+    const home = s.face === null ? 0 : clamp(angleDelta(z.yaw, s.face), -HEAD_REACH, HEAD_REACH);
+    s.aside = home + (clamp(by, -HEAD_REACH, HEAD_REACH) - home) * clamp01(share);
     return true;
   }
 
@@ -2128,6 +2165,41 @@ export function createZombies(ctx) {
   function alert(z) {
     if (!z || !z.alive) return false;
     return !z.dormant || (z.stance !== null && z.stance.upTo === 0 && z.stance.foot <= 0 && z.stance.wait <= 0);
+  }
+
+  /**
+   * A frame of one that walks in its stance. The body gets on by what the foot that stands on the ground goes
+   * back under it, so that no foot slides, and it gets on unevenly, since one leg drags. It sets out with its
+   * feet together and stops when they are together again.
+   */
+  function stroll(z, s, dt) {
+    const rig = z.rig;
+    if (s.step <= 0) {
+      if (s.pace <= 0) return;
+      z.phase = Math.cos(z.phase) >= 0 ? 0 : Math.PI;
+    }
+    const leg = (rig.dims.thigh + rig.dims.shin + rig.dims.foot) * z.scale;
+    const swing = Math.min(rig.legAmp, STROLL_STEP);
+    const was = z.phase;
+    const right = Math.cos(was) >= 0;                 // it stands on its right leg, and the left one swings
+    const amp = swing * (right ? rig.limp || 1 : 1);
+    const before = amp * s.step;
+    if (s.pace > 0) {
+      const most = STROLL_TURN * dt;
+      z.yaw = wrapAngle(z.yaw + clamp(angleDelta(z.yaw, s.way), -most, most));
+      z.fx = -Math.sin(z.yaw); z.fz = -Math.cos(z.yaw);
+      s.step = Math.min(1, s.step + dt / STROLL_GROWS);
+    }
+    const after = amp * s.step;
+    const reach = leg * after * Math.max(Math.abs(Math.cos(was)), 0.35);
+    let by = Math.min((s.pace > 0 ? s.pace : STROLL_ENDS) * dt / reach, STROLL_BEAT * dt);
+    const end = (Math.floor(was / Math.PI + 1e-6) + 1) * Math.PI;      // where its feet are together next
+    const stops = s.pace <= 0 && was + by >= end;
+    if (stops) by = end - was;
+    const on = leg * (Math.sin(after * Math.sin(was + by)) - Math.sin(before * Math.sin(was))) * (right ? 1 : -1);
+    if (on > 0) { z.pos.x += z.fx * on; z.pos.z += z.fz * on; }
+    z.phase = was + by >= TAU ? was + by - TAU : was + by;
+    if (stops) { s.step = 0; s.move = -1; } else s.move = s.step * swing / rig.legAmp;
   }
 
   /** A frame of the stance of one that stands. True while it is caught in mid-step. */
@@ -2146,6 +2218,7 @@ export function createZombies(ctx) {
       if (s.foot > 0) return true;
       s.move = -1;
     }
+    if (s.pace > 0 || s.step > 0) stroll(z, s, left);
     if (s.wait > 0) {
       const used = Math.min(s.wait, left);
       s.wait -= used;
@@ -2153,7 +2226,7 @@ export function createZombies(ctx) {
       if (s.wait > 0) return false;
     }
     let ahead = s.aside;
-    if (s.time > 0) {
+    if (s.time > 0 && s.step <= 0) {         // its feet are together
       const was = smoothstep(0, 1, s.t / s.time);
       s.t = Math.min(s.time, s.t + left);
       const share = s.t / s.time;
@@ -2178,7 +2251,7 @@ export function createZombies(ctx) {
   /** One that watched hunts: its arms come up, its head to the front, and then it is like any other. */
   function leaveStance(z, dt) {
     const s = z.stance;
-    s.foot = 0; s.move = -1;
+    s.foot = 0; s.move = -1; s.pace = 0; s.step = 0; s.face = null;
     s.hang -= dt / HANG_TIME;
     s.head = damp(s.head, 0, HEAD_RATE, dt);
     s.up = damp(s.up, 0, 10, dt);

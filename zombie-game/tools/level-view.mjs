@@ -1,10 +1,13 @@
 // Prints a campaign level from above, as text, and the numbers of its lint.
 //
-//   node tools/level-view.mjs <level id> [--yard]     e.g. node tools/level-view.mjs c1-oldstreet
+//   node tools/level-view.mjs <level id> [--yard] [--form <a-b>]     e.g. node tools/level-view.mjs c1-oldstreet
 //
 // --yard: the level's form with the bus yard (the module's LEVEL_YARD), the one the game plays; without
 // it the form that ends in the waiting hall (CONFIG.campaign.yard says which form a run plays). With
 // --tracks the form is the one the run was played on, by its own settings: the flag is not needed.
+// --form: a level whose way comes in several forms (src/campaign/level.js, forms) in one of them; without it as it is
+// written, which is the first. With --tracks it is the run's own. The lint goes through all of them either way, and
+// the last lines give the numbers of each.
 // The level is src/campaign/levels/<id>.js. The view is 2 m to a character with north to the
 // right, so the way through reads from left to right; x runs down the page, west at the top.
 //   #  solid          .  open ground       ~  water        :  the walk from the start to the end
@@ -36,21 +39,21 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { CONFIG } from '../src/config.js';
-import { compileLevel, createLevelNav, lintLevel, longestSight, traceWalk } from '../src/campaign/level.js';
+import { compileLevel, createLevelNav, formsOf, lintLevel, longestSight, traceWalk } from '../src/campaign/level.js';
 
-const USAGE = 'usage: node tools/level-view.mjs <level id> [--yard] [--tracks <run.json> --out <file.svg|file.png> [--z a,b] [--x a,b] [--from s] [--to s] [--every s] [--scale px]]';
+const USAGE = 'usage: node tools/level-view.mjs <level id> [--yard] [--form <a-b>] [--tracks <run.json> --out <file.svg|file.png> [--z a,b] [--x a,b] [--from s] [--to s] [--every s] [--scale px]]';
 const LEVELS = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'src', 'campaign', 'levels');
 const refuse = (message) => { console.error(`${message}\n${USAGE}`); process.exit(2); };
 
 const args = process.argv.slice(2).filter((a) => a !== '--yard');
-const FLAGS = ['--tracks', '--out', '--z', '--x', '--from', '--to', '--every', '--scale'];
+const FLAGS = ['--form', '--tracks', '--out', '--z', '--x', '--from', '--to', '--every', '--scale'];
 const opt = {};
 for (let i = 1; i < args.length; i += 2) {
   if (!FLAGS.includes(args[i]) || i + 1 >= args.length) refuse(`"${args[i]}" is not understood`);
   opt[args[i].slice(2)] = args[i + 1];
 }
 if (args.length < 1 || args[0].startsWith('-')) refuse('one level id is needed');
-if (args.length > 1 && !(opt.tracks && opt.out)) refuse('a picture needs --tracks and --out');
+if (Object.keys(opt).some((name) => name !== 'form') && !(opt.tracks && opt.out)) refuse('a picture needs --tracks and --out');
 // The id becomes a file name: it must be a name and nothing more.
 if (!/^[a-z0-9][a-z0-9-]*$/.test(args[0])) refuse(`"${args[0]}" is not a level id`);
 const file = path.join(LEVELS, `${args[0]}.js`);
@@ -64,13 +67,17 @@ const asked = played ? (played.set || []).find(([what]) => what.endsWith('.yard'
 const inYard = played ? Number(asked ? asked[1] : CONFIG.campaign.yard) > 0 : process.argv.includes('--yard');
 const LEVEL = inYard ? forms.LEVEL_YARD : forms.LEVEL;
 if (!LEVEL) refuse(`the level "${args[0]}" has no form with a bus yard`);
+const ALL = formsOf(LEVEL);
+const form = (played && played.end && played.end.form) || opt.form || null;
+if (form && !ALL.includes(form)) refuse(ALL.length ? `the level "${args[0]}" has no form "${form}"; there are: ${ALL.join(', ')}` : `the level "${args[0]}" has one form only`);
+const OF = form ? { form } : {};
 
 const CHAR = 2;         // metres to a character
 const RULER = 20;       // a tick on the z ruler every 20 m
 
 /** The top view of a level whose doors stand open, as lines of text. */
 function topView(data) {
-  const level = compileLevel(data, { doors: 'open' });
+  const level = compileLevel(data, { ...OF, doors: 'open' });
   const B = level.bounds;
   const nav = createLevelNav(level);
   const end = level.route.filter((p) => !p.optional).pop();
@@ -120,7 +127,7 @@ function topView(data) {
 async function tracksView(data, run, o) {
   const { CONFIG } = await import('../src/config.js');
   const K = CONFIG.campaign.squad;
-  const level = compileLevel(data);
+  const level = compileLevel(data, OF);
   const B = level.bounds;
   const pair = (text, lo, hi) => { if (!text) return [lo, hi]; const [a, b] = text.split(',').map(Number); return [Math.min(a, b), Math.max(a, b)]; };
   const [z0, z1] = pair(o.z, B.minZ, B.maxZ);
@@ -208,7 +215,7 @@ async function tracksView(data, run, o) {
     out.push(`<line x1="${X(z)}" y1="${H.toFixed(1)}" x2="${X(z)}" y2="${(H + 5).toFixed(1)}" stroke="#333"/><text x="${X(z)}" y="${(H + 16).toFixed(1)}" fill="#333" font-size="11" text-anchor="middle">z ${z}</text>`);
   }
   let y = H + 34;
-  out.push(`<text x="6" y="${y}" fill="#111" font-size="12">${data.id || args[0]}, seed ${run.seed} ${run.page} ${run.bot}: ${run.end.state} with ${Number(run.clock).toFixed(1)} s on the clock; north is to the right, 1 m = ${k} px; x ${x0} to ${x1}, z ${z0} to ${z1}; the four every ${every} s, the red wedge is the player's line of fire (${K.lane.angle} degrees to a side, ${K.lane.length} m); ${placings} placing${placings === 1 ? '' : 's'} drawn</text>`);
+  out.push(`<text x="6" y="${y}" fill="#111" font-size="12">${data.id || args[0]}${form ? ` ${form}` : ''}, seed ${run.seed} ${run.page} ${run.bot}: ${run.end.state} with ${Number(run.clock).toFixed(1)} s on the clock; north is to the right, 1 m = ${k} px; x ${x0} to ${x1}, z ${z0} to ${z1}; the four every ${every} s, the red wedge is the player's line of fire (${K.lane.angle} degrees to a side, ${K.lane.length} m); ${placings} placing${placings === 1 ? '' : 's'} drawn</text>`);
   for (const m of squad) {
     y += 16;
     const told = m.seconds
@@ -265,6 +272,11 @@ if (s) {
   console.log(`short cuts: a route point costs ${one(s.shortCut.worstLeg)} m at most; the nearest entry yard is ${one(s.shortCut.entryDetour)} m off the route`);
   console.log(`solids ${c.solids}, doors ${c.doors}, props ${c.props}, lamps ${c.lamps}: ${c.colliders} colliders`);
   console.log(`spots: Standers ${c.dormant}, items ${c.item}, guns ${c.weapon}, drums ${c.drum}, hold ${c.hold}, entry ${c.entry}`);
+  if (ALL.length) console.log(`forms: the level as it is written is ${ALL[0]}, and the numbers above are its`);
+  for (const id of Object.keys(s.forms)) {
+    const f = s.forms[id];
+    console.log(`form ${id}: path ${one(f.pathMetres)} m, walkable ${f.walkable}, longest sight ${one(f.sight.metres)} m, short cuts ${one(f.shortCut.worstLeg)} m at most, the least spawn room ahead ${f.minAhead}, behind ${f.minBehind}`);
+  }
   for (const id of Object.keys(s.variants)) console.log(`variant ${id}: walkable ${s.variants[id].walkable}, path ${one(s.variants[id].pathMetres)} m`);
 }
 if (result.ok) {

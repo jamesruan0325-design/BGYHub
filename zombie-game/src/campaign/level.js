@@ -61,6 +61,12 @@
 //            `period` seconds, with a field of view of `fov` degrees; tall: what a page taller than
 //            wide looks at instead. Left out: the view goes round the player, as after a try that failed
 //   variants [{id, solids, props}]                added to the level; each must pass the lint too
+//   forms   [[{id, solids?, dress?, spots?, route?}, ...], ...]   the stretches of the way that come in several forms,
+//            and the forms of each: a run has one of each, and which is told by their ids, 'b-c' (formsOf, withForm).
+//            The first form of a stretch is the level as it is written. What the level's solids and dress carry
+//            with `stretch: 0` (1, ...) is of that first form and gives way to the solids and the dress of another.
+//            spots {dormant: {[index]: [x, z]}, ...}, route {[id]: [x, z]}: what lies in another place in that form.
+//            No form has a spot more or fewer: what a run has drawn for them, and what was stored of it, holds in each
 //   paceTo  a route point's id: how far along a run is, for the director, is measured against the
 //            way to that point (against the whole way when absent)
 //   passage {south, north, z}  a room between two shutters that are never up together: what lies on one
@@ -155,6 +161,7 @@ const ROUND_LENGTH = [40, 120];     // metres once round
 const ROUND_BEAT = 1;               // metres the walker of a round goes between two looks of the lint
 const PASS_SPEED = 5.2;             // m/s a squad walks (CONFIG.player.walkSpeed) while it slips past
 const PASS_MARGIN = 2;              // metres more than it sees that a squad keeps from the walker of a round
+const FORM_WAY = 6;                 // metres by which the way may be longer or shorter in one form of the level than in another
 const ERRORS_NAMED = 6;             // places named in one message before "and N more"
 
 // ---- small helpers ---------------------------------------------------------------------------
@@ -229,6 +236,34 @@ function withVariant(data, variantId) {
   };
 }
 
+/** Every form a run of this level can have, the level as it is written first: ['a-a', 'a-b', ...]; [] where its way has one. */
+export function formsOf(data) {
+  return (data.forms || []).reduce((all, of) => all.flatMap((ids) => of.map((form) => [...ids, form.id])), data.forms ? [[]] : []).map((ids) => ids.join('-'));
+}
+
+/** The level in one of its forms (formsOf), which the answer carries as `form`. Nothing of `data` is changed. */
+export function withForm(data, form) {
+  const ids = String(form).split('-');
+  if (!formsOf(data).includes(ids.join('-'))) fail(data, `no form "${form}"`);
+  let out = { ...data, form };
+  data.forms.forEach((of, k) => {
+    const mine = of.find((one) => one.id === ids[k]);
+    if (mine === of[0]) return;
+    const own = (list, more) => [...(list || []).filter((one) => one.stretch !== k), ...(more || [])];
+    const moved = (list, places, what, lay) => {
+      for (const key of Object.keys(places)) if (!list.some((one, i) => (one.id || String(i)) === key)) fail(data, `form "${mine.id}" moves ${what} "${key}", which does not exist`);
+      return list.map((one, i) => { const to = places[one.id || i]; return to ? lay(one, to) : one; });
+    };
+    const spots = { ...out.spots };
+    for (const kind of Object.keys(mine.spots || {})) {
+      spots[kind] = moved(spots[kind] || [], mine.spots[kind], `the ${kind} spot`, (one, to) => (Array.isArray(one) ? to : { ...one, at: to }));
+    }
+    const route = moved(out.route, mine.route || {}, 'the route point', (one, [x, z]) => ({ ...one, x, z }));
+    out = { ...out, solids: own(out.solids, mine.solids), dress: own(out.dress, mine.dress), spots, route };
+  });
+  return out;
+}
+
 // ---- compileLevel ----------------------------------------------------------------------------
 
 /**
@@ -275,15 +310,17 @@ function withVariant(data, variantId) {
  *   director   as given and checked, or null: the shared table alone
  *   reach      metres, or null: the shared number
  *   mind       {x, z, zone, metres} or null;  film: as given, or null;  endView: as given, or null
+ *   form       which of its forms this is; no such field where the data says none
  *   sectors    [{index, minZ, maxZ}], counted from the start;  sectorAt(z): the index
  *
  * @param {object} data  a chapter (the format is at the top of this file)
- * @param {{variant?: string, doors?: 'shut' | 'open'}} [options]  doors: how they stand at first
+ * @param {{variant?: string, form?: string, doors?: 'shut' | 'open'}} [options]  doors: how they stand at first
  * @throws {Error} when the data is not a level: a missing field, an unknown name, a bad rectangle
  */
 export function compileLevel(data, options = {}) {
   if (!data || typeof data !== 'object') fail(data, 'no data');
-  const src = options.variant ? withVariant(data, options.variant) : data;
+  const base = options.form ? withForm(data, options.form) : data;
+  const src = options.variant ? withVariant(base, options.variant) : base;
   const B = src.bounds;
   if (!B || ![B.minX, B.maxX, B.minZ, B.maxZ].every(Number.isFinite) || !(B.minX < B.maxX) || !(B.minZ < B.maxZ)) fail(src, 'bounds are missing or empty');
   if (!(src.sectorLength > 0)) fail(src, 'sectorLength must be a positive number of metres');
@@ -641,6 +678,7 @@ export function compileLevel(data, options = {}) {
     mind: src.mind ? placed(src.mind[0], src.mind[1]) : null,
     film: src.film || null,
     endView: src.endView || null,
+    ...(src.form ? { form: src.form } : null),
     sectors, sectorAt,
   };
 }
@@ -817,12 +855,15 @@ export function longestSight(level, nav, limit = Infinity, waivers = []) {
  *      the beginning is stored there. Without it the first checkpoint on the way would be taken for the
  *      beginning, and a try lost before it would begin again behind what nobody had walked.
  *
- * Every variant of the chapter is checked as a level of its own; its messages start with its id.
+ * Every variant of the chapter is checked as a level of its own; its messages start with its id. So is every form,
+ * and one rule more binds these:
+ *  10. Forms. The way is as long in each as in the first, give or take 6 m: where on it something begins is said in
+ *      metres, and the clock of a run goes by them.
  *
  * @returns {{ok: boolean, errors: string[], stats: object | null}}  stats: the base level's numbers
  *   (size, cells, walkable, pinch, narrow, gaps, unreachable, noZone, pathMetres, walkMetres,
  *   legs, places, fewAhead, fewBehind, minAhead, minBehind, spawnRoom, sight, shortCut, gear,
- *   counts, variants). `narrow` counts the cells in a gap under 3 m that no waiver covers; `gaps`
+ *   counts, variants, forms). `narrow` counts the cells in a gap under 3 m that no waiver covers; `gaps`
  *   lists every such gap, waived or not: {axis, from, to, width, cells, between, waived}. `gear`:
  *   null, or {spots, door, farthest}: how many spots are marked gear, the first room's shutter,
  *   and the longest way from the start to one of them with the doors shut, in metres. `snuff`: for each
@@ -833,12 +874,21 @@ export function lintLevel(data) {
   const errors = [];
   let stats = null;
   try {
-    stats = lintOne(data, null, errors);
+    stats = lintOne(data, {}, errors);
     stats.variants = {};
+    stats.forms = {};
     for (const variant of data.variants || []) {
       const own = [];
-      stats.variants[variant.id] = lintOne(data, variant.id, own);
+      stats.variants[variant.id] = lintOne(data, { variant: variant.id }, own);
       for (const message of own) errors.push(`variant ${variant.id}: ${message}`);
+    }
+    const said = new Set(errors);
+    for (const form of formsOf(data).slice(1)) {
+      const own = [];
+      const { pathMetres } = stats.forms[form] = lintOne(data, { form }, own);
+      if (Math.abs(pathMetres - stats.pathMetres) > FORM_WAY) own.push(`rule 10: the way is ${fmt(pathMetres)} m long, and ${fmt(stats.pathMetres)} m in the first form; ${FORM_WAY} m apart are allowed`);
+      // (what is wrong in the level as it is written is wrong in each, and is told once)
+      for (const message of own) if (!said.has(message)) errors.push(`form ${form}: ${message}`);
     }
   } catch (error) {
     errors.push(`data: ${error.message}`);
@@ -846,8 +896,11 @@ export function lintLevel(data) {
   return { ok: errors.length === 0, errors, stats };
 }
 
-function lintOne(data, variant, errors) {
-  const level = compileLevel(data, { variant, doors: 'open' });
+/** One form of the level, or the level as it is written (`of`: {}), against the rules. */
+function lintOne(data, of, errors) {
+  const level = compileLevel(data, { ...of, doors: 'open' });
+  const { variant = null, form = null } = of;
+  const written = variant === null && form === null;
   const B = level.bounds;
   const size = level.grid.cellSize;
   const nav = createLevelNav(level);
@@ -951,7 +1004,7 @@ function lintOne(data, variant, errors) {
     if (gap.waived) continue;
     errors.push(`rule 1: a gap of ${metres(gap.width)} m, from ${gap.axis} ${metres(gap.from)} (${gap.between[0]}) to ${gap.axis} ${metres(gap.to)} (${gap.between[1]}), holds ${gap.cells.length} walkable cell${gap.cells.length > 1 ? 's' : ''} at ${some(gap.cells)}; the gap between two solids is 0 or at least ${GAP_MIN} m`);
   }
-  if (variant === null) {
+  if (written) {
     level.lint.narrow.forEach((n, i) => {
       if (!waiverUsed[i]) errors.push(`rule 1: lint.narrow [${n.r.join(', ')}] (${n.why}) covers no place under ${GAP_MIN} m and at least ${n.min} m wide: take it out, or put its measure right`);
     });
@@ -1051,7 +1104,7 @@ function lintOne(data, variant, errors) {
     const may = w.limit > sightMax ? `lint.sight allows ${metres(w.limit)} m between these two zones` : `this level allows ${metres(sightMax)} m`;
     errors.push(`rule 4: a sight line of ${fmt(w.metres)} m from ${where(w.from[0], w.from[1])} to ${where(w.to[0], w.to[1])}; ${may} (${sight.over} sampled pair${sight.over === 1 ? '' : 's'} over what they may be)`);
   }
-  if (variant === null) {
+  if (written) {
     level.lint.sight.forEach((w, i) => {
       if (sight.waivers[i] === 0) errors.push(`rule 4: lint.sight between "${w.between[0]}" and "${w.between[1]}" (${w.why}) covers no line over ${metres(sightMax)} m: take it out`);
     });
@@ -1100,7 +1153,7 @@ function lintOne(data, variant, errors) {
     const shutter = Object.values(level.doors).find((d) => d.kind === 'shutter' && d.chain && d.chain.zone === level.start.zone) || null;
     if (!shutter) errors.push(`rule 6: ${gearSpots.length} spot${gearSpots.length > 1 ? 's are' : ' is'} marked gear, and the zone the chapter starts in has no shutter with a chain inside it to keep down`);
     // The room as it is while its things lie there: every door shut.
-    const shut = compileLevel(data, { variant, doors: 'shut' });
+    const shut = compileLevel(data, { ...of, doors: 'shut' });
     const inside = createLevelNav(shut);
     inside.updateTarget(level.start.x, level.start.z);
     let farthest = 0;

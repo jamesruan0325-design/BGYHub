@@ -10,14 +10,18 @@ const S = (x0, z0, x1, z1, h, kind = 'out', look) => { const s = { r: [x0, z0, x
 const CROP = 2.4;
 /** The ways between the rows of maize, from [z0, z1]. */
 const ROWS = [[-8, -5], [-18, -15], [-29, -26], [-39, -36], [-50, -47], [-107, -104], [-117, -114], [-128, -125], [-139, -136], [-150, -147]];
-/** One row of standing maize between z1 (south) and z0 (north), with openings [xa, xb]. */
-function row(z1, z0, open, x0 = -30, x1 = 30) {
+/** What a row of standing maize between z1 (south) and z0 (north) is made of, with openings [xa, xb]: its pieces, as solids. */
+function rowOf(z1, z0, open, x0 = -30, x1 = 30) {
+  const pieces = [];
   let x = x0;
   for (const [a, b] of [...open].sort((p, q) => p[0] - q[0]).concat([[x1, x1]])) {
-    if (a - x > 0.01) S(x, z0, a, z1, CROP, 'out', 'crop');
+    if (a - x > 0.01) pieces.push({ r: [x, z0, a, z1], h: CROP, kind: 'out', look: 'crop' });
     x = b;
   }
+  return pieces;
 }
+/** A row of a field as it is written here: of its first form (`forms`, below). */
+const row = (z1, z0, open) => solids.push(...rowOf(z1, z0, open).map((s) => ({ ...s, stretch: z1 > -60 ? 0 : 1 })));
 // ---- 1 the county road and its ditch: z 3..22
 S(-30, 22, 30, 26, 3, 'out', 'crop');
 S(-30, 3, -6, 7, 0.2, 'water'); S(-1, 3, 30, 7, 0.2, 'water');
@@ -29,9 +33,9 @@ row(-29, -36, [[-22, -19], [6, 10], [20, 23]]);
 row(-39, -47, [[-12, -8], [13, 16]]);
 row(-50, -57, [[-24, -21], [-2, 2], [26, 29]]);
 // ---- 3 the sheds: z -93..-57, two ranks of four, a cross way of 4 m between them
-const shed = (x0, z0, x1, z1) => S(x0, z0, x1, z1, 2.6, 'building', 'shed');
-S(-30, -75, -26, -61, 2.6, 'building', 'shed'); shed(-23, -75, -15, -61); shed(-12, -75, -4, -61); shed(-1, -75, 7, -61); shed(10, -75, 18, -61); shed(21, -75, 30, -61);
-shed(-30, -92, -20, -79); shed(-17, -92, -9, -79); shed(-6, -92, 2, -79); shed(5, -92, 13, -79); shed(16, -92, 24, -79); S(27, -92, 30, -79, 2.6, 'building', 'shed');
+const shed = (x0, z0, x1, z1, look = 'shed') => S(x0, z0, x1, z1, 2.6, 'building', look);
+S(-30, -75, -26, -61, 2.6, 'building', 'shed'); shed(-23, -75, -15, -61, 'shedLit'); shed(-12, -75, -4, -61); shed(-1, -75, 7, -61, 'shedLit'); shed(10, -75, 18, -61); shed(21, -75, 30, -61, 'shedLit');
+shed(-30, -92, -20, -79); shed(-17, -92, -9, -79); shed(-6, -92, 2, -79); shed(5, -92, 13, -79, 'shedLit'); shed(16, -92, 24, -79, 'shedLit'); S(27, -92, 30, -79, 2.6, 'building', 'shed');
 // ---- 4 the second maize: z -160..-96, six rows
 row(-96, -104, [[-7, -3], [14, 17], [-26, -23]]);
 row(-107, -114, [[-20, -17], [6, 10], [24, 27]]);
@@ -124,7 +128,7 @@ const dress = [
   { use: 'hedge', from: [-30.4, -80], to: [-30.4, -74] }, { use: 'hedge', from: [30.4, -74], to: [30.4, -80] }, { use: 'hedge', from: [-30.4, -61.4], to: [-30.4, -56.6] }, { use: 'hedge', from: [30.4, -56.6], to: [30.4, -61.4] }, { use: 'hedge', from: [-30.4, -96.4], to: [-30.4, -91.6] }, { use: 'hedge', from: [30.4, -91.6], to: [30.4, -96.4] },
   { use: 'puddles', at: [[-2.2, -65.5, 0.9], [-2.9, -72.4, 0.7], [8.7, -71, 0.8], [3.4, -77.6, 1.1], [-13.4, -76.6, 0.9], [-18.6, -84, 0.8], [14.6, -88, 0.7], [-7.4, -88.5, 0.8]] },
   // Which way it goes at the first two bends: a lantern at the opening one goes through next.
-  { use: 'fieldLamps', at: [[3.7, -7.75], [11.7, -17.75]] },
+  { use: 'fieldLamps', stretch: 0, at: [[3.7, -7.75], [11.7, -17.75]] },
   // The canal, lined, with one slab over it; and the machine station behind it.
   { use: 'paving', r: [-4, -171, 0, -164], tint: 0x9a968a }, { use: 'crossing', r: [-4, -171, 0, -164], h: 0.2 },
   { use: 'poplars', from: [-110, -176.5], to: [-36, -176.5], every: 7, h: 12, seen: [0, -160] }, { use: 'poplars', from: [36, -176.5], to: [110, -176.5], every: 7, h: 12, seen: [0, -160] },
@@ -183,6 +187,90 @@ const dress = [
   { use: 'tools', x: -9.4, z: -384.2, face: 's', what: ['sacks', 'broom', 'shovel'], apart: 1.1 }, { use: 'tools', x: 5, z: -384.2, face: 's', what: ['sacks', 'broom', 'fork'], apart: 1.0 },
 ];
 
+// ---- the other forms of the two fields of maize (level.js, forms) ----
+//
+// The first of each, `a`, is what is written above. In all of them one comes in by the same opening and the way is as
+// long as in the first within 2 m: the metres of `film` below hold in each. Wherever one comes out of the first
+// field a greenhouse stands right before one. An opening in which somebody stands is 4 m wide or more: one can pass
+// them at 1.5 m.
+/**
+ * A field from its layers, south to north: [z of its south side, of its north side, the openings in it]. A layer is a
+ * row, a part of one, or a way between two rows that is not open from end to end. Where a layer lies against the
+ * next, its pieces are cut at the openings of that one too, so that a piece's side is free all along or hidden all along.
+ */
+function fieldOf(layers) {
+  return layers.flatMap(([z1, z0, open], i) => {
+    const ends = [layers[i - 1], layers[i + 1]].filter((l) => l && (l[0] === z0 || l[1] === z1)).flatMap((l) => l[2].flat());
+    return rowOf(z1, z0, open).flatMap((s) => {
+      const at = [s.r[0], ...[...new Set(ends)].filter((x) => x > s.r[0] && x < s.r[2]).sort((p, q) => p - q), s.r[2]];
+      return at.slice(1).map((x, k) => ({ ...s, r: [at[k], z0, x, z1] }));
+    });
+  });
+}
+/** Places for spots, from the one with the number `from` on. */
+const placed = (from, list) => Object.fromEntries(list.map((at, i) => [from + i, at]));
+const ALL = [[-30, 30]];
+const FORMS = [
+  [{ id: 'a' }, {
+    // A furrow that runs askew through all the rows, from the west side to the east side: one sees along it, and whoever stands in it.
+    id: 'b',
+    solids: fieldOf([[3, -5, [[-6, -1], [15, 18]]],
+      [-8, -12, [[-23, -17], [12, 15]]], [-12, -15, [[-20, -14], [12, 15]]],
+      [-18, -22, [[-13, -7]]], [-22, -26, [[-10, -4]]],
+      [-29, -33, [[-3, 3], [-22, -19]]], [-33, -36, [[0, 6], [-22, -19]]],
+      [-39, -43, [[7, 13]]], [-43, -47, [[10, 16]]],
+      [-50, -53, [[17, 23], [-22, -18]]], [-53, -57, [[20, 26], [-22, -18]]]]),
+    dress: [{ use: 'fieldLamps', at: [[-16.7, -7.7], [-6.7, -17.7]] }],
+    spots: {
+      dormant: placed(0, [[-8.5, -7.2], [-20.5, -10.6], [-10.5, -20], [-5, -25], [2, -31], [1, -36.5], [9, -41], [14, -46], [-20, -53]]),
+      item: { 2: [-20.5, -33] },
+    },
+    route: { sheds: [23, -59], maize2: [15.5, -94.5] },
+  }, {
+    // Two ways from the second bend: to the east one lane straight through, and somebody at every few steps of it; to the
+    // west, where the lantern hangs, from one opening to the next, 12 m longer, and nobody.
+    id: 'c',
+    solids: fieldOf([[3, -5, [[-6, -1], [15, 18]]],
+      [-8, -15, [[-15, -11], [22, 25]]], [-15, -18, ALL],
+      [-18, -26, [[-26, -23], [5, 9]]], [-26, -29, [[-30, -8], [5, 9]]], [-29, -36, [[-13, -10], [5, 9]]],
+      [-36, -39, [[-30, -8], [5, 9]]], [-39, -47, [[-26, -23], [5, 9]]], [-47, -50, ALL],
+      [-50, -57, [[-21, -17], [-1, 3]]]]),
+    dress: [{ use: 'fieldLamps', at: [[-10.7, -7.75], [-22.7, -17.75]] }],
+    spots: {
+      dormant: placed(0, [[-7.6, -7.3], [-13, -11.5], [3.6, -17.3], [5.9, -23], [8.2, -30], [5.9, -37.5], [8.2, -43], [1, -53], [11, -49.2]]),
+      item: { 2: [-11.5, -33] }, weapon: { 0: [12.2, -77.8] },
+    },
+    route: { sheds: [1, -59], maize2: [15.5, -94.5] },
+  }],
+  [{ id: 'a' }, {
+    // Two straights: along the first row to the west side, and from there one lane north, 40 m of it.
+    id: 'b',
+    solids: fieldOf([[-96, -104, [[14, 17], [25, 28]]], [-104, -107, ALL],
+      [-107, -114, [[-18, -12], [20, 23]]], [-114, -117, [[-18, -12], [0, 30]]], [-117, -125, [[-18, -12], [4, 8]]], [-125, -128, ALL],
+      [-128, -136, [[-18, -12], [20, 23]]], [-136, -139, [[-18, 30]]], [-139, -147, [[-18, -12], [8, 12]]], [-147, -150, ALL],
+      [-150, -157, [[-4, 0], [20, 23]]]]),
+    spots: {
+      dormant: placed(13, [[10, -106.3], [-5, -104.8], [-17, -112], [-14.6, -122], [-17, -132], [-14.6, -142], [-2, -153.5], [10, -143], [10, -127.3], [22, -125.7]]),
+      item: placed(6, [[21.5, -111], [21.5, -132], [-5, -137.5]]),
+    },
+    route: { maize2: [15.5, -94.5] },
+  }, {
+    // A piece in the middle has been mown, and a rick of straw stands in it: across it, past those who stand there, or
+    // round it, 9 m longer, and nobody.
+    id: 'c',
+    solids: [...fieldOf([[-96, -104, [[14, 17], [25, 28]]], [-104, -107, ALL],
+      [-107, -114, [[-2, 2], [14, 17]]], [-114, -117, [[-30, 17]]],
+      [-117, -125, [[-10, 8], [14, 17]]], [-125, -128, [[-10, 8], [14, 17]]], [-128, -136, [[-10, 8], [14, 17]]], [-136, -139, ALL],
+      [-139, -147, [[-19, -15], [-28, -25]]], [-147, -150, ALL],
+      [-150, -157, [[-2, 2], [20, 23]]]]), { r: [-3, -128, 2, -124.5], h: 3.2, kind: 'out', look: 'straw' }],
+    spots: {
+      dormant: placed(13, [[8, -106.2], [24, -104.8], [5, -117.6], [-6, -119.5], [4.5, -126], [-7, -127.5], [-2, -133.5], [-17, -143], [-10, -149.3], [0, -153.5]]),
+      item: placed(6, [[26.5, -100], [-26.5, -143], [3, -137.5]]),
+    },
+    route: { maize2: [15.5, -94.5] },
+  }],
+];
+
 /** Where the audience stands. */
 const SEATS = [
   // in the middle aisle and on the benches, between the way in and the table
@@ -232,7 +320,7 @@ export const LEVEL = {
     { id: 'ground', r: [-30, -384.7, 30, -351], zh: '晒谷场', en: 'Threshing ground', mood: 'hold' },
     { id: 'store', r: [-24, -397, -8, -384.7], zh: '柳湾仓库', en: 'Willow Bend storehouse', mood: 'safe' },
   ],
-  solids,
+  solids, forms: FORMS,
   doors: [
     { id: 'shutterS', r: [-7, -186.9, -3, -186.6], h: 3, kind: 'shutter', chain: { at: [-2.5, -187], stand: [-2.5, -187.9] } },
     { id: 'shutterN', r: [3, -201.9, 7, -201.6], h: 3, kind: 'shutter', chain: { at: [2.5, -201.5], stand: [2.5, -200.6] } },
@@ -244,11 +332,11 @@ export const LEVEL = {
   spots: {
     // Backs on the road: they all stand with their faces to the sheet. The first three stand there in every run
     // (director.standers.sure): they are the first anybody sees of it. None may lie in sight of the bus: nothing is
-    // made where somebody sees it. The last four are on the dyke's last leg.
+    // made where somebody sees it. The last four are on the dyke's first leg: they walk (film.walk below).
     dormant: [[1.6, -7.3], [6, -11], [-6, -22], [8, -32], [-20, -33], [-10, -43], [14, -44], [0, -53], [-23, -53],
       [-2.5, -68], [8.5, -77], [3.5, -86], [-13.5, -77],
       [-5, -100], [15, -100], [8, -110], [-18, -110], [-12.5, -121], [2, -132], [-24.5, -132], [-10, -143], [13.5, -143], [0, -153.5],
-      [3.6, -309], [6.4, -312.5], [3.8, -316], [6.2, -319.5]],
+      [2.9, -215.5], [3.7, -219], [3, -223], [3.6, -227.2]],
     item: [{ at: [6, 12], tier: 'sure', kind: 'ammo' }, { at: [16.5, -2], tier: 'luck' }, { at: [-20.5, -33], tier: 'luck' }, { at: [19.5, -70], tier: 'luck' }, { at: [8.5, -65], tier: 'sure', kind: 'ammo' }, { at: [-18.5, -88], tier: 'need' },
       { at: [25.5, -111], tier: 'luck' }, { at: [23.5, -132], tier: 'luck' }, { at: [3, -137.5], tier: 'sure', kind: 'ammo' },
       { at: [-8, -198], tier: 'sure', kind: 'box' }, { at: [14, -333], tier: 'need' },
@@ -289,6 +377,11 @@ export const LEVEL = {
   //   metres   of the way: the darks of the road, the metre beyond which none begins (`until`), the one at which
   //            the audience is seated (`seats`), the breaks of the last reel, and the one at which whoever minds
   //            the machine leaves it (`keeper`)
+  //   walk     who walks along the dyke to the film (src/campaign/filmwalk.js): those of spots.dormant from the one with
+  //            the number `from` on, `least` of them in every run; they set out as `door` rises. `ground`: where they
+  //            may set a foot, leg and cross way laid over each other at the corners; `way`: their line, a good metre
+  //            from the edge that is at their left hand all along, so that the other side is free; `stands`: where each
+  //            arrives
   film: {
     sheet: { x: -4.3, z: -380.6, half: 6.8 },
     seats: SEATS,
@@ -297,7 +390,14 @@ export const LEVEL = {
     way: LAMPS,     // the lamps from the machine to the storehouse: at each opening of the banks, and at the sheet's west end
     door: 'storeDoor', fed: 'stationYard',
     posts: { left: [-20.3, -387.4], right: [-12.9, -382.2] },     // who holds the storehouse's door until the player is in: one in the room, one before it on the side they all come by
-    metres: { darks: [45, 125, 190, 290, 388], until: 418, seats: 437, breaks: [500, 524, 542], keeper: 522 },
+    walk: {
+      from: 23, least: 3, door: 'shutterN',
+      ground: [[2, -236, 8, -202], [-14, -236, 8, -230], [-14, -259, -8, -230], [-14, -259, 8, -253], [2, -282, 8, -253],
+        [-14, -282, 8, -276], [-14, -305, -8, -276], [-14, -305, 8, -299], [2, -323, 8, -299]],
+      way: [[3.2, -212], [3.2, -231.3], [-12.7, -231.3], [-12.7, -257.7], [3.2, -257.7], [3.2, -277.3], [-12.7, -277.3], [-12.7, -303.7], [3.2, -303.7]],
+      stands: [[3.6, -309], [6.4, -312.5], [3.8, -316], [6.2, -319.5]],
+    },
+    metres: { darks: [45, 125, 190, 314, 388], until: 418, seats: 437, breaks: [500, 524, 542], keeper: 522 },
   },
   lint: { sightMax: 80 },
 };

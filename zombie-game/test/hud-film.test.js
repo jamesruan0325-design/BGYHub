@@ -10,7 +10,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { CONFIG } from '../src/config.js';
-import { coachKey, filmMarkup, giftOf, startNotice, stripOf } from '../src/hud.js';
+import { audienceOf, coachKey, filmMarkup, giftOf, startNotice, stripOf } from '../src/hud.js';
 import { FILM_COACH } from '../src/campaign/coach.js';
 import { setLanguage, stringTables } from '../src/i18n.js';
 
@@ -73,6 +73,24 @@ test('a start says one thing: the other chapter\'s place that is still there, or
   const both = startNotice({ chapter: 'c1', place: 'yard' }, added);
   assert.equal(both.key, 'campaign.toast.otherKept', 'what can still be lost goes first, and alone');
   assert.deepEqual(both.args(), { chapter: stringTables().zh['campaign.chapter.c1'] });
+});
+
+test('the result\'s row for the audience: none is a record with a name; a number stands beside the best of the runs before it, by that name too, or is the fewest yet; where the run does not know it there is no row', () => {
+  const t = stringTables().zh;
+  const bare = (n, turned) => ({ none: false, turned, key: '', args: null });
+  for (const n of [undefined, null, -1, 1.5, '3', NaN]) assert.equal(audienceOf(n, 3), null, String(n));
+  for (const fewest of [undefined, null, 0, 7]) assert.deepEqual(audienceOf(0, fewest), { none: true, turned: 0, key: '', args: null });
+  for (const none of [null, undefined]) assert.deepEqual(audienceOf(3, none), { ...bare(3, 3), key: 'campaign.result.c2.disturbed.fewer' }, 'the first number there is: what it is good for');
+  assert.deepEqual(audienceOf(3, 3), bare(3, 3), 'as many as at the best');
+  assert.deepEqual(audienceOf(3, 9), { ...bare(3, 3), key: 'campaign.result.c2.disturbed.fewest' });
+  setLanguage('zh');
+  assert.deepEqual(audienceOf(128, 12), { ...bare(128, 5), key: 'campaign.result.c2.disturbed.best', args: { what: t['campaign.result.c2.disturbed.count'].replace('{n}', '12') } }, 'no more heads turn than there are');
+  assert.deepEqual(audienceOf(1, 0), { ...bare(1, 1), key: 'campaign.result.c2.disturbed.best', args: { what: t['campaign.result.c2.disturbed.full'] } });
+});
+
+test('a generator that catches by itself is told so in a line of the lane, also to whoever walks alone; one that somebody has filled as it was', () => {
+  const hud = fs.readFileSync(new URL('../src/hud.js', import.meta.url), 'utf8');
+  assert.match(hud, /case 'power': say\(e\.by === 'itself' \? 'campaign\.toast\.c2\.powerItself' : 'campaign\.toast\.c2\.power', /);
 });
 
 test('the film\'s words: every first-time line of it has a sentence on every page, and none is worded for keys or thumbs alone', () => {

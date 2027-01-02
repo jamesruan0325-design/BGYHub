@@ -245,6 +245,32 @@ test('the glow over the horizon: it stands over the sheet and is seen from the r
   ground((s) => assert.equal(s.ctx.scene.getObjectByName('film:glow').visible, false, 'from the ground one sees the cloth itself'));
 });
 
+test('the glow over the horizon: it never stands before the sheet: whoever sees that from the side sees the whole picture', () => {
+  show((s) => {
+    const glow = s.ctx.scene.getObjectByName('film:glow');
+    const { sheet } = LEVEL.film;
+    const at = new THREE.Vector3();
+    // The dyke's legs, which lie to either side of the sheet, the lane of the village, and its end.
+    for (const [x, z] of [[5, -233], [-11, -247], [5, -268], [-11, -291], [5, -320.6], [1, -342.5]]) {
+      s.put(x, z);
+      s.on(0.1);
+      assert.ok(glow.visible, `seen from ${x}, ${z}`);
+      glow.updateMatrixWorld(true);
+      const { position } = glow.geometry.attributes;
+      const eye = s.ctx.camera.position;
+      // Each corner of it, drawn in to the sheet's width where it is wider: on the eye's line through there it is farther off than the cloth.
+      for (let i = 0; i < position.count; i++) {
+        at.fromBufferAttribute(position, i);
+        at.x = Math.max(-1, Math.min(1, at.x * glow.scale.x / (sheet.half + 0.5))) * (sheet.half + 0.5) / glow.scale.x;
+        at.applyMatrix4(glow.matrixWorld);
+        assert.ok(at.z < sheet.z, `from ${x}, ${z}: ${at.x.toFixed(1)}, ${at.z.toFixed(1)} is before the sheet`);
+      }
+      // And it is as wide to the eye as ever.
+      assert.ok(close(glow.scale.x / Math.hypot(glow.position.x - eye.x, glow.position.z - eye.z), 104 / 170, 1e-6));
+    }
+  });
+});
+
 test('the way to the storehouse: one stretch of its wire burns at a time, the next one of the way, and its light is out before it is somewhere else', () => {
   ground((s) => {
     for (const [x, z] of LEVEL.film.tins) { s.put(x, z); s.on(0.4); if (s.snap().tin !== 'lies') break; }

@@ -190,6 +190,25 @@ test('turn: one that was held turns when its foot is down', () => {
   assert.equal(s.zombies.turn(awake, 0, 0), false, 'one that hunts turns by itself');
 });
 
+test('walk: one that is held in its step, waits to turn or turns is not sent on before it has done so', () => {
+  const s = scene();
+  const z = s.put('walker', 0, -12);
+  s.run(1);
+  s.zombies.hold(z);
+  s.zombies.turn(z, 0, -100, 0.2, 0.5, true);
+  const { x, z: zz } = z.pos;
+  let sent = null;
+  s.run(3, (t) => {
+    const may = s.zombies.walk(z, 0, 1, 0, -100);
+    if (may && sent === null) { sent = t; assert.ok(off(z, 0, -100) < 1e-6 && z.stance.foot <= 0, 'its foot is down and it has turned'); }
+    if (sent === null) assert.deepEqual([z.pos.x, z.pos.z, z.stance.pace], [x, zz, 0], `it has not moved after ${t} s`);
+  });
+  assert.ok(sent > 0.4 + 0.2 + 0.5 - 2 * STEP && sent < 1.3, `sent on after ${sent} s`);
+  assert.ok(zz - z.pos.z > 1, 'and then it walks');
+  s.zombies.turn(z, 0, 0, 0, 0.6, true);
+  assert.equal(s.zombies.walk(z, 0, 1, 0, -100), false, 'nor one that walked and is turned again');
+});
+
 test('shift: a step aside in the turn, and not without one', () => {
   const s = scene();
   const z = s.put('walker', 0, -12);

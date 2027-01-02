@@ -102,7 +102,7 @@ export const TITLE_SIZES = [
 const MENU = {
   scope: '#menu',
   parts: ['#menu-title', '.seal', '#menu-main > p', '#menu-main > section > *', '#menu-actions > button', '.pick-half', '#manual'],
-  inside: ['#menu-actions > button', '.pick-half', '#manual', '#menu-col'],
+  inside: ['#menu-actions > button', '.pick-half', '#manual', '#end-show', '#menu-col'],
 };
 
 /** Runs in the page before each form: the title of a page that has stored nothing of a run, and nothing that moves. */
@@ -160,23 +160,26 @@ const FINISHED = () => {
   window.localStorage.setItem('zombie-night:campaign', JSON.stringify({ v: 1, chapters: { c1: { done: true, lamps: 0, time: 5999, best: 5999, end: 'bus' } }, checkpoint: null, taught: [], pick: 'c1' }));
 };
 // Chapter 2 on the title. `how`: 'pick': chosen by a press on its half on a fresh page; 'led': the first was finished, as a
-// save from before there were two says it; 'done': both were, this one by all four under the longest time.
+// save from before there were two says it; 'done': both were, this one by all four under the longest time; 'full': so, and
+// once with nobody of its audience disturbed.
 const SECOND = (how) => {
   const G = window.__game;
   const done = { done: true, lamps: 4, time: 5999, best: 5999 };
-  if (how !== 'pick') window.localStorage.setItem('zombie-night:campaign', JSON.stringify({ v: 1, chapters: { c1: { ...done, end: 'bus' }, ...(how === 'done' ? { c2: done } : null) }, checkpoint: null, taught: [], ...(how === 'done' ? { pick: 'c2' } : null) }));
+  if (how !== 'pick') window.localStorage.setItem('zombie-night:campaign', JSON.stringify({ v: 1, chapters: { c1: { ...done, end: 'bus' }, ...(how !== 'led' ? { c2: how === 'full' ? { ...done, disturbed: 0 } : done } : null) }, checkpoint: null, taught: [], ...(how !== 'led' ? { pick: 'c2' } : null) }));
   G.ctx.events.emit('ui:quit', {});
   if (how === 'pick') document.querySelector('.pick-half[data-chapter="c2"]').click();
 };
 // A run of chapter 2, and one with its place of the longest name stored.
 const ROAD_2 = () => { window.__game.start({ game: 'campaign', chapter: 'c2' }); };
 const AT_STATION = () => { window.__game.start({ game: 'campaign', chapter: 'c2' }); window.__game.campaign.part('checkpoint').write('station'); };
-// The end of chapter 2: with so many in the storehouse, the player among them, and those who are not named in one line.
-const SECOND_RESULT = (inside) => {
+// The end of chapter 2: with so many in the storehouse, the player among them, and those who are not named in one line; and
+// how many of its audience were disturbed, with the fewest of the runs before it (null: none has a number). Without
+// `disturbed`: a run that was begun from an older version's place, whose result has no such row.
+const SECOND_RESULT = ({ inside, disturbed, fewest = null }) => {
   const G = window.__game;
   const all = ['you', 'zhou', 'hui', 'shitou'];
   G.campaign.finish();
-  G.ctx.hud.showScreen('chapterend', { chapter: 'c2', done: true, failed: false, time: 5999, downs: 2, downsAll: 12, retries: 12, metres: 1555, arrived: all.slice(0, inside) });
+  G.ctx.hud.showScreen('chapterend', { chapter: 'c2', done: true, failed: false, time: 5999, downs: 2, downsAll: 12, retries: 12, metres: 1555, arrived: all.slice(0, inside), ...(disturbed === undefined ? null : { disturbed, fewest }) });
 };
 // The failed screen as a result that says where the next try begins shows it (campaign:end's `next`): at the
 // checkpoint with the longest name, with three figures of health and the longest time; and at the start.
@@ -227,6 +230,7 @@ export const SCREENS = {
       { name: 'second-stored', steps: [[AT_STATION], [QUIT], [RECORD]] },
       { name: 'second-sure', steps: [[AT_STATION], [QUIT], [RECORD], [PRESS, 'btn-fresh']] },
       { name: 'second-done', steps: [[SECOND, 'done'], [RECORD]] },
+      { name: 'second-full', steps: [[SECOND, 'full'], [RECORD]] },
     ],
   },
   pause: {
@@ -255,8 +259,16 @@ export const SCREENS = {
       { name: 'bus-2', steps: [[ROAD], [BUS_RESULT, 2]], lamps: 4, lit: 2 },
       { name: 'bus-1', steps: [[ROAD], [BUS_RESULT, 1]], lamps: 4, lit: 1 },
       // Chapter 2: all four in the storehouse, one of them, and a try that was lost behind its station.
-      { name: 'store-4', steps: [[ROAD_2], [SECOND_RESULT, 4]], lamps: 4, lit: 4 },
-      { name: 'store-1', steps: [[ROAD_2], [SECOND_RESULT, 1]], lamps: 4, lit: 1 },
+      { name: 'store-4', steps: [[ROAD_2], [SECOND_RESULT, { inside: 4 }]], lamps: 4, lit: 4 },
+      { name: 'store-1', steps: [[ROAD_2], [SECOND_RESULT, { inside: 1 }]], lamps: 4, lit: 1 },
+      // ... and its row for the audience: nobody disturbed (with everything else at its longest too), three figures of them
+      // beside a better run and beside the best there can be, the fewest yet, and the first number there is.
+      { name: 'store-none', steps: [[ROAD_2], [SECOND_RESULT, { inside: 4, disturbed: 0 }]], lamps: 4, lit: 4, row: 'none' },
+      { name: 'store-none-1', steps: [[ROAD_2], [SECOND_RESULT, { inside: 1, disturbed: 0, fewest: 0 }]], lamps: 4, lit: 1, row: 'none' },
+      { name: 'store-many', steps: [[ROAD_2], [SECOND_RESULT, { inside: 1, disturbed: 128, fewest: 112 }]], lamps: 4, lit: 1, row: 'count' },
+      { name: 'store-after-none', steps: [[ROAD_2], [SECOND_RESULT, { inside: 1, disturbed: 128, fewest: 0 }]], lamps: 4, lit: 1, row: 'count' },
+      { name: 'store-fewest', steps: [[ROAD_2], [SECOND_RESULT, { inside: 1, disturbed: 112, fewest: 128 }]], lamps: 4, lit: 1, row: 'count' },
+      { name: 'store-first', steps: [[ROAD_2], [SECOND_RESULT, { inside: 4, disturbed: 3 }]], lamps: 4, lit: 4, row: 'count' },
       { name: 'store-failed', steps: [[AT_STATION], [() => { window.__game.campaign.fail(); }]] },
     ],
   },
@@ -611,6 +623,7 @@ const LAST = (left, film, more = {}) => FILM('last', film, { left, of: 70, ...mo
 PLAY_STATES.push(
   { name: 'film-start', stage: { guide: SHEET('start'), film: FILM('road', 'play'), squad: SQUAD, coach: FILM_LINE('backs') }, plates: 3, tip: true, lines: true, events: [LAMP_SAYS('zhou', 'c2.openLeft'), LAMP_SAYS('hui', 'c2.backs')] },
   { name: 'film-gift', stage: { guide: SHEET('start'), film: FILM('road', 'play'), squad: SQUAD }, plates: 3, gift: { guns: ['rifle', 'sniper', 'launcher'], grenades: 4, boxes: 2 } },
+  { name: 'film-power-itself', stage: { guide: SHEET('can'), film: FILM('road', 'dark'), squad: SQUAD }, plates: 3, say: [['campaign.toast.c2.powerItself', {}, FILM_PLACE]] },
   { name: 'film-kept', stage: { guide: SHEET('start'), film: FILM('road', 'play'), squad: SQUAD }, plates: 3, say: [['campaign.toast.otherKept', {}, FILM_PLACE, 'c1']] },
   { name: 'film-plays', stage: { guide: FILM_GO, film: FILM('road', 'play'), squad: SQUAD, coach: FILM_LINE('film') }, plates: 3, lines: true, events: [FILM_SAY('light'), LAMP_SAYS('shitou', 'c2.firstLight')] },
   { name: 'film-tell', stage: { guide: FILM_GO, film: FILM('road', 'tell', { since: 1.6 }), squad: SQUAD, coach: FILM_LINE('tell') }, plates: 3, lines: true, or: 3, tip: true, events: [['campaign:tide', { index: 1, side: 'ahead', seconds: 3 }], LAMP_SAYS('zhou', 'c2.tell')] },
@@ -1173,6 +1186,9 @@ export async function fitCase({ root, screen = 'title', width, height, touch, la
           if (lamps.length !== form.lamps) sum.crossings.push(`[${form.name}] ${lamps.length} lamps are up, ${form.lamps} expected`);
           const lit = form.lit === undefined ? 3 : form.lit;
           if (form.lamps && lamps.filter(Boolean).length !== lit) sum.crossings.push(`[${form.name}] ${lamps.filter(Boolean).length} lamps are lit, ${lit} expected`);
+          // The row for the audience (chapter 2): up with a number, up with none, or not there.
+          const row = await g.page.evaluate(() => { const r = document.getElementById('end-show'); return r.hidden ? '' : r.classList.contains('is-none') ? 'none' : 'count'; });
+          if (row !== (form.row || '')) sum.crossings.push(`[${form.name}] the row for the audience: "${row}", "${form.row || ''}" expected`);
         }
         if (form.rows !== undefined && m.parts.length !== form.rows) sum.crossings.push(`[${form.name}] ${m.parts.length} lines are up, ${form.rows} expected`);
         for (const line of m.crossings) sum.crossings.push(`[${form.name}] ${line}`);

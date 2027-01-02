@@ -10,7 +10,8 @@
 // the two scripts of Google's that Y8's may use (gpt.js, adsbygoogle.js). The page is laid out as on Y8: the game in a
 // frame on one address of theirs, in a page on another. Nothing is sent to Y8 or to Google.
 // A page built without --hooks, which is the one that is uploaded, is only looked at from outside: it has nothing the
-// other checks could ask. Prints a line for every check and exits with 1 when one failed.
+// other checks could ask. Prints a line for every check and exits with 1 when one failed. Run it alone: it waits for the
+// page by the clock, and beside other work that fills the machine some of its checks fail for want of time.
 import fs from 'node:fs';
 import path from 'node:path';
 import { openPage, realErrors, screenshot } from './lib/browser.mjs';

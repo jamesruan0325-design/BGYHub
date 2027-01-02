@@ -18,7 +18,7 @@
 //
 //   A part is what its factory returns: createX(ctx, host) -> {
 //     name,                    the key of its fields in campaign.snapshot(), and host.part(name)
-//     build?(chapter)          once for a chapter, when it is built: {id, level, world, fields, barrels}
+//     build?(chapter)          once for a chapter, when it is built: {id, form, level, world, fields, barrels}
 //     enter?(chapter, payload) at every start, last of all: the chapter is shown, the player
 //                              stands at its start, the run's record is at its beginning
 //     ready?(chapter, payload) at every start, when every part has entered: for a part that
@@ -82,14 +82,16 @@
 // The chapter stays loaded when the run is left: it is hidden, its drums are put away, and the
 // next start of it shows it again. A start of another chapter drops it first (drop() below): one
 // chapter is loaded at a time, never two, however often a page goes to and fro between them. It is
-// built at the press that starts it, and nothing of a chapter is built ahead of that.
+// built at the press that starts it, and nothing of a chapter is built ahead of that. A chapter whose ground comes in
+// several forms (src/campaign/level.js) is loaded in the one of this run: a start in another one is a start of another
+// chapter as far as that goes.
 // Nothing of a chapter is in the scene's own list of children: everything hangs under one group
 // that is made when the page starts, so the scene the arena is drawn from is the same before and
 // after any number of visits.
 import * as THREE from 'three';
 import { CONFIG } from '../config.js';
 import { createBarrels } from '../barrels.js';
-import { compileLevel } from './level.js';
+import { compileLevel, formsOf } from './level.js';
 import { createLevelWorld } from './levelworld.js';
 import { createFields } from './fields.js';
 import { createBot } from './bot.js';
@@ -216,8 +218,8 @@ export const PARTS = [
  *             chapter's start gives, and the guns a start there gives ([{id, mag, reserve}],
  *             loaded beyond the chapter's start). It reads storage; no chapter is built
  *   record    what storage holds of a chapter that was played, for the screens: null, or {done,
- *             best, lamps}: whether it was finished, the least clock of a finished run in seconds and the most who arrived
- *             (null when none). It reads storage; no chapter is built
+ *             best, lamps, disturbed?}: whether it was finished, the least clock of a finished run in seconds and the most
+ *             who arrived (null when none), and the fewest of its audience a run disturbed, where one is kept. It reads storage; no chapter is built
  *   picked, choose  the id of the chapter the title chooses, as it was chosen, begun or led on to last,
  *             and the choice of one, which storage keeps. They read storage; no chapter is built
  *   source    a chapter's level as it is written, or null: for a tool that changes a number of it before
@@ -229,7 +231,7 @@ export const PARTS = [
  *   scene     what a run that has just been finished is seen off with, or null: the `scene` of the
  *             part that has one on (src/campaign/busout.js): {on, step(dt, camera), skip(), settle()}.
  *             The run is over and stored by then; main.js shows it before the end screen
- *   snapshot  {chapter, progress (0 to 1), metres, far, zone, state ('none' | 'playing' | 'done' |
+ *   snapshot  {chapter, form (of the chapter's ground, 'b-c'; none where it has one only), progress (0 to 1), metres, far, zone, state ('none' | 'playing' | 'done' |
  *             'failed'), time, clock, done, failed, walked, buildMs}: metres of the way behind the
  *             player now, `far` the most there has been, `walked` the metres the body has moved;
  *             `time` the simulation seconds since the run was entered, `clock` the chapter's clock,
@@ -245,7 +247,7 @@ export const PARTS = [
  *   part      a part of the run by its name, or null
  *   botKind   which bot debug.bot switches on: 'shooter' (the default) or 'idle'; a name the
  *             build does not know plays as the shooter (src/campaign/bot.js)
- *   Also, for tools: `chapter` (the one that is loaded, null until the first start: {id, level, world, fields, barrels}),
+ *   Also, for tools: `chapter` (the one that is loaded, null until the first start: {id, form, level, world, fields, barrels}),
  *   `group` (the THREE.Group every chapter hangs under), `parts` (the parts in their order),
  *   `botStats`, and `clock`, the clock that buildMs and the fields' timings are read from
  *   (performance.now unless a harness replaces it).
@@ -269,11 +271,11 @@ export function createCampaign(ctx, partFactories = PARTS) {
   ctx.navs = null;
   const squad = [player];
 
-  const built = {};               // chapter id -> {id, source, level, world, fields, barrels}: the one that is loaded
+  const built = {};               // chapter id -> {id, form, source, level, world, fields, barrels}: the one that is loaded
   let current = null;             // the chapter of the run being played
   let pendingEnd = null;          // 'failed' | 'done': decided inside an event, carried out by the next step
   const run = {
-    chapter: null, state: 'none', time: 0, clock: 0, metres: 0, far: 0, progress: 0, zone: null,
+    chapter: null, form: null, state: 'none', time: 0, clock: 0, metres: 0, far: 0, progress: 0, zone: null,
     done: false, failed: false, walked: 0, buildMs: 0,
   };
   let clockRuns = false;          // the chapter's clock has been started (host.startClock)
@@ -321,17 +323,24 @@ export function createCampaign(ctx, partFactories = PARTS) {
   const botDriver = createBot(ctx, () => current, () => api.botKind);
   api.botStats = botDriver.stats;
 
-  function build(id) {
+  /** The form of a chapter's ground that a start has (the part `checkpoint` knows), or null where it has one only. */
+  function formOf(id, payload) {
+    const p = part('checkpoint');
+    if (p && typeof p.formFor === 'function') return p.formFor(id, payload, built[id] ? built[id].form : null);
+    return formsOf(CHAPTERS[id])[0] || null;
+  }
+
+  function build(id, form) {
     if (built[id]) return built[id];
     const t0 = api.clock();
     const source = CHAPTERS[id];
-    const level = compileLevel(source);
+    const level = compileLevel(source, form ? { form } : undefined);
     const world = createLevelWorld(ctx, level, { parent: group });
     const barrels = createBarrels(ctx, world, world.group);
     barrels.setActive(false);
     const fields = createFields(level, { survivors: squad.length });
     fields.now = () => api.clock();
-    built[id] = { id, source, level, world, fields, barrels };
+    built[id] = { id, form, source, level, world, fields, barrels };
     // A door that moves makes the survivors' grids again (fields.onDoorChange). Everything that
     // paths reads ctx.nav at each use, so the new grid is handed out here, whoever moved the
     // door; a chapter that is not being played has nothing in the context to replace.
@@ -426,11 +435,12 @@ export function createCampaign(ctx, partFactories = PARTS) {
     const id = chapterOf(payload);
     if (!CHAPTERS[id]) throw new Error(`campaign: no chapter "${id}"`);
     // One chapter is loaded at a time. The one that was played goes before the other is built: first
-    // out of every part as when it is left for the title, then for good. (The same chapter again, a
-    // retry or a restart, is neither left nor built.)
-    if (current && current.id !== id) leave();
-    for (const other of Object.keys(built)) if (other !== id) drop(other);
-    const c = build(id);
+    // out of every part as when it is left for the title, then for good. (The same chapter again in the same form, as
+    // at a retry, is neither left nor built.)
+    const form = formOf(id, payload);
+    if (current && (current.id !== id || current.form !== form)) leave();
+    for (const other of Object.keys(built)) if (other !== id || built[other].form !== form) drop(other);
+    const c = build(id, form);
     current = c;
     api.chapter = c;
     pendingEnd = null;
@@ -455,6 +465,7 @@ export function createCampaign(ctx, partFactories = PARTS) {
     botDriver.reset();
 
     run.chapter = id;
+    run.form = c.form;
     run.state = 'playing';
     run.time = 0;
     run.clock = 0;
@@ -556,7 +567,7 @@ export function createCampaign(ctx, partFactories = PARTS) {
 
   function snapshot() {
     const snap = {
-      chapter: run.chapter, progress: run.progress, metres: run.metres, far: run.far, zone: run.zone,
+      chapter: run.chapter, ...(run.form ? { form: run.form } : null), progress: run.progress, metres: run.metres, far: run.far, zone: run.zone,
       state: run.state, time: run.time, clock: run.clock, done: run.done, failed: run.failed, walked: run.walked, buildMs: run.buildMs,
     };
     for (const p of parts) if (p.snapshot) snap[p.name] = p.snapshot();

@@ -130,3 +130,40 @@ test('barrels: a set that is put away is not drawn, blocks nothing, is met by no
   barrels.setActive(true);
   assert.equal(blocking(road), 3);
 });
+
+test('barrels: all sets of a page wear one picture, and a set that goes gives back what is its own and leaves the picture', () => {
+  const s = scene();
+  const meshes = (group) => group.children.filter((o) => o.name === 'barrels');
+  const [here, road, again] = [new THREE.Group(), new THREE.Group(), new THREE.Group()];
+  createBarrels(s.ctx, s.ctx.world, here);
+  const gone = createBarrels(s.ctx, worldOf(DOWN_THE_ROAD), road);
+  const [drums] = meshes(road);
+  const pictureOf = (group) => meshes(group)[0].material.map.source;      // the renderer keeps one of these once, however many textures show it
+  assert.equal(pictureOf(road), pictureOf(here), 'one picture, not one a set');
+  const lost = [];
+  for (const [name, one] of [['paint', drums.material.map], ['geometry', drums.geometry], ['material', drums.material], ['mesh', drums]]) one.addEventListener('dispose', () => lost.push(name));
+  gone.dispose();
+  assert.deepEqual(lost.sort(), ['geometry', 'material', 'mesh'], 'a paint that is given back is put on the card again by the next shadow, for good');
+  createBarrels(s.ctx, worldOf(DOWN_THE_ROAD), again);
+  assert.equal(pictureOf(again), pictureOf(here));
+  const [one, two] = [here, again].map((group) => meshes(group)[0].material.map);
+  assert.deepEqual([two.colorSpace, two.anisotropy, two.version > 0], [one.colorSpace, one.anisotropy, true], 'and it looks the same');
+  const other = scene();
+  const elsewhere = new THREE.Group();
+  createBarrels(other.ctx, other.ctx.world, elsewhere);
+  assert.notEqual(pictureOf(elsewhere), pictureOf(here), 'another renderer has its own');
+});
+
+test('barrels: every set draws as many random numbers as the first: a run with a seed is the same run whatever was played before', () => {
+  const s = scene();
+  const random = Math.random;
+  const drawn = [];
+  for (let i = 0; i < 3; i++) {
+    let n = 0;
+    Math.random = () => { n += 1; return random(); };
+    try { createBarrels(s.ctx, worldOf(DOWN_THE_ROAD), new THREE.Group()); } finally { Math.random = random; }
+    drawn.push(n);
+  }
+  assert.ok(drawn[0] > 0);
+  assert.deepEqual(drawn, [drawn[0], drawn[0], drawn[0]]);
+});

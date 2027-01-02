@@ -1206,6 +1206,33 @@ export function wavesOf(metres, near) {
   return metres <= near[0] ? 3 : metres <= near[1] ? 2 : 1;
 }
 
+/**
+ * The picture of the result's row for the audience (chapter 2): the sheet on its two poles with two who walk on it, and
+ * five heads before it, seen from behind. One who was disturbed has turned round: two eyes instead of a back.
+ */
+const SHOW_HEADS = [38, 20, 56, 29, 47];      // where the heads are, in the order in which they turn
+function showMarkup() {
+  return '<svg class="show-pic" viewBox="0 0 76 40" aria-hidden="true" focusable="false"><path class="show-poles" d="M9 1v38M67 1v38"/><path class="show-sheet" d="M10 3h56v24H10z"/>'
+    + '<path class="show-film" d="M29 9l5 2h-3v4l2 5h-1.6l-1.6-4-1.6 4H26.4l2-5v-4h-3zM43 11l4 1.7h-2.4v3l1.6 4.3h-1.3l-1.3-3.4-1.3 3.4H41l1.6-4.3v-3h-2.4zM14 20.5h48v.8H14z"/>'
+    + SHOW_HEADS.map((x) => `<g class="show-head" transform="translate(${x} 0)"><path d="M-7.5 40c0-5.5 3-7.5 7.5-7.5s7.5 2 7.5 7.5zM0 22.5a4.8 5.2 0 0 1 0 10.4 4.8 5.2 0 0 1 0-10.4z"/><path class="show-eyes" d="M-2.7 27h1.7v1.7h-1.7zM1 27h1.7v1.7H1z"/></g>`).join('') + '</svg>';
+}
+
+/**
+ * What the result of a chapter with an audience says of those the player has disturbed, or null where the run has no
+ * number (it was begun from a place an older version stored). `n`: how many; `fewest`: the fewest of any finished run
+ * before it, or null: this is the first number there is, and it is said that fewer is better. {none: nobody, which is the
+ * record with a name, turned: how many heads of the picture have turned, key, args: what stands beside the number, or key ''}. Exported for the tests.
+ */
+export function audienceOf(n, fewest) {
+  if (!Number.isInteger(n) || n < 0) return null;
+  const turned = Math.min(n, SHOW_HEADS.length);
+  if (n === 0) return { none: true, turned, key: '', args: null };
+  if (!Number.isInteger(fewest)) return { none: false, turned, key: 'campaign.result.c2.disturbed.fewer', args: null };
+  if (fewest === n) return { none: false, turned, key: '', args: null };
+  if (fewest > n) return { none: false, turned, key: 'campaign.result.c2.disturbed.fewest', args: null };
+  return { none: false, turned, key: 'campaign.result.c2.disturbed.best', args: { what: fewest === 0 ? t('campaign.result.c2.disturbed.full') : t('campaign.result.c2.disturbed.count', { n: fewest }) } };
+}
+
 /** 44 → "0:44" */
 function formatClock(seconds) {
   const total = seconds > 0 ? Math.ceil(seconds) : 0;
@@ -1256,6 +1283,7 @@ function menuMarkup(isTouch) {
             <div id="end-downs-row"><dt data-i18n="campaign.end.downs"></dt><dd class="stat-count" id="end-downs"><b class="num" id="end-downs-n">0</b></dd></div>
             <div id="end-retries-row"><dt data-i18n="campaign.end.retries"></dt><dd class="stat-count" id="end-retries"><b class="num" id="end-retries-n">0</b></dd></div>
           </dl>
+          <div class="show" id="end-show" hidden>${showMarkup()}<div class="show-words"><span class="show-label" data-i18n="campaign.result.c2.disturbed"></span><b class="show-none" id="end-show-none" data-i18n="campaign.result.c2.disturbed.none"></b><span class="show-count" id="end-show-count"><b class="num" id="end-show-n">0</b></span></div><b class="stamp" id="end-show-full" data-i18n="campaign.result.c2.disturbed.full"></b><span class="show-best" id="end-show-best"></span></div>
           <p class="sub" id="end-checkpoint"></p>
           <p class="sub" id="end-from">${PHRASE_SPANS}</p>
           <p class="sub" id="end-next" data-i18n="campaign.end.next"></p>
@@ -3569,7 +3597,7 @@ export function createHud(ctx) {
       case 'light':
         if (e.kind === 'road' && lightsSaid < FILM_SAID) { lightsSaid += 1; say('campaign.toast.c2.light', 'good', ''); }
         break;
-      case 'power': say('campaign.toast.c2.power', 'good', ''); break;
+      case 'power': say(e.by === 'itself' ? 'campaign.toast.c2.powerItself' : 'campaign.toast.c2.power', 'good', ''); break;
       case 'can': if (e.by === CG_YOU) say('campaign.take.can', 'good', CG_ICON.can); break;
       case 'tin': if (e.by === CG_YOU) say('campaign.take.reel', 'good', CG_ICON.reel); break;
       case 'turn': banner('over'); break;
@@ -4000,7 +4028,7 @@ export function createHud(ctx) {
   const btnChapter = $('btn-chapter');
   let shownStored = null;         // what stored() gave when the screen that is up was shown
   let shownPick = CG_CHAPTER;     // title: the chapter that is chosen (ctx.campaign.picked()): its button plays that one
-  let shownRecord = null;         // title: what is kept of that chapter when it was finished, {done, best, lamps}, or null
+  let shownRecord = null;         // title: what is kept of that chapter when it was finished, {done, best, lamps, disturbed?}, or null
   const btnNext = $('btn-next');
   const pickHalves = Array.from($('title-pick').children);
 
@@ -4074,7 +4102,8 @@ export function createHud(ctx) {
     about: ['campaign.title.about', 'campaign.squad.title.about', 'campaign.squad.title.aboutBus'],
     done: ['campaign.title.done', 'campaign.squad.title.done', 'campaign.squad.title.doneBus'],
     // A chapter after the first has one form of each.
-    c2: { about: 'campaign.squad.title.c2.about', done: 'campaign.squad.title.c2.done' },
+    // (`full`: finished once with nobody of its audience disturbed.)
+    c2: { about: 'campaign.squad.title.c2.about', done: 'campaign.squad.title.c2.done', full: 'campaign.squad.title.c2.full' },
     fresh: ['campaign.title.fresh', 'campaign.squad.title.fresh'],
     restart: ['campaign.pause.restart', 'campaign.squad.pause.restart'],
     next: ['campaign.end.next', 'campaign.squad.end.next'],
@@ -4137,7 +4166,7 @@ export function createHud(ctx) {
       setFramed(roadLine, t('campaign.title.continue'), { name: place });
     } else if (later) {
       const done = shownRecord && shownRecord.done && shownRecord.best > 0;
-      setPhrases(roadLine, done ? t(later.done, { time: formatTime(shownRecord.best), n: shownRecord.lamps | 0 }) : t(later.about));
+      setPhrases(roadLine, done ? t(shownRecord.disturbed === 0 ? later.full : later.done, { time: formatTime(shownRecord.best), n: shownRecord.lamps | 0 }) : t(later.about));
     } else if (shownRecord && shownRecord.done && shownRecord.best > 0) {
       // (A result kept from before lamps were counted has none: its line says the time alone.)
       const lamps = shownRecord.lamps | 0;
@@ -4304,6 +4333,7 @@ export function createHud(ctx) {
     again.textContent = String(end.retries | 0);
     setFramed($('end-downs'), t('campaign.end.count'), { n: downs });
     setFramed($('end-retries'), t('campaign.end.count'), { n: again });
+    wordAudience(failed || !own ? null : audienceOf(end.disturbed, end.fewest), end.disturbed);
     $('end-checkpoint').hidden = !beyond;
     $('end-checkpoint').textContent = beyond ? t('campaign.end.checkpoint', { name: placeName(shownStored) }) : '';
     // Where the next try begins and with what: the failed run's result says it (`next`: the stored
@@ -4330,6 +4360,25 @@ export function createHud(ctx) {
     from.classList.toggle('is-names', names);
     fillPhrases(from, line);
     $('btn-retry-text').textContent = t(beyond ? 'campaign.menu.retry' : 'campaign.end.again');
+  }
+
+  /** The row for the audience (chapter 2): the picture with as many heads turned, the number or that there is none, and what it is beside other runs. */
+  function wordAudience(said, n) {
+    const row = $('end-show');
+    row.hidden = !said;
+    if (!said) return;
+    row.classList.toggle('is-none', said.none);
+    const heads = row.querySelectorAll('.show-head');
+    for (let i = 0; i < heads.length; i++) heads[i].classList.toggle('is-turned', i < said.turned);
+    $('end-show-none').hidden = !said.none;
+    $('end-show-full').hidden = !said.none;
+    $('end-show-count').hidden = said.none;
+    const figure = $('end-show-n');
+    figure.textContent = String(n);
+    setFramed($('end-show-count'), t('campaign.result.c2.disturbed.count'), { n: figure });
+    const best = $('end-show-best');
+    best.hidden = said.key === '';
+    best.textContent = said.key ? t(said.key, said.args) : '';
   }
 
   function fillChapterEnd(result) {

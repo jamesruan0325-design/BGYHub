@@ -11,14 +11,10 @@
 // by more than FLUTTER, and nothing in it changes more often than STEPS a second; with `calm` (a page that
 // asks for less motion) it stands still, and the one shot of the film gives no light.
 import * as THREE from 'three';
-import { CONFIG } from '../config.js';
 import { CELL_H, CELL_W, COLS, ROWS, STRIP } from './filmpaint.js';
+import { SHOT_AT, onSheet, pictureOf } from './filmscenes.js';
+import { BOAT, BRIDGE, BROLLY, MOUTH } from './scenepaint.js';
 
-/** What the film shows while it plays: [picture, seconds], one after the other. */
-export const SCENES = [['walk', 14], ['fire', 8]];
-/** The second of the wolves' scene at which the old man fires: the only shot in the film. */
-export const SHOT_AT = 5;
-const TITLE = 2.6;                       // s the title stands when the last reel begins
 const FLUTTER = 0.04;                    // the picture's light goes up and down by so much at the most...
 const STEPS = 4;                         // ...and stands, scratches and dirt change so many times a second
 const SHOT = { light: 0.2, fades: 0.5 }; // the shot's light, as a share of the picture's, and how long it takes to go
@@ -27,28 +23,11 @@ const BURN = { from: 1.3, dark: 0.9 };   // s into the tell at which it begins t
 const EMBER = 2.4;                       // s for which the slip of film still smoulders in the gate
 export const CLOTH = { w: 14.3, h: 7.3, y: 0.7, border: 0.32 };      // metres; y is its lower edge
 /** How bright the place is lit by each picture, as a share of the brightest. */
-export const BRIGHT = { walk: 0.9, fire: 0.74, end: 1, title: 1, leader: 0.95 };
-const SHOWS = { walk: 0, fire: 1, leader: 2, end: 3, title: 4, none: 5 };
+export const BRIGHT = { walk: 0.9, ferry: 0.8, rain: 0.86, rest: 0.78, bridge: 0.84, fire: 0.74, end: 1, title: 1, leader: 0.95 };
+const SHOWS = { walk: 0, fire: 1, leader: 2, end: 3, title: 4, none: 5, ferry: 6, rain: 7, rest: 8, bridge: 9 };
 
 /** Every picture there is, by its name, with the scene of the material that shows it. */
-export const PICTURES = { walk: SHOWS.walk, fire: SHOWS.fire, end: SHOWS.end, title: SHOWS.title, 5: SHOWS.leader, 4: SHOWS.leader, 3: SHOWS.leader, 2: SHOWS.leader, 1: SHOWS.leader };
-
-/** Which of PICTURES is on the cloth, from the clock's snapshot, `t` seconds into the light; null: nothing. */
-export function pictureOf(film, t) {
-  if (film.state === 'leader') return film.number >= 1 && film.number <= 5 ? film.number : 1;
-  if (film.film === 'white') return 'end';
-  if (film.film === 'dark') return film.state === 'over' ? 'end' : null;
-  if (film.state === 'last' && !film.broken && t < TITLE) return 'title';
-  return sceneAt(film, t)[0];
-}
-
-/** The scene that is on and how many seconds of it have gone. */
-function sceneAt(film, t) {
-  const first = film.state === 'last' && !film.broken ? TITLE : 0;
-  let left = Math.max(0, t - first) % SCENES.reduce((sum, [, seconds]) => sum + seconds, 0);
-  for (const [name, seconds] of SCENES) { if (left < seconds) return [name, left]; left -= seconds; }
-  return [SCENES[0][0], 0];
-}
+export const PICTURES = { walk: SHOWS.walk, ferry: SHOWS.ferry, rain: SHOWS.rain, rest: SHOWS.rest, bridge: SHOWS.bridge, fire: SHOWS.fire, end: SHOWS.end, title: SHOWS.title, 5: SHOWS.leader, 4: SHOWS.leader, 3: SHOWS.leader, 2: SHOWS.leader, 1: SHOWS.leader };
 
 /** How far the light of a picture is off its middle at a time: smooth, never faster than STEPS a second. */
 export function flutter(t) {
@@ -60,6 +39,11 @@ const cellOf = ([cell]) => `vec2(${near((cell % COLS) / COLS)}, ${near(1 - (Math
 const maskOf = ([, channel]) => `vec3(${[0, 1, 2].map((c) => (c === channel ? '1.0' : '0.0')).join(', ')})`;
 /** One look at a picture of the strip, written for the shader: `at` is a place in it, 0 to 1. */
 const look = (name, at) => `strip(${cellOf(STRIP[name])}, ${maskOf(STRIP[name])}, ${at})`;
+/** One look at a sheet of people of which frame `of` (a GLSL number) is on; beside the sheet there is nobody. */
+const lookIn = (name, of, at) => `people(${STRIP[name].slice(1).reduce((rest, frame, i) => `${of} > ${i}.5 ? ${cellOf(frame)} : ${rest}`, cellOf(STRIP[name][0]))}, ${STRIP[name].slice(1).reduce((rest, frame, i) => `${of} > ${i}.5 ? ${maskOf(frame)} : ${rest}`, maskOf(STRIP[name][0]))}, ${at})`;
+/** A place of the strip, in its points from the upper left, as the shader counts: across, and up from below. */
+const across = (x) => near(x / CELL_W);
+const up = (y) => near(1 - y / CELL_H);
 
 const VERTEX = `
 varying vec2 vPlace;
@@ -89,6 +73,24 @@ float walkers(float frame, vec2 at) {
   vec2 cell = frame < 3.0 ? ${cellOf(STRIP.walk[0])} : ${cellOf(STRIP.walk[3])};
   float c = mod(frame, 3.0);
   return strip(cell, vec3(step(c, 0.5), step(0.5, c) * step(c, 1.5), step(1.5, c)), at);
+}
+float people(vec2 cell, vec3 mask, vec2 at) { return at.x < 0.0 || at.x > 1.0 || at.y > 1.0 ? 0.5 : strip(cell, mask, at); }
+/** What stands before a picture: a grey sheet with dark figures and bright lights on it. */
+float before(float v, float who) { return v * min(1.0, who * 2.0) + max(0.0, who * 2.0 - 1.0) * 0.6; }
+/** The boat and who is in it. The ferryman sets his pole down, leans on it while the boat goes on, and lifts it. */
+float afloat(vec2 q) {
+  float turn = fract(uT / 3.4);
+  float leans = smoothstep(0.0, 0.66, turn) * (1.0 - smoothstep(0.74, 1.0, turn));
+  vec2 b = q - vec2(-0.06 + uT * 0.011, 0.005 * sin(uT * 1.7));
+  float shear = mix(-0.04, 0.2, leans);
+  vec2 hand = vec2(${across(BOAT.hand[0])} + shear * ${near((BOAT.deck - BOAT.hand[1]) / CELL_H)}, ${up(BOAT.hand[1])});
+  vec2 d = (b - hand) * vec2(2.0, 1.0);
+  float a = mix(0.06, 0.62, leans);
+  float along = d.x * sin(a) + d.y * cos(a);
+  float pole = smoothstep(0.013, 0.007, abs(d.x * cos(a) - d.y * sin(a))) * step(-0.9, along) * step(along, 0.3);
+  float bent = b.x - shear * max(0.0, b.y - ${up(BOAT.deck)});
+  if (bent < ${across(BOAT.stern)}) b.x = bent;
+  return ${look('boat', 'b').replace('strip(', 'people(')} * (1.0 - pole);
 }
 void main() {
   vec2 size = vec2(${near(CLOTH.w - 2 * CLOTH.border)}, ${near(CLOTH.h - 2 * CLOTH.border)});
@@ -130,6 +132,51 @@ void main() {
     if (abs(q.x - 0.5) < 0.1) v *= ${look('digits', 'vec2((uNumber + (q.x - 0.4) / 0.2) * 0.2, q.y)')};
   } else if (uScene < 3.5) v = 0.96 * ${look('end', 'q')};
   else if (uScene < 4.5) v = 0.95 * ${look('title', 'q')};
+  else if (uScene < 5.5) v = 0.0;
+  else if (uScene < 6.5) {
+    // The ferry. Under its water line the boat is seen once more, upside down and broken by the waves, and its lantern as a long streak.
+    float deep = ${up(BOAT.water)} - q.y;
+    v = ${look('river', 'vec2(fract(q.x + step(q.y, 0.49) * uT * 0.014), q.y)')};
+    if (deep < 0.0) v = before(v, afloat(q));
+    else {
+      float c = afloat(vec2(q.x + 0.007 * sin(q.y * 105.0 + uT * 2.7) * (0.5 + 7.0 * deep), ${up(BOAT.water)} + deep));
+      v = v * mix(1.0, min(1.0, c * 2.0), 0.7) + max(0.0, c * 2.0 - 1.0) * 0.5;
+    }
+  } else if (uScene < 7.5) {
+    // The rain falls aslant, near and far, and not under the umbrella.
+    v = ${look('downpour', 'q')};
+    vec2 at = vec2(q.x + 0.05 - uT * 0.01, q.y + 0.006 * abs(sin(uT * 7.2)));
+    float frame = mod(floor(uT * 4.6), 3.0);
+    v = before(v, ${lookIn('brolly', 'frame', 'at')});
+    float under = ${up(BROLLY.rim)} + 0.07 - at.y;
+    float dry = smoothstep(${across(BROLLY.half)}, ${across(BROLLY.half - 16)}, abs(at.x + 0.15 * under - ${across(BROLLY.x)})) * smoothstep(-0.02, 0.02, under);
+    float fall = uT * 1.5;
+    float near1 = ${look('weather', 'vec2(fract(q.x * 1.5 + fall * 0.3) * 0.5, fract(q.y * 0.75 + fall))')};
+    float far1 = ${look('weather', 'vec2(fract(q.x * 2.7 + 0.4 + fall * 0.33) * 0.5, fract(q.y * 1.35 + fall * 1.1))')};
+    v += (max(0.0, near1 * 2.0 - 1.0) * 0.5 + max(0.0, far1 * 2.0 - 1.0) * 0.3) * (1.0 - dry);
+  } else if (uScene < 8.5) {
+    // The kiln: flames in its mouth, smoke over it, and its light that breathes a little.
+    v = ${look('kiln', 'q')};
+    vec2 m = (q - vec2(${across(MOUTH.x)}, ${up(MOUTH.y)})) / vec2(${across(MOUTH.half)}, ${near(MOUTH.h / CELL_H)});
+    float in1 = smoothstep(1.0, 0.94, length(vec2(m.x, max(0.0, m.y - 0.5) * 2.0))) * step(0.0, m.y);
+    // Tongues that lick up and sink back, each in its own time: brighter under their edge, and it is never dark over them.
+    float tongue = 0.6 + 0.2 * sin(m.x * 7.0 + uT * 2.9) * sin(m.x * 3.1 - uT * 1.7) + 0.13 * sin(m.x * 15.0 - uT * 4.3);
+    float fire = 0.5 + 0.34 * smoothstep(0.1, -0.1, m.y - tongue) + 0.34 * smoothstep(0.1, -0.1, m.y - tongue * 0.58);
+    v = mix(v * (1.0 + 0.05 * sin(uT * 4.1) * sin(uT * 2.3) * smoothstep(0.5, 0.0, length((q - vec2(0.57, 0.3)) * vec2(2.0, 1.0)))), fire, in1);
+    vec2 s = q - vec2(${across(MOUTH.x + 4)}, ${up(MOUTH.chimney)});
+    s.x += s.y * s.y * 1.6 + 0.01 * sin(uT * 0.8 + q.y * 14.0) * min(1.0, s.y * 9.0);
+    if (s.y > 0.0) v += 0.5 * smoothstep(0.0, 0.03, s.y) * max(0.0, ${look('weather', 'vec2(0.75 + clamp(s.x / (0.05 + s.y * 0.7), -1.0, 1.0) * 0.24, fract(s.y * 1.1 - uT * 0.15))')} * 2.0 - 1.0);
+    float later = smoothstep(0.35, 0.65, 0.5 + 0.5 * sin(uT * 1.25 - 1.2));
+    v = before(v, mix(${lookIn('sitters', '0.0', 'q')}, ${lookIn('sitters', '1.0', 'q')}, later));
+  } else {
+    // The footbridge: they go over it, up and down again, and the water under it moves the moon.
+    v = ${look('gorge', 'vec2(q.x + step(q.y, 0.18) * 0.005 * sin(q.y * 90.0 + uT * 2.2), q.y)')};
+    float u = (q.x - ${across(BRIDGE.from)}) / ${across(BRIDGE.to - BRIDGE.from)};
+    float deck = ${up(BRIDGE.y)} + ${near(BRIDGE.rise / CELL_H)} * 4.0 * u * (1.0 - u);
+    vec2 at = vec2(q.x + 0.2 - uT * 0.034, q.y - deck + ${up(BRIDGE.foot)});
+    float frame = mod(floor(uT * 4.2), 3.0);
+    if (at.y > ${up(BRIDGE.foot + 3)}) v = before(v, ${lookIn('over', 'frame', 'at')});
+  }
   // The line between two frames, seen only when it slips.
   if (uSlip > 0.0) v *= step(abs(q.y - 0.5), 0.485);
   // What is on every film that has been shown a hundred times.
@@ -242,7 +289,7 @@ export function createCloth({ strip, lens, at, calm = false }) {
         U.uWipe.value = Math.min(1, U.uWipe.value + dt);
       }
     }
-    const [scene, t] = sceneAt(film, played);
+    const [scene, t] = onSheet(film, played);
     if (on) U.uT.value = t;
     const shot = on && scene === 'fire' && name === 'fire' && t >= SHOT_AT ? t - SHOT_AT : -1;
     U.uPuff.value = shot >= 0 ? clamp01(1 - shot / 1.5) : 0;
@@ -273,8 +320,7 @@ export function createCloth({ strip, lens, at, calm = false }) {
     get light() { return light; },
     get brown() { return brown; },
     get picture() { return shown; },
-    // A run begins in the middle of a reel, and the sound with it (src/campaign/filmsound.js): far on in it, so that nobody is walking there to music.
-    begin() { played = CONFIG.campaign.sound.film.opens; clock = 0; shown = null; brown = 0; },
+    begin() { played = 0; clock = 0; shown = null; brown = 0; },
     dispose() { geometry.dispose(); material.dispose(); },
   };
 }

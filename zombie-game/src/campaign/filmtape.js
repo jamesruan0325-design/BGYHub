@@ -6,14 +6,19 @@
 // one source and not a thousand notes; and a film that fails sinks in pitch and in speed at once, as a
 // tape does that is slowed, because that is what it is.
 //
-// The tune. It is our own, eight bars of two in the five notes of D E F# A B, for a bowed string, a
-// plucked one and a reed. Its strains are as long as the scenes they belong to (SCENES of the film's
-// look), so that the sound is of the picture:
+// The tune. It is our own, bars of two in the five notes of D E F# A B, for a bowed string, a
+// plucked one and a reed. Its strains are as long as the scenes they belong to (LASTS of
+// src/campaign/filmscenes.js), so that the sound is of the picture:
 //
 //   walk    14 s   people on a road by night: the bowed string asks, the reed answers, and the last
 //                  bar is empty. The second time round (`walk2`) the plucked string goes alone and what
 //                  the bowed one asked is only hinted at: whoever hears it twenty times in a walk of
 //                  eight minutes hears two of them, each with more rests than notes to the bar's end
+//   ferry   11 s   the same question on the water: the bowed string takes twice as long over it, and the plucked
+//                  one rocks under it, a stroke and its echo, like the pole
+//   rain    10 s   it falls in single drops: the plucked string has the tune to itself, and leaves holes in it
+//   rest    12 s   the slowest: the reed plays by the fire, and somebody hums one note
+//   bridge  11 s   the child's: it goes up where the others go down, and the reed calls it twice
 //   fire     8 s   the wolves: the plucked string runs, the bowed one trembles a half tone over it, and
 //                  with the sixth bar, where the old man fires (SHOT_AT), everything is still
 //   title    2.6 s the name of the film, when the last reel begins
@@ -76,6 +81,30 @@ export const STRAINS = {
     bow: '-:4 | -:4 | -:4 | -:2 E5:2. | >F#5:3. -:1 | -:4 | -:4 | -:4',
     reed: '-:4 | -:4 | -:4 | -:4 | -:4 | -:2 A4:1. B4:1. | >D5:3. -:1 | -:4',
     pluck: 'B3:2 F#4:1 B4:1. | -:2 D4:2 | A3:2 E4:1 A4:1. | -:4 | B3:2 F#4:1 D5:1. | -:2 E4:2 | A4:1. F#4:1. B3:2 | -:4',
+  },
+  ferry: {
+    seconds: 11, eighths: 24,
+    bow: 'F#5:4 | >E5:1 >D5:3 | -:4 | A4:2. >B4:2. | >D5:4. | -:4',
+    reed: '-:4 | -:4 | -:1 F#5:1. >E5:2. | -:4 | -:4 | -:4',
+    pluck: 'B3:2 F#4:2. | B3:2 F#4:2. | D4:2 A4:2. | D4:2 A4:2. | B3:2 F#4:2. | B3:2. -:2',
+  },
+  rain: {
+    seconds: 10, eighths: 24,
+    bow: '-:4 | -:4 | -:4 | B4:2 A4:1. -:1 | -:4 | -:4',
+    reed: '-:4 | -:4 | -:4 | -:4 | -:2 F#5:1 E5:1 | >D5:2. -:2',
+    pluck: 'F#5:1 -:1 E5:1. D5:1 | -:1 B4:1 -:1 A4:1. | B4:1 -:1 D5:1 E5:1 | -:2 F#5:1. -:1 | E5:1 D5:1. -:1 B4:1 | A4:1 -:3',
+  },
+  rest: {
+    seconds: 12, eighths: 24,
+    bow: '-:4 | -:4 | -:4 | A4:4. | -:4 | -:4',
+    reed: 'D5:2 E5:1 F#5:1 | >E5:3 -:1 | D5:1 B4:1 A4:2 | -:4 | A4:1 B4:1 >D5:2 | >B4:3. -:1',
+    pluck: 'D4:4. | A3:4 | B3:4. | -:2 F#4:2. | D4:4. | B3:2. -:2',
+  },
+  bridge: {
+    seconds: 11, eighths: 24,
+    bow: '-:4 | -:4 | -:4 | F#5:1 E5:1 >D5:2 | -:4 | -:4',
+    reed: 'D5:1 F#5:1 A5:2 | -:1 F#5:1 >A5:2 | >B5:3. -:1 | -:4 | A5:1 F#5:1 E5:1 F#5:1 | >D5:3. -:1',
+    pluck: 'D4:2 A4:2. | D4:2 A4:2. | E4:2 B4:2. | -:4 | A3:2 E4:2. | D4:2. -:2',
   },
   fire: {
     seconds: 8, eighths: 32, trembles: true,
@@ -352,8 +381,15 @@ export const TAPES = {
   flap: { rate: HIGH_RATE, seconds: 2, sides: 1, loops: true, lay: layFlap },
 };
 
-/** The order in which they are laid when a run begins: what is heard first comes first. */
-export const TAPE_ORDER = ['fire', 'walk', 'crickets', 'walk2', 'diesel', 'projector', 'flap', 'title', 'last'];
+/**
+ * The order in which they are laid when a run begins: what is heard first comes first. `road`, `last`: the scenes of its
+ * two reels (reelsOf of src/campaign/filmscenes.js).
+ */
+export function tapeOrder({ road, last }) {
+  const tales = (round) => round.filter((name) => name !== 'walk' && name !== 'fire');
+  const [one, other] = tales(road);
+  return ['fire', 'walk', one, 'crickets', other, 'walk2', 'diesel', 'projector', 'flap', 'title', 'last', ...tales(last)];
+}
 
 /** A tape laid at one go, as its sides (for the tests and the tools). */
 export function layWhole(id) {

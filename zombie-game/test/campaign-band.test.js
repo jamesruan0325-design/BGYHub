@@ -4,7 +4,7 @@
 // Run: npm test
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { seedList, rate, mean, median, variation, rowOf, bands, table, tideBands, variety, firstTides, passed, gapsVariation, passPlaces, byStartGun, settingsOf, tuningOf, NEWCOMER, careAmong, huntedEvenly, squadWalk, squadFight, companyVisible, drawBudget, atDoors, LIMITS, CHAPTER_LIMITS, limitsOf, chapterOf, runFile } from '../tools/campaign-band.mjs';
+import { disturbedOf, seedList, rate, mean, median, variation, rowOf, bands, table, tideBands, variety, firstTides, passed, gapsVariation, passPlaces, byStartGun, settingsOf, tuningOf, NEWCOMER, careAmong, huntedEvenly, squadWalk, squadFight, companyVisible, drawBudget, atDoors, LIMITS, CHAPTER_LIMITS, limitsOf, chapterOf, runFile } from '../tools/campaign-band.mjs';
 import { parseSet, fateCounts, huntedShares, tideRows, summarise, BUDGET } from '../tools/campaign-sim.mjs';
 import { CONFIG } from '../src/config.js';
 import { LEVEL as C2 } from '../src/campaign/levels/c2-willow.js';
@@ -811,4 +811,18 @@ test('band: chapter 2: how many arrive at the first try, within the retries, and
   // The first chapter's table has none of it.
   const first = table([run(), run({ state: 'failed', death: { state: 'tide' } })].map(rowOf), 'shooter').join('\n');
   assert.doesNotMatch(first, /arrive at|arrive within|clock of finished|of chapter/);
+});
+
+test('band: how many of the audience the player disturbed: over the runs that arrived and know it, each by name; a chapter without a film has no such row', () => {
+  const row = (seed, disturbed, more = {}) => { const r = { ...run({ seed, ...more }), chapter: 'c2' }; r.end.film = { disturbed, woke: { touch: 1 } }; return rowOf(r); };
+  const rows = [row(7, 0), row(8, 12), row(9, 4), row(10, null), row(11, 30, { state: 'failed', death: { state: 'tide' } }), rowOf(run({ seed: 12 }))];
+  assert.deepEqual(rows.map((r) => r.disturbed), [0, 12, 4, null, 30, null]);
+  assert.deepEqual(rows[0].wokeBy, { touch: 1 });
+  const d = disturbedOf(rows);
+  assert.deepEqual([d.n, d.median, d.least, d.most, d.none.k, d.none.n], [3, 4, 0, 12, 1, 3]);
+  const text = table([row(7, 0), row(8, 12)], 'thumbs').join('\n');
+  assert.match(text, /disturbed by the player  median 6, 0 to 12 in 2 runs that arrived; none at all in 50\.0 %/);
+  assert.match(text, /desktop 7: 0, desktop 8: 12/);
+  assert.equal(disturbedOf([rowOf(run())]), null);
+  assert.doesNotMatch(table([rowOf(run())], 'shooter').join('\n'), /audience/);
 });
