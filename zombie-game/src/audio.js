@@ -3340,6 +3340,7 @@ export function createAudio(ctx) {
   // ---- game state mirrored from events ----------------------------------------------------
   let paused = false;
   let hidden = typeof document !== 'undefined' && document.hidden === true;   // tab in the background
+  let hushed = false;            // hush(): something that is not the game has the page
   let idleTimer = 0;             // pending timeout that puts the context to sleep in the pause menu
   let asleep = false;            // suspend() was asked for in the pause menu; ac.state may not show it yet
   let uiQuietAt = 0;             // audio-clock time at which the last sound on the (never faded) ui bus ends
@@ -3396,7 +3397,7 @@ export function createAudio(ctx) {
   /** Every write to the master gain goes through here, so a tab in the background stays silent whatever else changes. */
   function masterLevel() {
     const s = ctx.settings;
-    if (hidden || (s && s.muted)) return 0;
+    if (hidden || hushed || (s && s.muted)) return 0;
     const v = s && typeof s.volume === 'number' ? clamp01(s.volume) : 0.8;
     return Math.pow(v, 1.5);       // perceptually even slider
   }
@@ -4239,6 +4240,13 @@ export function createAudio(ctx) {
   }
 
   /** Tab hidden or shown again. Hidden, nothing may sound: not the beds of the title or game-over screen, not a ui cue. */
+  /** No sound at all while something that is not the game has the page (src/portal/). */
+  function hush(flag) {
+    if (hushed === flag) return;
+    hushed = flag;
+    if (ac) master.gain.setTargetAtTime(masterLevel(), ac.currentTime, flag ? HIDE_FADE : SHOW_FADE);
+  }
+
   function setHidden(flag) {
     hidden = flag;
     if (ac) master.gain.setTargetAtTime(masterLevel(), ac.currentTime, flag ? HIDE_FADE : SHOW_FADE);
@@ -4575,6 +4583,9 @@ export function createAudio(ctx) {
     unlock,
     update,
     reset,
+    hush,
+    /** Is there no sound to be heard just now, whatever plays (the page hidden, hushed or muted)? */
+    get silent() { return masterLevel() === 0; },
     /** The AudioContext once unlocked, else null (tests, debugging). */
     get context() { return ac; },
     /**

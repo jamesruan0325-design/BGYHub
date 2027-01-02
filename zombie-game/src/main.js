@@ -21,6 +21,7 @@ import { createPickups } from './pickups.js';
 import { createEffects } from './effects.js';
 import { createAudio } from './audio.js';
 import { createHud } from './hud.js';
+import { createPortal } from './portal/index.js';
 
 const MAX_FRAME_DT = 0.05;      // simulation never advances more than this per frame
 const MAX_REAL_DT = 0.25;       // real-time timers ignore more than this per frame (a tab that was away)
@@ -452,6 +453,10 @@ function boot() {
   };
 
   // ---- systems (construction order matters only where a factory reads another system) ----
+  // Only in a build for a site that shows advertising (tools/build.mjs --portal): what may come between a press and
+  // the run it asks for. It comes first: while it holds the page it must hear a key before the input and the menus do.
+  const portal = ZG_PORTAL ? createPortal(ctx, ZG_PORTAL, { pause }) : null;
+  ctx.portal = portal !== null;
   ctx.input = createInput(ctx);
   ctx.world = createWorld(ctx);
   ctx.nav = createNav({
@@ -712,19 +717,32 @@ function boot() {
 
   /** Any press during the scene a chapter ends with goes on to its screen, once the scene lets it. */
   function skipScene(e) {
-    if (seenOff && !(e && e.repeat)) seenOff.scene.skip();
+    if (seenOff && !(e && e.repeat) && !(portal !== null && portal.returning())) seenOff.scene.skip();
   }
   ctx.endRun = endCampaignRun;
 
   // ---- event wiring -----------------------------------------------------------------------
-  events.on('ui:start', startRun);
-  events.on('ui:restart', () => startRun(ctx.game === 'campaign' ? { game: 'campaign', chapter: ctx.campaign.chapter.id } : { game: ctx.game }));      // the same game again, and of the journey the chapter that is on
+  /**
+   * A press that asks for a run. On a site's page an advertisement may come first, where nothing is going on: from the
+   * title and from the screen a run ends with, and not where a run that is paused is begun again.
+   */
+  function askRun(payload) {
+    if (portal === null || halted || (state.mode !== 'menu' && state.mode !== 'gameover')) { startRun(payload); return; }
+    audio.unlock();               // the press is a gesture now; after an advertisement it is none any more
+    portal.before(state.mode === 'menu' ? 'start' : 'next', state.mode === 'menu' ? 'begin-run' : 'next-run', () => startRun(payload));
+  }
+  events.on('ui:start', askRun);
+  events.on('ui:restart', () => askRun(ctx.game === 'campaign' ? { game: 'campaign', chapter: ctx.campaign.chapter.id } : { game: ctx.game }));      // the same game again, and of the journey the chapter that is on
   events.on('ui:resume', resume);
   events.on('ui:quit', showTitle);
 
   events.on('input:lockchange', ({ locked }) => {
     if (!locked && state.mode === 'playing') pause();
-    if (!locked) skipScene();       // Esc gives the pointer back and is not heard as a key
+    if (locked || !seenOff) return;
+    // Esc gives the pointer back and is not heard as a key. On a site's page it may also be gone with the focus, which
+    // is told a moment later and skips nothing.
+    if (portal !== null) setTimeout(skipScene, 120);
+    else skipScene();
   });
   window.addEventListener('keydown', skipScene, true);
   window.addEventListener('pointerdown', skipScene, true);
@@ -1378,10 +1396,13 @@ function boot() {
 
       input.update(frameDt);
 
+      // On a site's page nothing goes on while the player is elsewhere or an advertisement is up: what has no pause
+      // menu (the slow death, the scene a chapter ends with) stands still and goes on from there.
+      const held = portal !== null && portal.holds();
       if (state.mode === 'playing') {
-        if (input.state.pausePressed) {
+        if (input.state.pausePressed || (held && !state.dying)) {
           pause();
-        } else {
+        } else if (!held) {
           // The death pause runs on real time, however slowly frames arrive.
           if (state.dying) deathTimer -= realDt;
           for (let s = 0; s < steps && state.mode === 'playing'; s++) {
@@ -1401,7 +1422,7 @@ function boot() {
       } else if (state.mode === 'menu') {
         dt = frameDt;
         stepTitleCamera(dt);
-      } else if (state.mode === 'gameover') {
+      } else if (state.mode === 'gameover' && !(held && seenOff)) {
         dt = seenOff ? frameDt : frameDt * 0.5;
         player.update(dt);
         if (seenOff && !seenOff.scene.step(dt, camera)) showCampaignEnd(seenOff.scene, seenOff.result);
@@ -1469,6 +1490,8 @@ function boot() {
   // `start(payload)` starts a run: the wave game with no payload or { game: 'wave' }, the campaign
   // with { game: 'campaign' } in a build that holds one (in one that does not, nothing happens but
   // a console warning). `campaign` is there only in such a build: see the end of this block.
+  // A build for a site is without them, unless it is made for the tools (tools/build.mjs --hooks).
+  if (!ZG_HOOKS) return;
   window.__game = {
     ctx,
     i18n: ctx.i18n,

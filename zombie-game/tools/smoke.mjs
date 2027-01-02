@@ -2531,8 +2531,9 @@ async function lastReel(page, pass, { press, untilRoad }) {
   }
   check('reel: its result comes up', await result());
   r = await road(page);
-  const inside = await page.evaluate(() => ({ lamps: [...document.querySelectorAll('#end-lamps .end-lamp')].filter((el) => !el.hidden).length, lit: document.querySelectorAll('#end-lamps .end-lamp.is-lit:not([hidden])').length }));
-  check('reel: ... with a lamp for each of the four, lit for those who got in, and what comes next', inside.lamps === CONFIG.campaign.squad.size && inside.lit >= 1 && await visible(page, '#end-next') && !(await visible(page, '#btn-next')) && r.focus === 'btn-quit', `${inside.lit} of ${inside.lamps} lit, focus on ${r.focus || 'nothing'}`);
+  const inside = await page.evaluate(() => ({ lamps: [...document.querySelectorAll('#end-lamps .end-lamp')].filter((el) => !el.hidden).length, lit: document.querySelectorAll('#end-lamps .end-lamp.is-lit:not([hidden])').length, portal: !!window.__game.ctx.portal }));
+  // (A page for a site says nothing of a chapter that is still being made: tools/build.mjs --portal.)
+  check('reel: ... with a lamp for each of the four, lit for those who got in, and what comes next', inside.lamps === CONFIG.campaign.squad.size && inside.lit >= 1 && (await visible(page, '#end-next')) === !inside.portal && !(await visible(page, '#btn-next')) && r.focus === 'btn-quit', `${inside.lit} of ${inside.lamps} lit, focus on ${r.focus || 'nothing'}`);
   check('reel: ... and the chapter is kept as done, its place gone', r.kept === null && r.done.includes('c1') && r.done.includes('c2'), `checkpoint ${r.kept ? r.kept.id : 'none'}, done: ${r.done.join(', ')}`);
   await checkWording(page, pass, 'reel: finished');
   await shot(page, pass.touch ? 'mobile-reel-finished' : 'desktop-reel-finished');

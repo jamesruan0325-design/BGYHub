@@ -176,8 +176,16 @@ test('main.js: a start asks the switch first, and a refusal returns before anyth
     'hud.showScreen(null);',
     "events.emit('game:start', {});",
   ]);
-  assert.match(MAIN, /events\.on\('ui:start', startRun\);/);
-  assert.match(MAIN, /events\.on\('ui:restart', \(\) => startRun\(ctx\.game === 'campaign' \? \{ game: 'campaign', chapter: ctx\.campaign\.chapter\.id \} : \{ game: ctx\.game \}\)\);/);
+  // A press goes through askRun(): on a site's page an advertisement may come first, on the game's own there is no portal.
+  assert.match(MAIN, /events\.on\('ui:start', askRun\);/);
+  const ask = statements(codeOf('function askRun(payload) {'));
+  assert.match(ask[1], /^if \(portal === null \|\| .*\) \{ startRun\(payload\); return; \}$/, 'without a portal a press is a start and nothing else');
+  assert.match(MAIN, /const portal = ZG_PORTAL \? createPortal\(.*\) : null;/);
+  // What a site's page adds to the loop and to the scene a chapter ends with is nothing on the game's own.
+  assert.match(MAIN, /const held = portal !== null && portal\.holds\(\);/);
+  assert.match(MAIN, /!\(portal !== null && portal\.returning\(\)\)\) seenOff\.scene\.skip\(\);/);
+  assert.match(MAIN, /if \(portal !== null\) setTimeout\(skipScene, 120\);\s+else skipScene\(\);/);
+  assert.match(MAIN, /events\.on\('ui:restart', \(\) => askRun\(ctx\.game === 'campaign' \? \{ game: 'campaign', chapter: ctx\.campaign\.chapter\.id \} : \{ game: ctx\.game \}\)\);/);
   assert.match(MAIN, /start: startRun,/, 'window.__game.start takes the payload');
   assert.match(MAIN, /game: ctx\.game,\n\s+mode: state\.mode,/, 'snapshot() names the game');
 });

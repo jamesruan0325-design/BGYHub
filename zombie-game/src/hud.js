@@ -3777,6 +3777,9 @@ export function createHud(ctx) {
 
   function mayFocus() {
     if (!userHasActed()) return false;
+    // On a site's page the player who has gone to what lies around the game is left there (src/portal/).
+    // And what lies under something of the site's gets the focus when that has gone.
+    if (ctx.portal) return document.hasFocus() && !(app && app.inert);
     if (!framed || document.hasFocus()) return true;
     const activation = navigator.userActivation;
     return !!activation && activation.isActive;
@@ -4264,7 +4267,7 @@ export function createHud(ctx) {
     const next = failed ? null : nextChapter();
     $('btn-next-text').textContent = next ? t('campaign.end.nextChapter', { name: t(`campaign.chapter.${next}`) }) : '';
     const after = $('end-next');
-    after.hidden = failed || !!next;
+    after.hidden = failed || !!next || !!ctx.portal;      // a site's page holds a finished game: no word of what is being made
     after.dataset.i18n = CG_WORDS.next[fourUp()];
     after.textContent = t(CG_WORDS.next[fourUp()]);
     // A run with companions that arrived (owner's decision H-10): a lamp for each survivor, lit for those who
@@ -4509,6 +4512,7 @@ export function createHud(ctx) {
   // The first menu key then lands on the open menu instead of being lost, Enter still means "go", and
   // Esc and the pause keys do what they do inside the menu.
   document.addEventListener('keydown', (e) => {
+    if (app && app.inert) return;   // something of a site's lies over the game: the keys are not the menu's (src/portal/)
     if (!screen || menu.contains(document.activeElement) || menu.classList.contains('is-arming')) return;
     const key = e.key;
     if (key === 'Escape' && view === 'settings') {

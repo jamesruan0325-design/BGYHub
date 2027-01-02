@@ -311,3 +311,55 @@ test('a title and a description with markup characters in them are written escap
     assert.equal(page.includes(AWKWARD), false, `--lang ${lang}: the page holds the characters as they are`);
   }
 });
+
+test('every bundle carries the whole licence of three.js, which is the condition for using it', { skip }, (t) => {
+  const out = tempDir(t);
+  assert.equal(run(['--out', out], ROOT).status, 0);
+  const bundle = fs.readFileSync(path.join(out, 'dist/game.js'), 'utf8');
+  const license = fs.readFileSync(path.join(packages, 'three/LICENSE'), 'utf8').trim();
+  assert.ok(license.includes('Permission is hereby granted'));
+  assert.equal(bundle.split(license).length - 1, 1, 'once, word for word');
+});
+
+test('--portal writes the page for a site, with the numbers it was given, and no other build has a word of it', { skip }, (t) => {
+  const untouched = guardOwnFiles(t);
+  const dir = tempDir(t);
+  const made = (name, args) => {
+    const done = run(['--out', path.join(dir, name), ...args], dir);
+    assert.equal(done.status, 0, done.stderr);
+    return ['index.html', 'dist/game.js'].map((file) => fs.readFileSync(path.join(dir, name, file), 'utf8'));
+  };
+  const [ownPage, ownBundle] = made('own', []);
+  const [page, bundle] = made('y8', ['--portal', 'y8', '--y8-app', 'abc-1', '--y8-game=42']);
+  const [, hooked] = made('y8-hooks', ['--portal', 'y8', '--hooks']);
+  assert.ok(!/y8/i.test(ownPage) && !/y8sdk|portal-cover/.test(ownBundle), 'the ordinary build knows no site');
+  assert.match(bundle, /y8sdk\.ready/);
+  const lines = (text) => text.split('\n');
+  assert.deepEqual(lines(page).filter((line) => !lines(ownPage).includes(line)), [
+    '<link id="font-css" rel="stylesheet" media="print" href="fonts/fonts.css">',
+    '<script>window.Y8_GAME = {"appId":"abc-1","gameId":"42"};</script>',
+    '<script src="https://cdn.y8.com/minimal-sdk/2-0/y8.min.js" async></script>',
+  ]);
+  const gone = lines(ownPage).filter((line) => !lines(page).includes(line));
+  assert.deepEqual(gone.map((line) => line.slice(0, 25)), ['<meta name="claude:search', '<link id="font-css" rel="'], 'and only these two lines are left out');
+  assert.deepEqual([...page.matchAll(/(?:src|href)="(?:https?:)?\/\/([^/"]+)/g)].map((m) => m[1]), ['cdn.y8.com'], 'it asks nobody but the site');
+  const has = (text) => /window\.__game\s*=/.test(text);
+  assert.deepEqual([has(ownBundle), has(bundle), has(hooked)], [true, false, true], 'what is uploaded has no test hooks');
+  const css = fs.readFileSync(path.join(dir, 'y8/fonts/fonts.css'), 'utf8');
+  for (const [, file] of css.matchAll(/url\(([^)]+)\)/g)) assert.ok(fs.statSync(path.join(dir, 'y8/fonts', file)).size > 1000, file);
+  assert.ok(fs.readdirSync(path.join(dir, 'y8/fonts')).some((name) => name.startsWith('OFL')), 'the fonts go with their licence');
+  assert.ok(!fs.existsSync(path.join(dir, 'own/fonts')));
+  const refused = (args, says) => {
+    const done = run(args, dir);
+    assert.equal(done.status, REFUSED, args.join(' '));
+    assert.ok(done.stderr.startsWith(says), done.stderr);
+  };
+  refused(['--portal', 'y8'], '--portal writes a page of its own and needs --out <dir>');
+  refused(['--portal', 'other', '--out', path.join(dir, 'x')], '--portal needs one of: y8');
+  refused(['--portal', 'y8', '--out', ROOT], "--portal would rewrite the project's own index.html");
+  refused(['--out', path.join(dir, 'x'), '--y8-app', 'abc'], '--y8-app is for --portal y8');
+  refused(['--out', path.join(dir, 'x'), '--hooks'], '--hooks is for --portal');
+  refused(['--portal', 'y8', '--out', path.join(dir, 'x'), '--y8-app', '"><script>'], "--y8-app needs the game's App ID");
+  assert.ok(!fs.existsSync(path.join(dir, 'x')));
+  untouched('--portal');
+});
